@@ -4551,15 +4551,19 @@ do for Apple and Windows.
 ### SSL2. aarch64 on XNU: the SIGILL probes of the CPU features
 
 **Status:** OpenSSL 4.0.3 with Cosmopolitan Libc, aarch64 half on macOS.
-Seen in a report from a computer with macOS 27 arm64, with the build of
+Seen on an Apple M5 Pro with macOS 27.2.1 (issue 225), with the build of
 `8e264be`. The runners of CI (Apple M1, virtual, macOS 26.7.2 and 27.0.1)
 do not show it.
 
 **Symptom.** The first load of the crypto NIF does not end:
 `beam.com elixir -e ':code.ensure_loaded(:crypto)'` hangs, and thus each
-hash, each TLS call and `mix local.hex`.
+hash, each TLS call and `mix local.hex`. In a sample of the stopped VM,
+one scheduler is at one address in each of 2,536 samples, in the load of
+the NIF. With `OPENSSL_armcap=0x987d`, which skips the probes, crypto
+loads in about 1 s and gives the correct SHA-256.
 
-**Cause.** Not known in full. `OPENSSL_cpuid_setup()` of
+**Cause.** The SIGILL probes. Which probe does not end is not known: the
+address is in a build that we do not have. `OPENSSL_cpuid_setup()` of
 `crypto/armcap.c` has three paths: `__APPLE__` (sysctl), `getauxval()`,
 and the SIGILL probes. Cosmopolitan Libc does not define `__APPLE__`, so
 the aarch64 half took the probes on macOS too. Eleven probe
