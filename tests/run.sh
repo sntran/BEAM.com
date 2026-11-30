@@ -248,12 +248,14 @@ probe() {
 
 # The versions of exqlite, bcrypt_elixir and argon2_elixir whose NIFs are
 # in beam.com ("Linked NIFs" in "beam.com --version"), in exqlite_vsn,
-# bcrypt_vsn and argon2_vsn (empty when a NIF is not linked).
+# bcrypt_vsn and argon2_vsn (empty when a NIF is not linked). A package
+# can have more than one version (nif_same_code of scripts/steps.sh): the
+# first one is the version of the source of the NIF.
 linked_nifs() {
     linked=$($runner "$dir/beam.com" --version | sed -n 's/^  Linked NIFs : //p' | tr ' ' '\n')
-    exqlite_vsn=$(echo "$linked" | sed -n 's/^exqlite-//p')
-    bcrypt_vsn=$(echo "$linked" | sed -n 's/^bcrypt_elixir-//p')
-    argon2_vsn=$(echo "$linked" | sed -n 's/^argon2_elixir-//p')
+    exqlite_vsn=$(echo "$linked" | sed -n 's/^exqlite-//p' | head -n 1)
+    bcrypt_vsn=$(echo "$linked" | sed -n 's/^bcrypt_elixir-//p' | head -n 1)
+    argon2_vsn=$(echo "$linked" | sed -n 's/^argon2_elixir-//p' | head -n 1)
 }
 
 # After mix compiled exqlite, bcrypt_elixir and argon2_elixir (the output of check is in
@@ -1562,8 +1564,9 @@ if [ "$os" = linux ] && [ "${BEAM_COM_TEST_OFFLINE:-0}" != 1 ] && [ -f "$dir/bea
         mv mix.exs.new mix.exs
         net_check mix.com 'phoenix@@exqlite' deps.get
         check mix.com 'creating lib/hello/accounts.ex' phx.gen.auth Accounts User users --no-live
-        sed "s/{:bcrypt_elixir, \"[^\"]*\"}/{:bcrypt_elixir, \"$bcrypt_vsn\"}/" mix.exs > mix.exs.new
-        mv mix.exs.new mix.exs
+        # The bcrypt_elixir of phx.gen.auth ("~> 3.0"), not bcrypt_vsn:
+        # the NIF of beam.com serves both (nif_same_code of
+        # scripts/steps.sh).
         net_check mix.com 'bcrypt_elixir' deps.get
         check mix.com 'Migrated ' ecto.migrate
         no_nif_build

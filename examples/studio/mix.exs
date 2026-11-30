@@ -41,8 +41,8 @@ defmodule Studio.MixProject do
       # db_connection 2.10.3, with the fixes of their advisories.
       {:ecto_sql, "~> 3.14.0"},
       {:ecto_sqlite3, ">= 0.0.0"},
-      # beam.com links the NIF of exqlite 0.41.0. Keep this version.
-      {:exqlite, "0.41.0"},
+      # beam.com links the NIF of exqlite 0.43.0. Keep this version.
+      {:exqlite, "0.43.0"},
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_view, "~> 1.2.0"},
       {:telemetry_metrics, "~> 1.0"},

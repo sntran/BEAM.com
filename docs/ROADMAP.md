@@ -20,7 +20,7 @@ systems.
   See [`ELIXIR.md`](ELIXIR.md).
 - Port programs on each system, also on Windows (`posix_spawn()`, C16
   of [`UPSTREAM.md`](UPSTREAM.md)).
-- Static NIFs: `crypto` and `asn1` (OpenSSL 4.0.3), SQLite 3.53.4
+- Static NIFs: `crypto` and `asn1` (OpenSSL 4.0.3), SQLite 3.54.1
   (esqlite and exqlite), WebAssembly (WAMR 2.4.5), bcrypt_elixir and
   argon2_elixir. See [`LIBRARIES.md`](LIBRARIES.md).
 - A sandbox with the permission flags of Deno (Linux, OpenBSD, macOS arm64 and Windows). See

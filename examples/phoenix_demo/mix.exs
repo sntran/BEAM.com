@@ -43,10 +43,10 @@ defmodule PhoenixDemo.MixProject do
   # Type `mix help deps` for examples and options.
   defp deps do
     [
-      # beam.com links the NIFs of bcrypt_elixir 3.3.2 and exqlite 0.41.0,
+      # beam.com links the NIFs of bcrypt_elixir 4.0.0 and exqlite 0.43.0,
       # and holds the NIF files of lazy_html 0.1.13. Keep these versions.
-      {:bcrypt_elixir, "3.3.2"},
-      {:exqlite, "0.41.0"},
+      {:bcrypt_elixir, "4.0.0"},
+      {:exqlite, "0.43.0"},
       {:phoenix, github: "phoenixframework/phoenix", override: true},
       {:phoenix_ecto, "~> 4.5"},
       # ecto_sql 3.15.0 refuses the option collate: of add/3 in the

@@ -5,6 +5,19 @@ notes of its release.
 
 ## Unreleased
 
+- The NIFs of `beam.com` are newer:
+  - SQLite 3.54.1 and exqlite 0.43.0.
+  - bcrypt_elixir 4.0.0 and argon2_elixir 5.0.0. Their NIF code is the
+    code of bcrypt_elixir 3.3.2 and argon2_elixir 4.1.3, so `beam.com`
+    also accepts these versions: `phx.gen.auth` of Phoenix 1.8 asks for
+    `{:bcrypt_elixir, "~> 3.0"}` and `{:argon2_elixir, "~> 4.0"}`.
+    "Linked NIFs" of `beam.com --version` names both versions.
+  - For custom builds: vix 0.44.0, with expat 2.10.0, glib 2.90.1 and
+    libpng 1.6.59 (the versions of its sharp-libvips) and resvg 0.50.0
+    for SVG, rusty_csv 0.5.0, and ex_pdfium 0.7.0 with PDFium
+    `chromium/8125`.
+
+  lazy_html stays at 0.1.13.
 - The examples and the Phoenix checks use the packages with the fixes of
   these advisories:
   - Ecto 3.14.3: CVE-2026-118391 (GHSA-cxjx-vmm2-qr8r), the query

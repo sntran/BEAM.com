@@ -138,8 +138,8 @@ with the function `LIB_nif_init` and the libraries that it needs.
 `scripts/nif_object.sh` makes the native NIF objects of such a part:
 
 ```sh
-sh scripts/nif_object.sh build/cosmocc vix DIR nifs/vix-0.42.0
-sh scripts/nif_object.sh build/cosmocc rustycsv DIR nifs/rusty_csv-0.4.6 native/librustycsv
+sh scripts/nif_object.sh build/cosmocc vix DIR nifs/vix-0.44.0
+sh scripts/nif_object.sh build/cosmocc rustycsv DIR nifs/rusty_csv-0.5.0 native/librustycsv
 ```
 
 The first command writes `vix.x86_64.o` and `vix.aarch64.o`, the second
@@ -170,8 +170,8 @@ them.
 The directory `lib/beam_com/priv/nifs/APP-VSN` of the zip of `beam.com`
 holds files of the priv directory of the package `APP` of version
 `VSN`: a NIF library in WebAssembly (lazy_html), or native NIF objects.
-For example, `nifs/vix-0.42.0/vix.x86_64.o` and
-`nifs/rusty_csv-0.4.6/native/librustycsv.x86_64.o`. `beam.com --version`
+For example, `nifs/vix-0.44.0/vix.x86_64.o` and
+`nifs/rusty_csv-0.5.0/native/librustycsv.x86_64.o`. `beam.com --version`
 names these packages ("NIF files"). The list comes from the directory,
 so a `beam.com` with more files in its zip needs no other build:
 
@@ -318,8 +318,8 @@ rusty_csv or ex_pdfium from hex.pm, with no static NIF of them:
 
 ```sh
 beam.com scripts/assemble.erl -- beam.com beam-vix.com \
-  lib/beam_com/priv/nifs/vix-0.42.0/vix.x86_64.o=nifs/vix-0.42.0/vix.x86_64.o \
-  lib/beam_com/priv/nifs/vix-0.42.0/vix.aarch64.o=nifs/vix-0.42.0/vix.aarch64.o
+  lib/beam_com/priv/nifs/vix-0.44.0/vix.x86_64.o=nifs/vix-0.44.0/vix.x86_64.o \
+  lib/beam_com/priv/nifs/vix-0.44.0/vix.aarch64.o=nifs/vix-0.44.0/vix.aarch64.o
 ./beam-vix.com my_project -o my_project.com
 ```
 

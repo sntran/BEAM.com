@@ -599,13 +599,17 @@ defmodule BeamComTest do
 
       :ok =
         :application.set_env(:beam_com, :nifs, [
-          {:exqlite, ~c"0.41.0"},
+          {:exqlite, ~c"0.43.0"},
+          {:bcrypt_elixir, ~c"4.0.0"},
           {:bcrypt_elixir, ~c"3.3.2"}
         ])
 
+      # A package with two versions of the same NIF code: one entry each.
       try do
         {:ok, text} = output([~c"--version"])
-        assert text =~ "  Linked NIFs : exqlite-0.41.0 bcrypt_elixir-3.3.2\n"
+
+        assert text =~
+                 "  Linked NIFs : exqlite-0.43.0 bcrypt_elixir-4.0.0 bcrypt_elixir-3.3.2\n"
       after
         :application.set_env(:beam_com, :nifs, [])
       end

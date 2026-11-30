@@ -704,7 +704,7 @@ step_sqlite() {
             https://github.com/mmzeeman/esqlite.git "$ESQLITE_COMMIT"
         git -C "$ESQLITE" checkout -q FETCH_HEAD
     fi
-    # The amalgamation of SQLITE_VERSION: 3.53.4 is 3530400 in the name.
+    # The amalgamation of SQLITE_VERSION: 3.54.1 is 3540100 in the name.
     amalgamation=$(echo "$SQLITE_VERSION" | awk -F. '{printf "sqlite-amalgamation-%d%02d%02d00", $1, $2, $3}')
     if ! grep -q "define SQLITE_VERSION *\"$SQLITE_VERSION\"" "$ESQLITE/c_src/sqlite3/sqlite3.h"; then
         log "Downloading SQLite $SQLITE_VERSION"
