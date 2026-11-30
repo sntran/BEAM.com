@@ -1,0 +1,111 @@
+# The static sites of examples/phoenix_demo and examples/worker
+# (beam.com INPUT -o DIR --page, through pages-app.yml) in Safari of macOS
+# and in Safari of the newest iPhone simulator, on the runner xcode-27
+# (tests/page/safari.mjs, docs/WORKERS.md "In a web page"). Each check
+# gets a screenshot at its end, in the artifacts shots-macos and
+# shots-ios. A run by hand: the build of CI does not run it.
+name: Safari
+
+on:
+  workflow_dispatch:
+    inputs:
+      beam-com:
+        description: The beam.com of the sites, as for pages-app.yml - edge, or the tag of a release (v0.1.0).
+        type: string
+        default: edge
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    name: Build the site of ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: phoenix_demo, path: examples/phoenix_demo }
+          - { name: worker, path: examples/worker }
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages-app.yml
+    with:
+      path: ${{ matrix.path }}
+      beam-com: ${{ inputs.beam-com }}
+      deploy: false
+      name: site-${{ matrix.name }}
+
+  safari:
+    name: Safari of ${{ matrix.name }}
+    needs: site
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, browser: macos }
+          - { name: the iOS simulator, browser: ios }
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          path: sites
+          pattern: site-*
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "26"
+
+      - name: The system, Safari and the simulators
+        run: |
+          for d in sites/*/; do tar -xf "$d/artifact.tar" -C "$d"; done
+          sw_vers
+          sysctl -n machdep.cpu.brand_string
+          echo "Safari $(defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString)"
+          xcrun simctl list runtimes
+
+      - name: Boot an iPhone of the newest iOS
+        if: matrix.browser == 'ios'
+        run: |
+          xcrun simctl list devices available -j > devices.json
+          udid=$(python3 - <<'PY'
+          import json, re
+          d = json.load(open("devices.json"))["devices"]
+          # The plain runtimes (not one for a single device, as iOS-27-2-iPhone19-4).
+          ios = sorted((k for k in d if re.search(r"SimRuntime\.iOS-[\d-]+$", k)),
+                       key=lambda k: [int(x) for x in re.findall(r"\d+", k)])
+          for runtime in reversed(ios):
+              phones = [x for x in d[runtime] if x["name"].startswith("iPhone")]
+              if phones:
+                  print(phones[-1]["udid"], runtime, phones[-1]["name"])
+                  break
+          PY
+          )
+          echo "the simulator: $udid"
+          set -- $udid
+          echo "UDID=$1" >> "$GITHUB_ENV"
+          xcrun simctl boot "$1"
+          xcrun simctl bootstatus "$1" -b
+
+      - name: The sites in Safari
+        run: |
+          mkdir -p shots
+          status=0
+          for site in worker phoenix_demo; do
+            echo "== $site"
+            opts=--shell
+            [ "$site" = phoenix_demo ] && opts=--phoenix-demo
+            node tests/page/safari.mjs "sites/site-$site" --base /repo/ --browser "${{ matrix.browser }}" \
+              --udid "${UDID:-booted}" --shot "shots/$site-${{ matrix.browser }}.png" $opts || status=1
+          done
+          exit $status
+
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: shots-${{ matrix.browser }}
+          path: shots
+          if-no-files-found: ignore

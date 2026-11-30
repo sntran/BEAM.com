@@ -1456,7 +1456,10 @@ was ready in 10 ms.
 In Safari, [`tests/page/safari.mjs`](../tests/page/safari.mjs) checks a
 site with no WebDriver: it opens the site with `open -a Safari` or
 `xcrun simctl openurl`, and a probe in the page sends each step back to
-its server. On the `xcode-27` runner of GitHub (November 2026, the sites
+its server. The workflow
+[`safari.yml`](../.github/workflows/safari.yml) runs it by hand (Run
+workflow, with `edge` or the tag of a release), and the build of CI does
+not. On the `xcode-27` runner of GitHub (November 2026, the sites
 of `examples/phoenix_demo` and `examples/worker` at `/repo/`, built with
 the edge `beam.com`):
 
