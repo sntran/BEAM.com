@@ -4166,7 +4166,7 @@ skips the native build, for runtimes that have the NIFs built in
 
 ### E5. vix: global functions with common names, and a precompiled libvips
 
-**Status:** vix 0.42.0.
+**Status:** vix 0.44.0.
 
 **Symptom.** The emulator does not link with the NIF of vix:
 `raise_exception` is defined two times (in the NIFs of vix and crypto).
@@ -4335,7 +4335,7 @@ other targets.
 
 ### R2. rustler finds the NIF functions with dlsym()
 
-**Status:** rustler 0.38.0, as a static NIF of beam.com (rusty_csv 0.4.6).
+**Status:** rustler 0.39.0, as a static NIF of beam.com (rusty_csv 0.5.0).
 
 **Symptom.** A NIF of rustler links into the emulator as a static NIF
 (it exports `CRATE_nif_init`), but its init function calls `dlopen()`
@@ -4354,7 +4354,7 @@ calls to the `enif_*` functions, as a NIF in C makes.
 
 ### R3. rustler_precompiled downloads a native library, or needs rustler
 
-**Status:** rustler_precompiled 0.10.1, rusty_csv 0.4.6.
+**Status:** rustler_precompiled 0.10.1, rusty_csv 0.5.0.
 
 **Symptom.** Mix downloads the precompiled NIF of a package, which
 beam.com cannot load. With `force_build`, the compilation stops:
@@ -4387,7 +4387,7 @@ for runtimes that have the NIFs built in, as for E4.
 
 ### R4. rusty_csv reads Mix.Project.config() when it compiles
 
-**Status:** rusty_csv 0.4.6.
+**Status:** rusty_csv 0.5.0.
 
 **Symptom.** `beam.com DIR -o OUT` cannot compile rusty_csv:
 `Mix.ProjectStack` is not alive.
