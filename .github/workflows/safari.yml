@@ -1,5 +1,5 @@
 # The static sites of examples/phoenix_demo and examples/worker
-# (beam.com INPUT -o DIR --page, through pages-app.yml) in Safari of macOS
+# (beam.com INPUT -o DIR --target wasm32, through pages-app.yml) in Safari of macOS
 # and in Safari of the newest iPhone simulator, on the runner xcode-27
 # (tests/page/safari.mjs, docs/WORKERS.md "In a web page"). Each check
 # gets a screenshot at its end, in the artifacts shots-macos and

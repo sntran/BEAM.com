@@ -579,6 +579,22 @@ if [ -d examples ]; then
             failed="$failed
   script_check.b.com big 1000000 with a slow reader: $slow lines (expected 1000001)"
         fi
+        # A reader that goes away (head -1): the program stops with the
+        # status 141, as a C program that SIGPIPE stops, with no message.
+        # Before, its next write waited forever.
+        rm -f "$dir/epipe.status"
+        ( $runner "$dir/script_check.b.com" big 2>"$dir/epipe.err"
+          echo $? >"$dir/epipe.status" ) | head -1 >/dev/null
+        epipe_status=$(cat "$dir/epipe.status" 2>/dev/null)
+        if [ "$epipe_status" = 141 ] && [ ! -s "$dir/epipe.err" ]; then
+            echo "PASS: script_check.b.com big with a reader that goes away"
+        else
+            echo "FAIL: script_check.b.com big with a reader that goes away: status $epipe_status"
+            cat "$dir/epipe.err" 2>/dev/null
+            fail=1
+            failed="$failed
+  script_check.b.com big with a reader that goes away: status $epipe_status (expected 141, no message)"
+        fi
         check script_check.b.com 'returned' spawn
         ERL_FLAGS='+S 1'
         export ERL_FLAGS
@@ -1533,12 +1549,16 @@ if [ "$os" = linux ] && [ "${BEAM_COM_TEST_OFFLINE:-0}" != 1 ] && [ -f "$dir/bea
     net_check mix.com '' local.hex --force
     # A fixed phx_new: a new version can give other deps (the checks
     # below name the git deps). Keep it equal to tests/run.ps1.
-    net_check mix.com 'phx_new' archive.install hex phx_new 1.8.16 --force
+    net_check mix.com 'phx_new' archive.install hex phx_new 1.8.17 --force
     check mix.com 'creating hello/mix.exs' phx.new hello --database sqlite3 --no-install
     linked_nifs
     if [ -d hello ] && [ -n "$exqlite_vsn" ] && [ -n "$bcrypt_vsn" ]; then
         cd hello
-        sed "s/{:ecto_sqlite3, \"[^\"]*\"},/& {:exqlite, \"$exqlite_vsn\"},/" mix.exs > mix.exs.new
+        # ecto_sql 3.14: 3.15.0 refuses the option collate: of the
+        # migration of phx.gen.auth for SQLite ("unknown option :collate
+        # given to add/3").
+        sed -e "s/{:ecto_sqlite3, \"[^\"]*\"},/& {:exqlite, \"$exqlite_vsn\"},/" \
+            -e "s/{:ecto_sql, \"[^\"]*\"}/{:ecto_sql, \"~> 3.14.0\"}/" mix.exs > mix.exs.new
         mv mix.exs.new mix.exs
         net_check mix.com 'phoenix@@exqlite' deps.get
         check mix.com 'creating lib/hello/accounts.ex' phx.gen.auth Accounts User users --no-live

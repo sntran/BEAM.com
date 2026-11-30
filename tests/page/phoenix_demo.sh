@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds examples/phoenix_demo as a static site (DIR, with DIR/app.com) with
-# beam.com --page, for the browser check (tests/page/check.mjs):
+# Builds examples/phoenix_demo as a static site (DIR, the page of beam.com
+# --target wasm32), for the browser check (tests/page/check.mjs):
 #
 #   tests/page/phoenix_demo.sh BEAM_COM DIR
 #
@@ -29,6 +29,8 @@ mix.com assets.deploy
 rm -rf _build/prod/rel/phoenix_demo
 RELEASE_ERTS=false mix.com release --overwrite
 
-rm -rf "$DIR"
-"$BEAM_COM" _build/prod/rel/phoenix_demo -o "$DIR" --page
+rm -rf "$DIR" "$DIR.out"
+"$BEAM_COM" _build/prod/rel/phoenix_demo -o "$DIR.out" --target wasm32
+mv "$DIR.out/page" "$DIR"
+rm -rf "$DIR.out"
 echo "phoenix_demo.sh: wrote $DIR"

@@ -28,16 +28,15 @@
 %% arguments and the environment.
 -module(beam_com_wasm).
 
--export([release_dir/2, write/3, overlay/4, write_site/5]).
+-export([release_dir/2, write/3, overlay/4]).
 -export([sqlite_shim/1, wasm_shim/0, nif_modules/2]).
 
 -ifdef(TEST).
 -export([release_files/2, with_host/2, with_boot_modules/2, vm_args/1, pack/1,
-         runtime_dir/1, meta/1, worker_files/3, snapshot_key/2, runtime_nifs/1,
+         runtime_dir/1, meta/1, worker_files/3, snapshot_key/2, snapshot_key/3, runtime_nifs/1,
          strip_beams/1, strip/2, compress_beams/2, with_cacerts/2, worker_name/1, with_wasm/1, without_aot/1,
          nif_files/1, nif_module/1,
          page_files/3, page_env/1, page_worker/1, host_worker/2, static_files/2, write_page/2,
-         site_files/4,
          edge_runtime/1, runtime_id/1, apps/1]).
 -endif.
 
@@ -69,7 +68,9 @@ write(Output, #{name := Name, vsn := Vsn, files := Files0} = Rel, Opts) ->
     [warn(Quiet, "warning: ~p has a NIF that the WebAssembly runtime does not have", [A])
      || A <- lists:usort(Apps), lists:member(A, native_nifs() -- runtime_nifs(Runtime))],
     Files1 = with_cacerts(with_wasm(with_sqlite(with_host(without_aot(Files0), Root), Root)), Opts),
-    Meta = meta(Rel#{apps => Apps, cacerts => lists:keymember(?CACERTS, 1, Files1)}),
+    Env = maps:get(build_env, Opts, []),
+    Meta = meta(Rel#{apps => Apps, cacerts => lists:keymember(?CACERTS, 1, Files1),
+                     build_env => Env}),
     Mods = boot_modules(Files1, Meta, Opts),
     Files = with_boot_modules(Files1, Mods),
     Worker = worker_files(Rel#{apps => Apps}, Runtime, Root),
@@ -77,7 +78,7 @@ write(Output, #{name := Name, vsn := Vsn, files := Files0} = Rel, Opts) ->
     %% the modules that the boot does not load compressed (a smaller
     %% release.bin in the memory of the isolate).
     {Packed, Compressed} = compress_beams(strip_beams(Files), Mods),
-    Bin = pack([{".release.json", json:encode(Meta#{snapshot_key => snapshot_key(Files, Worker)})}
+    Bin = pack([{".release.json", json:encode(Meta#{snapshot_key => snapshot_key(Files, Worker, Env)})}
                 | Packed]),
     [ok = filelib:ensure_path(filename:join(Output, D)) || D <- ["", "release"]],
     %% A file can be in a subdirectory (release/, licenses/otp/).
@@ -143,9 +144,11 @@ overlay(View, Native, #{name := Name, vsn := Vsn, kind := Kind}, Opts) ->
         Runtime ->
             try with_cacerts(with_wasm(with_sqlite(with_host(View, Root), Root)), Opts) of
                 Files ->
+                    Env = maps:get(build_env, Opts, []),
                     Rel = #{name => Name, vsn => Vsn, kind => Kind, files => Files,
-                            apps => apps(View), cacerts => lists:keymember(?CACERTS, 1, Files)},
-                    Meta = (meta(Rel))#{snapshot_key => snapshot_key(Files, Runtime),
+                            apps => apps(View), cacerts => lists:keymember(?CACERTS, 1, Files),
+                            build_env => Env},
+                    Meta = (meta(Rel))#{snapshot_key => snapshot_key(Files, Runtime, Env),
                                         runtime => runtime_id(Runtime),
                                         beam_com => unicode:characters_to_binary(beam_com:vsn()),
                                         otp => unicode:characters_to_binary(beam_com:otp_version())},
@@ -518,11 +521,15 @@ meta(#{name := Name, vsn := Vsn, kind := Kind, files := Files} = Rel) ->
             | VmArgs],
     %% Phoenix starts its server only with PHX_SERVER. DATABASE_PATH: the
     %% runtime.exs of Ecto SQLite needs it, and the host runs the SQL (as in
-    %% page_env/1). A variable of the host replaces each one (worker.js).
+    %% page_env/1). The variables of --env and --env-file (build_env,
+    %% beam_com_build:build_env/1) replace these. A variable of the host
+    %% replaces each one (worker.js).
     Apps = maps:get(apps, Rel, []),
     Env = [{'PHX_SERVER', <<"true">>} || lists:member(phoenix, Apps)]
         ++ [{'DATABASE_PATH', unicode:characters_to_binary(["/tmp/", Name, ".db"])}
-            || lists:member(exqlite, Apps)],
+            || lists:member(exqlite, Apps)]
+        ++ [{list_to_atom(K), unicode:characters_to_binary(V)}
+            || {K, V} <- maps:get(build_env, Rel, [])],
     %% sql: Ecto SQLite (exqlite), whose boot can change the database (the
     %% migrations): worker.js then keeps a snapshot for each database.
     #{name => unicode:characters_to_binary(Name), vsn => unicode:characters_to_binary(Vsn),
@@ -532,6 +539,13 @@ meta(#{name := Name, vsn := Vsn, kind := Kind, files := Files} = Rel) ->
 %% A snapshot that a Worker makes (worker.js) holds the memory of this
 %% runtime with this release: its key is the hash of both, and of the code
 %% of the Worker that restores it.
+%% With the variables of --env and --env-file: a boot that reads them
+%% gives another snapshot.
+snapshot_key(Files, Worker, []) ->
+    snapshot_key(Files, Worker);
+snapshot_key(Files, Worker, Env) ->
+    snapshot_key([{".env", term_to_binary(Env)} | Files], Worker).
+
 snapshot_key(Files, Worker) ->
     Parts = [D || {F, D} <- Worker, lists:member(F, ["worker.js", "beam.mjs", "beam.wasm"])],
     binary:encode_hex(crypto:hash(sha256, [Parts | pack(Files)]), lowercase).
@@ -779,6 +793,7 @@ licenses(Root) ->
 %%                 that runs one (main.js, with the option app)
 %%   app/static.json, app/...   the files of priv/static of the app, which
 %%                 the site serves (not the VM)
+%%   .nojekyll     GitHub Pages runs no Jekyll
 %%
 %% beam.wasm and release.bin are hard links to the files of DIR
 %% (write_page/2).
@@ -787,7 +802,8 @@ page_files(#{name := Name, files := Files} = Rel, Worker, Root) ->
     Statics = static_files(Name, Files),
     [{F, read(filename:join(Priv, F))} || F <- files(Priv)]
         ++ [{"env.json", page_env(Rel)},
-            {"worker.js", page_worker(proplists:get_value("worker.js", Worker))}]
+            {"worker.js", page_worker(proplists:get_value("worker.js", Worker))},
+            {".nojekyll", <<>>}]
         ++ [{F, D} || {F, D} <- Worker,
                       F =:= "browser.js" orelse F =:= "beam.mjs" orelse F =:= "app-com.js"
                           orelse F =:= "runtime-id.js"
@@ -867,55 +883,6 @@ static_files(Name, Files) ->
     Unzipped = [{Path, zlib:gunzip(D)} || {P, D} <- All, filename:extension(P) =:= ".gz",
                                           Path <- [filename:rootname(P)], not is_map_key(Path, Have)],
     lists:sort(Plain ++ Unzipped).
-
-%% beam.com INPUT -o DIR --page: a static site that runs the native file
-%% DIR/app.com in the browser of each visitor (for example on GitHub
-%% Pages). The page reads the release of app.com with range requests. The
-%% site has its own runtime, so it needs no CDN:
-%%
-%%   app.com       the app (the build wrote it)
-%%   index.html    the page, which starts main.js with { app: './app.com' }
-%%   main.js, sw.js, vm.js, ws-shim.js, scope.js, 404.html
-%%                 the page (priv/wasm_host/page)
-%%   worker.js, browser.js, browser/, beam.mjs, beam.wasm, app-com.js,
-%%   runtime-id.js, licenses/   the runtime, as in DIR/page/ of --target wasm32
-%%   app/static.json, app/...   the files of priv/static of the app, which
-%%                 the site serves (not the VM)
-%%   .nojekyll     GitHub Pages runs no Jekyll
-write_site(Dir, Name, Files, Root, Quiet) ->
-    Runtime = runtime_dir(Root),
-    Worker = worker_files(#{name => Name}, Runtime, Root),
-    Site = site_files(Name, Files, Worker, Root),
-    [begin ok = filelib:ensure_dir(P), write_file(P, D) end
-     || {F, D} <- Site, P <- [filename:join(Dir, F)]],
-    Quiet orelse io:format("~ts: wrote the site ~ts (~b files with app.com)~n"
-                           "  test: serve ~ts over HTTP, and open it in Chrome or Edge 137 or later~n"
-                           "  publish: the files of ~ts are the root of the site (GitHub Pages: "
-                           "the workflow pages-app.yml)~n",
-                           [beam_com:name(), Dir, length(Site) + 1, Dir, Dir]),
-    ok.
-
-%% The files of the site of write_site/5, without app.com.
-site_files(Name, Files, Worker, Root) ->
-    [Priv] = filelib:wildcard(filename:join([Root, "lib", "wasm_host-*", "priv", "page"])),
-    Statics = static_files(Name, Files),
-    [{F, site_page(F, read(filename:join(Priv, F)))} || F <- files(Priv)]
-        ++ [{"worker.js", page_worker(proplists:get_value("worker.js", Worker))},
-            {".nojekyll", <<>>}]
-        ++ [{F, D} || {F, D} <- Worker,
-                      lists:member(F, ["browser.js", "beam.mjs", "beam.wasm", "app-com.js", "runtime-id.js"])
-                          orelse lists:prefix("browser/", F) orelse lists:prefix("licenses/", F)]
-        ++ [{"app/static.json", json:encode([unicode:characters_to_binary(P) || {P, _} <- Statics])}
-            | [{"app" ++ P, D} || {P, D} <- Statics]].
-
-%% index.html of the site starts main.js with the option app.
-site_page("index.html", Html) ->
-    Start = <<"import { start } from './main.js';\n  start();">>,
-    binary:match(Html, Start) =:= nomatch andalso
-        throw({error, "index.html of the page: no start of main.js", []}),
-    binary:replace(Html, Start, <<"import { start } from './main.js';\n  start({ app: './app.com' });">>);
-site_page(_F, Data) ->
-    Data.
 
 write_page(Output, Files) ->
     Page = filename:join(Output, "page"),

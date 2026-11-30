@@ -173,9 +173,41 @@ defmodule BeamComTest do
       refute Map.has_key?(opts([~c"d", ~c"-o", ~c"d.com"]), :edge)
     end
 
-    test "--page: a site" do
-      assert %{page: true} = opts([~c"d", ~c"-o", ~c"site", ~c"--page"])
-      refute Map.has_key?(opts([~c"d", ~c"-o", ~c"d.com"]), :page)
+    test "--env and --env-file" do
+      assert %{
+               env: [{~c"A", ~c"1"}, {~c"B", ~c"x=y"}, {~c"C", ~c""}],
+               env_files: [:default, ~c"x.env"]
+             } =
+               opts([
+                 ~c"d",
+                 ~c"--env",
+                 ~c"A=1",
+                 ~c"--env=B=x=y",
+                 ~c"--env",
+                 ~c"C=",
+                 ~c"--env-file",
+                 ~c"--env-file=x.env"
+               ])
+
+      refute Map.has_key?(opts([~c"d"]), :env)
+
+      for v <- [~c"NOEQ", ~c"=x"] do
+        assert catch_throw(opts([~c"d", ~c"--env", v])) ==
+                 {:error, ~c"--env ~ts: not NAME=VALUE", [v]}
+      end
+
+      assert catch_throw(opts([~c"d", ~c"--env-file="])) ==
+               {:error, ~c"--env-file= needs a file", []}
+
+      assert catch_throw(opts([~c"d", ~c"--env"])) ==
+               {:error, ~c"option ~ts needs a value", [~c"--env"]}
+    end
+
+    test "--page: gone, a hint" do
+      assert catch_throw(opts([~c"d", ~c"-o", ~c"site", ~c"--page"])) ==
+               {:error,
+                ~c"there is no option --page: use \"~ts INPUT -o DIR --target wasm32\", and publish DIR/page",
+                [~c"beam.com"]}
     end
 
     test "the commands before 0.2: a hint (build)" do

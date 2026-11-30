@@ -5,6 +5,43 @@ notes of its release.
 
 ## Unreleased
 
+- The examples and the Phoenix checks use the packages with the fixes of
+  these advisories:
+  - Ecto 3.14.3: CVE-2026-118391 (GHSA-cxjx-vmm2-qr8r), the query
+    cache grows with no limit.
+  - DBConnection 2.10.3: CVE-2026-133555 (GHSA-gmmq-fw75-wq46), the
+    option `:log` of a forged `DBConnection.Stream` runs code.
+  - Phoenix 1.8.17: CVE-2026-129344, a channel message that cannot be
+    serialized stops a shared topic, and CVE-2026-128361, a presence
+    key crashes the Presence tracker.
+  - LiveView 1.2.14: CVE-2026-126334, a LiveView joined with no `url`
+    skips the `on_mount` hooks of its `live_session`.
+
+  The Phoenix demo uses the `main` commits of Phoenix and LiveView of
+  2026-11-30, which have these fixes. The Phoenix checks of
+  `tests/run.sh` and `tests/run.ps1` install `phx_new` 1.8.17. ecto_sql
+  stays at 3.14, because ecto_sql 3.15.0 refuses the option `collate:`
+  of the migration of `phx.gen.auth` for SQLite. For such an app, pin
+  `{:ecto_sql, "~> 3.14.0"}`. The examples use wrangler 4.169.1.
+- `--env NAME=VALUE` and `--env-file[=FILE]` give the program its
+  variables at the build, as with Deno. The program gets each one that
+  its environment does not have: natively (before `config/runtime.exs`),
+  on Workers, on Deno and in a web page. A file is a `.env` file of
+  Deno, with no replacement of `$NAME`. `pages-app.yml` has the input
+  `env`. See "The variables of the program" in `docs/PROGRAMS.md`.
+- `beam.com` has no option `--page`. Use `beam.com INPUT -o DIR --target
+  wasm32`, and publish `DIR/page`. The page gets the release
+  (`release.bin`) with one request, so each static host can serve the
+  site. The site of `--page` held the native `app.com`, and the page read
+  it with range requests. A host with no range requests sent all of the
+  file: 35 MB for one Phoenix app. `pages-app.yml` publishes `DIR/page`
+  now, with the same inputs. `DIR/page` also has `.nojekyll`.
+- A program of one file or with `--main` stops when the reader of its
+  standard output goes away, for example `program | head -1`: the status
+  is 141, as for a C program that SIGPIPE stops, with no message. Before,
+  its next write waited forever. OTP stops `user` after the write error,
+  and the application master of the program sent each request to the
+  stopped `user`.
 - Build URLs get the new source sooner. After a push that changes the
   source, each URL is built again, the URL with the oldest file first,
   at most 20 each day. These builds no longer take the 10 builds of

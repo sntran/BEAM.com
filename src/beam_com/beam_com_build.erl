@@ -18,7 +18,7 @@
 %% that the WebAssembly runtime reads, and no native program.
 -module(beam_com_build).
 
--export([run/1, allow/2, check_target/1, split_dir/1, temp_dir/1, executable/0]).
+-export([run/1, allow/2, check_target/1, split_dir/1, temp_dir/1, executable/0, build_env/1]).
 
 -ifdef(TEST).
 -export([default_output/1, base_apps/1, base/1, script/1, app_dir/1,
@@ -29,7 +29,8 @@
          without_docs/3,
          with_extract/2, compile_all/2, first_names/1, mix_release/3, why/1,
          install_dep/3,
-         programs/1, release_programs/2, release_extract/3, boot_extract/5]).
+         programs/1, release_programs/2, release_extract/3, boot_extract/5,
+         env_lines/2, boot_env/3, release_boot_env/5, project_boot_env/2]).
 -endif.
 
 -include_lib("kernel/include/file.hrl").
@@ -40,28 +41,13 @@
 
 %% Opts: input, apps, and optionally output. root (the zip, "/zip") and
 %% exe (the path of this executable) are for the tests.
-%% --page: OUTPUT is a directory, a static site that runs the app in the
-%% browser: OUTPUT/app.com (the native file) and the page of the
-%% WebAssembly runtime (beam_com_wasm:write_site/5).
-run(#{page := true} = Opts) ->
-    maps:get(target, Opts, none) =:= ?WASM andalso
-        throw({error, "--page writes a site with a native app.com, not with --target wasm32", []}),
-    maps:get(edge, Opts, true) =:= false andalso
-        throw({error, "--page needs the edge part of app.com: not with --no-edge", []}),
-    Dir = case Opts of
-              #{output := O} -> string:trim(slashes(O, os:type()), trailing, "/\\");
-              _ -> throw({error, "--page needs -o DIR, the directory of the site", []})
-          end,
-    filelib:is_regular(Dir) andalso
-        throw({error, "~ts: a file; --page writes a directory", [Dir]}),
-    ok = filelib:ensure_path(Dir),
-    run((maps:remove(page, Opts))#{output => filename:join(Dir, "app.com"), site => Dir});
 run(#{input := Input0, apps := ExtraApps} = Opts0) ->
     Wasm0 = maps:get(target, Opts0, none) =:= ?WASM,
     Wasm0 andalso maps:get(edge, Opts0, true) =:= false andalso
         throw({error, "--no-edge is for native files, not for --target wasm32", []}),
-    Opts = edge_file(Opts0),
-    check_edge_only(Opts),
+    Opts1 = edge_file(Opts0),
+    check_edge_only(Opts1),
+    Opts = Opts1#{build_env => build_env(Opts1)},
     Input = string:trim(slashes(Input0, os:type()), trailing, "/\\"),
     Output = slashes(maps:get(output, Opts, default_output(Input)), os:type()),
     Root = maps:get(root, Opts, ?ROOT),
@@ -215,7 +201,9 @@ build(Input, Output, Opts, ExtraApps0, Base0, Root, DepsLib) ->
     %% The priv directories that must be real files (beam_com_script).
     Extract = extract(App, [D || #{name := N} = D <- Deps, lists:member(N, Apps0)],
                       maps:get(extract_priv, Opts, [])),
-    Apps = case Extract =/= [] andalso not lists:member(beam_com_script, Apps0) of
+    %% beam_com_script also sets the variables of --env (boot_env/3).
+    Script = Extract =/= [] orelse (maps:get(build_env, Opts, []) =/= [] andalso not Wasm),
+    Apps = case Script andalso not lists:member(beam_com_script, Apps0) of
                true -> select_apps(App, ExtraApps ++ [beam_com_script], Base);
                false -> Apps0
            end,
@@ -259,17 +247,17 @@ zip_app_files(Dir) ->
         filelib:is_regular(F), Rel <- [lists:nthtail(Len, filename:split(F))],
         {ok, Data} <- [read_file(F)]].
 
-write_exe(Output, Opts, App, Apps, Kept, DepFiles, Release, Base0, Root, Exec) ->
+write_exe(Output, Opts, App, Apps, Kept, DepFiles, Release0, Base0, Root, Exec) ->
+    {Release, Originals} = project_boot_env(Release0, maps:get(build_env, Opts, [])),
     {ok, Bin} = base(Opts),
     Files = app_files(App) ++ DepFiles ++ Release ++ without_docs(Kept, Base0, Root),
     Keep = keep(Kept, Base0),
     Rel = #{name => atom_to_list(maps:get(name, App)), vsn => maps:get(vsn, App), kind => beam_com},
-    Edge = edge(Files, [], Bin, Keep, Rel, Opts, Root),
+    Edge = edge(Files, Originals, Bin, Keep, Rel, Opts, Root),
     Data = output_data(Bin, Keep, with_dirs(Files ++ sandbox_files(Opts)) ++ Edge, Edge, Exec,
                        Opts),
     write_output(Output, Data, mode(Opts)),
-    summary(Output, Data, Rel, Apps, Edge, Opts),
-    site(Opts, Rel, Files, Edge, Root).
+    summary(Output, Data, Rel, Apps, Edge, Opts).
 
 %% A release directory: the new file has the applications of the release,
 %% and the applications of the zip of beam.com that the release names but
@@ -290,10 +278,13 @@ release_exe(Dir, Output, Opts, #{name := Name, vsn := Vsn, kind := Kind, files :
                 not lists:any(fun(D) -> lists:prefix(D, P) end, ZipDirs)],
     Extract = release_extract(Own, maps:get(extract_priv, Opts, []), Dir),
     %% The boot script calls beam_com_script, from the zip of beam.com.
-    Script = [beam_com_script || Extract =/= [], not lists:keymember(beam_com_script, 1, InZip)],
+    Env = maps:get(build_env, Opts, []),
+    Script = [beam_com_script || Extract =/= [] orelse Env =/= [],
+                                 not lists:keymember(beam_com_script, 1, InZip)],
     Kept = [A || {A, _} <- InZip] ++ Script,
     {Native0, Changed0} = native_release(Own, Kind, Rel),
-    {Native, Changed} = boot_extract(Native0, Changed0, Vsn, Extract, Base0),
+    {Native1, Changed1} = boot_extract(Native0, Changed0, Vsn, Extract, Base0),
+    {Native, Changed} = release_boot_env(Native1, Changed1, Vsn, Env, Base0),
     Kind =:= mix andalso env_warning(Dir, Vsn, Opts),
     %% The runtime reads the files of the release as they are, and
     %% tmp/run.runtime.config of a Mix release (beam_com_wasm:meta/1).
@@ -306,17 +297,7 @@ release_exe(Dir, Output, Opts, #{name := Name, vsn := Vsn, kind := Kind, files :
     Data = output_data(Bin, Keep, with_dirs(Files ++ sandbox_files(Opts)) ++ Edge, Edge,
                        release_programs(Dir, Native), Opts),
     write_output(Output, Data, mode(Opts)),
-    summary(Output, Data, Rel, [A || {A, _} <- RelApps], Edge, Opts),
-    site(Opts, Rel, Files, Edge, Root).
-
-%% --page: the page of the site, next to OUTPUT (DIR/app.com). The page
-%% runs the edge part of app.com: a file with none cannot run there.
-site(#{site := _}, _Rel, _Files, [], _Root) ->
-    throw({error, "--page: app.com has no edge part, so it cannot run in a web page", []});
-site(#{site := Dir} = Opts, #{name := Name}, Files, _Edge, Root) ->
-    beam_com_wasm:write_site(Dir, Name, Files, Root, maps:get(quiet, Opts, false));
-site(_Opts, _Rel, _Files, _Edge, _Root) ->
-    ok.
+    summary(Output, Data, Rel, [A || {A, _} <- RelApps], Edge, Opts).
 
 %% The applications of the .rel file of a release directory: [{App, Vsn}].
 rel_apps(Dir, Name, Vsn) ->
@@ -403,11 +384,7 @@ release_extract_app(Files, App, Dir) ->
 boot_extract(Files, Changed, _Vsn, [], _Base) ->
     {Files, Changed};
 boot_extract(Files, Changed, Vsn, Extract, Base) ->
-    Script = case Base of
-                 #{beam_com_script := #{vsn := V}} -> V;
-                 _ -> throw({error, "--extract-priv: ~ts has no beam_com_script", [beam_com:name()]})
-             end,
-    Ebin = "$ROOT/lib/beam_com_script-" ++ Script ++ "/ebin",
+    Ebin = script_ebin(Base, "--extract-priv"),
     Boot = "releases/" ++ Vsn ++ "/start.boot",
     Stdlib = {apply, {application, start_boot, [stdlib, permanent]}},
     Cmd = fun({progress, modules_loaded} = C) ->
@@ -423,6 +400,222 @@ boot_extract(Files, Changed, Vsn, Extract, Base) ->
                 (F) -> F
              end,
     {[Change(F) || F <- Files], lists:usort([Boot | Changed])}.
+
+%% The code path of beam_com_script in the zip of beam.com, for a boot
+%% script of a release (Option: the option that needs it).
+script_ebin(#{beam_com_script := #{vsn := V}}, _Option) ->
+    "$ROOT/lib/beam_com_script-" ++ V ++ "/ebin";
+script_ebin(_Base, Option) ->
+    throw({error, "~ts: ~ts has no beam_com_script", [Option, beam_com:name()]}).
+
+%% --env and --env-file in the boot script of a release:
+%% beam_com_script:env/1 (boot_env/3). The runtime of the edge part reads
+%% the boot as it was (Changed), and gets the variables from .release.json
+%% (beam_com_wasm:meta/1).
+release_boot_env(Files, Changed, _Vsn, [], _Base) ->
+    {Files, Changed};
+release_boot_env(Files, Changed, Vsn, Env, Base) ->
+    Ebin = script_ebin(Base, "--env"),
+    Boot = "releases/" ++ Vsn ++ "/start.boot",
+    {[case F of
+          {Boot, D} -> {Boot, boot_env(D, Env, Ebin)};
+          _ -> F
+      end || F <- Files],
+     lists:usort([Boot | Changed])}.
+
+%% --env and --env-file in the boot script of a project build (release/5,
+%% with beam_com_script). Returns the files, and the boot as it was for
+%% the edge part (the originals of edge/7).
+project_boot_env(Release, []) ->
+    {Release, []};
+project_boot_env(Release, Env) ->
+    Boots = [F || {P, _} = F <- Release, lists:suffix("/start.boot", P)],
+    {[case lists:member(F, Boots) of
+          true -> {P, boot_env(D, Env, none)};
+          false -> F
+      end || {P, D} = F <- Release],
+     Boots}.
+
+%% The boot script Data with the variables Env ([{Name, Value}]):
+%% beam_com_script:env/1 sets each one that the environment of the start
+%% does not have, at the place of with_env/2 (before the config providers
+%% of Elixir). Ebin: the code path of beam_com_script for a boot that does
+%% not load it (a release), or none.
+boot_env(Data, Env, Ebin) ->
+    {script, Id, Cmds0} = binary_to_term(iolist_to_binary(Data)),
+    Loaded = lists:any(fun({primLoad, Mods}) -> lists:member(beam_com_script, Mods);
+                          (_) -> false
+                       end, Cmds0),
+    Cmds = case Loaded orelse Ebin =:= none of
+               true ->
+                   Cmds0;
+               false ->
+                   lists:flatmap(fun({progress, modules_loaded} = C) ->
+                                         [{path, [Ebin]}, {primLoad, [beam_com_script]}, C];
+                                    (C) ->
+                                         [C]
+                                 end, Cmds0)
+           end,
+    term_to_binary({script, Id, with_env(Cmds, [{apply, {beam_com_script, env, [Env]}}])}).
+
+%% --env NAME=VALUE and --env-file[=FILE] (beam_com:build_options/2), as
+%% Deno: the variables of the program, [{Name, Value}], in the order of
+%% the first place of each name. The program gets each one that its
+%% environment does not have: natively, beam_com_script:env/1 in the boot;
+%% at the edge, the environment of .release.json, below the variables of
+%% the host (beam_com_wasm:meta/1).
+%% - A file has NAME=VALUE lines (env_lines/2). In one file, the first
+%%   line of a name wins.
+%% - A later file wins over an earlier file.
+%% - --env wins over the files, and the last --env of a name wins.
+build_env(#{build_env := Env}) ->
+    Env;
+build_env(Opts) ->
+    Files = [env_file(F) || F <- maps:get(env_files, Opts, [])],
+    FromFiles = lists:foldl(fun(Vars, Acc) -> merge_env(Acc, Vars) end, [], Files),
+    Given = [{check_env_name("--env", Name), Value} || {Name, Value} <- maps:get(env, Opts, [])],
+    lists:foldl(fun(Var, Acc) -> merge_env(Acc, [Var]) end, FromFiles, Given).
+
+%% Each variable of Vars in the place of the one of the same name in Acc,
+%% or at the end.
+merge_env(Acc, Vars) ->
+    lists:foldl(fun({Name, _} = Var, A) -> lists:keystore(Name, 1, A, Var) end, Acc, Vars).
+
+%% --env-file with no file: .env of the current directory, or of the first
+%% parent directory with one (as Deno).
+env_file(default) ->
+    {ok, Cwd} = file:get_cwd(),
+    case env_up(Cwd) of
+        none -> throw({error, "--env-file: no .env in ~ts or in a parent directory", [Cwd]});
+        File -> env_file(File)
+    end;
+env_file(File) ->
+    case file:read_file(File) of
+        {ok, Data} ->
+            %% In one file, the first line of a name wins.
+            lists:foldl(fun({Name, _} = Var, Acc) ->
+                                case lists:keymember(Name, 1, Acc) of
+                                    true -> Acc;
+                                    false -> Acc ++ [Var]
+                                end
+                        end, [], env_lines(File, Data));
+        {error, Reason} ->
+            throw({error, "--env-file ~ts: ~ts", [File, file:format_error(Reason)]})
+    end.
+
+env_up(Dir) ->
+    File = filename:join(Dir, ".env"),
+    case {filelib:is_regular(File), filename:dirname(Dir)} of
+        {true, _} -> File;
+        {false, Dir} -> none;
+        {false, Parent} -> env_up(Parent)
+    end.
+
+%% The variables of the text of an env file ([{Name, Value}], with each
+%% line of a name), as the dotenv files of Deno:
+%% - NAME=VALUE on each line, with "export " before it or not. A line that
+%%   is empty or starts with # is a comment.
+%% - A value in single quotes is as it is. A value in double quotes has
+%%   the escapes \n, \r, \t, \", \\ and \$. Text after the closing quote
+%%   can only be a comment.
+%% - A value with no quotes ends at a # after a space or a tab, with no
+%%   space at its ends.
+%% Caution: Deno replaces $NAME and ${NAME} in a value with no quotes or in
+%% double quotes, and beam.com does not. Such a value is an error, so the
+%% same file does not give two values: put it in single quotes.
+env_lines(File, Data0) ->
+    Data = case Data0 of
+               <<16#EF, 16#BB, 16#BF, Rest/binary>> -> Rest;
+               _ -> Data0
+           end,
+    Text = case unicode:characters_to_list(Data) of
+               L when is_list(L) -> L;
+               _ -> throw({error, "--env-file ~ts: not UTF-8 text", [File]})
+           end,
+    Lines = string:split(Text, "\n", all),
+    lists:append([env_line({File, N}, string:trim(L, both, " \t\r"))
+                  || {N, L} <- lists:zip(lists:seq(1, length(Lines)), Lines)]).
+
+env_line(_At, "") ->
+    [];
+env_line(_At, "#" ++ _) ->
+    [];
+env_line(At, "export" ++ [C | Rest]) when C =:= $\s; C =:= $\t ->
+    env_line(At, string:trim(Rest, leading, " \t"));
+env_line({File, N} = At, Line) ->
+    case string:split(Line, "=") of
+        [Name, Rest] ->
+            Where = lists:flatten(io_lib:format("~ts:~b", [File, N])),
+            [{check_env_name(Where, string:trim(Name, trailing, " \t")), env_value(At, Rest)}];
+        _ ->
+            throw({error, "~ts:~b: not NAME=VALUE", [File, N]})
+    end.
+
+env_value(At, Raw) ->
+    case string:trim(Raw, leading, " \t") of
+        [$' | Rest] ->
+            case string:split(Rest, "'") of
+                [Value, After] -> after_quote(At, After), Value;
+                _ -> env_error(At, "no closing quote")
+            end;
+        [$" | Rest] ->
+            double_quoted(At, Rest, []);
+        _ ->
+            no_expand(At, string:trim(unquoted(Raw, []), both, " \t"))
+    end.
+
+unquoted([C, $# | _], Acc) when C =:= $\s; C =:= $\t -> lists:reverse(Acc);
+unquoted([C | Rest], Acc) -> unquoted(Rest, [C | Acc]);
+unquoted([], Acc) -> lists:reverse(Acc).
+
+double_quoted(At, [$\\, C | Rest], Acc) ->
+    E = case C of
+            $n -> "\n";
+            $r -> "\r";
+            $t -> "\t";
+            _ when C =:= $"; C =:= $\\; C =:= $$ -> [C];
+            _ -> [$\\, C]
+        end,
+    double_quoted(At, Rest, lists:reverse(E, Acc));
+double_quoted(At, [$" | After], Acc) ->
+    after_quote(At, After),
+    lists:reverse(Acc);
+double_quoted(At, [$$, C | _], _Acc) when C =:= ${; C =:= $_; C >= $A, C =< $Z;
+                                          C >= $a, C =< $z ->
+    no_expand(At, [$$, C]);
+double_quoted(At, [C | Rest], Acc) ->
+    double_quoted(At, Rest, [C | Acc]);
+double_quoted(At, [], _Acc) ->
+    env_error(At, "no closing quote").
+
+after_quote(At, After) ->
+    case string:trim(After, leading, " \t") of
+        "" -> ok;
+        "#" ++ _ -> ok;
+        _ -> env_error(At, "text after the closing quote")
+    end.
+
+no_expand(At, Value) ->
+    case re:run(Value, "\\$[A-Za-z_{]", [unicode]) of
+        nomatch -> Value;
+        _ -> env_error(At, "beam.com does not replace $NAME: put this value in single quotes")
+    end.
+
+env_error({File, N}, Text) ->
+    throw({error, "~ts:~b: ~ts", [File, N, Text]}).
+
+%% A name of letters, digits and _, not a variable of the runtime: the
+%% boot sets these, and the host reads them before the boot.
+check_env_name(Where, Name) ->
+    Upper = string:uppercase(Name),
+    re:run(Name, "^[A-Za-z_][A-Za-z0-9_]*$", [unicode]) =:= nomatch andalso
+        throw({error, "~ts: ~ts is not a name of letters, digits and _", [Where, Name]}),
+    Runtime = lists:any(fun(P) -> lists:prefix(P, Upper) end, ["RELEASE_", "ERL_", "BEAM_", "WASM_HOST"])
+        orelse lists:member(Upper, ["ROOTDIR", "BINDIR", "EMU", "PROGNAME"]),
+    Runtime andalso
+        throw({error, "~ts: ~ts is a variable of the runtime: set it where the program runs",
+               [Where, Name]}),
+    Name.
 
 %% The start script of a Mix release runs releases/VSN/env.sh, and a
 %% native file has no start script: a warning when env.sh has a line that

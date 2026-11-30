@@ -32,12 +32,17 @@ defmodule Studio.MixProject do
 
   defp deps do
     [
-      {:phx_new, "1.8.15"},
-      # The packages of a new project (phx_new 1.8.15).
-      {:phoenix, "~> 1.8.15"},
+      {:phx_new, "1.8.17"},
+      # The packages of a new project (phx_new 1.8.17).
+      {:phoenix, "~> 1.8.17"},
       {:phoenix_ecto, "~> 4.5"},
-      {:ecto_sql, "~> 3.13"},
+      # ecto_sql 3.15.0 refuses the option collate: of add/3 in the
+      # migration of phx.gen.auth for SQLite. 3.14 has ecto 3.14.3 and
+      # db_connection 2.10.3, with the fixes of their advisories.
+      {:ecto_sql, "~> 3.14.0"},
       {:ecto_sqlite3, ">= 0.0.0"},
+      # beam.com links the NIF of exqlite 0.41.0. Keep this version.
+      {:exqlite, "0.41.0"},
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_view, "~> 1.2.0"},
       {:telemetry_metrics, "~> 1.0"},
