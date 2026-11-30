@@ -333,15 +333,27 @@ class Release(unittest.TestCase):
 
     def test_today_does_not_count_a_sha256_file(self):
         now = datetime.datetime(2026, 11, 6, 12, tzinfo=datetime.timezone.utc)
-        cb.assets = lambda: [
+        cb.assets = lambda: [dict(a, browser_download_url="https://x/" + a["name"]) for a in [
             {"name": "beam-u.q.0123.com", "created_at": "2026-11-06T01:00:00Z"},
             {"name": "beam-u.q.0123.com.sha256", "created_at": "2026-11-06T01:00:00Z"},
             {"name": "beam-u.q.0123.com.json", "created_at": "2026-11-06T01:00:00Z"},
             {"name": "beam-u.q.0123.com.new", "created_at": "2026-11-06T01:00:00Z"},
             {"name": "beam-u.q.4567.20261106.txt", "created_at": "2026-11-06T02:00:00Z"},
             {"name": "beam-u.q.89ab.com", "created_at": "2026-11-05T23:00:00Z"},
-        ]
-        self.assertEqual(cb.today(now), 2)
+        ]]
+        self.assertEqual(cb.today(now, read=lambda url: b"{}"), 2)
+
+    def test_built_today_counts_people_and_rebuilds_apart(self):
+        now = datetime.datetime(2026, 11, 6, 12, tzinfo=datetime.timezone.utc)
+        day = "2026-11-06T01:00:00Z"
+        cb.assets = lambda: [
+            {"name": n, "created_at": day, "browser_download_url": f"https://x/{n}"}
+            for n in ("beam-u.q.0123.com", "beam-u.q.0123.com.json",
+                      "beam-u.q.4567.com", "beam-u.q.4567.com.json",
+                      "beam-0123456789abcdef.com")]
+        jsons = {"https://x/beam-u.q.0123.com.json": b'{"rebuild": true}',
+                 "https://x/beam-u.q.4567.com.json": b'{"rebuild": false}'}
+        self.assertEqual(cb.built_today(now, read=lambda url: jsons[url]), (2, 1))
 
 
 def asset(name, number, created="2026-11-06T01:00:00Z"):
@@ -352,9 +364,9 @@ def asset(name, number, created="2026-11-06T01:00:00Z"):
 class Saved(unittest.TestCase):
     """Keeps the functions and the variables that a test changes."""
     NAMES = ("upload", "replace", "asset_name", "assets", "release", "github", "facts",
-             "today", "source", "url_key", "stale_urls", "keep")
+             "today", "built_today", "source", "url_key", "stale_urls", "keep")
     VARIABLES = ("GITHUB_OUTPUT", "GITHUB_REPOSITORY", "GITHUB_SHA", "URL", "KEY",
-                 "INPUT_QUERY", "GITHUB_SERVER_URL")
+                 "INPUT_QUERY", "GITHUB_SERVER_URL", "INPUT_REBUILD", "GITHUB_RUN_NUMBER")
 
     def setUp(self):
         self.saved = {n: getattr(cb, n) for n in self.NAMES}
@@ -415,6 +427,7 @@ class Put(Saved):
         cb.asset_name = lambda: "beam-u.q.0123.com"
         os.environ.update(URL="q.0123", KEY="k" * 64, GITHUB_SHA="c" * 40, INPUT_QUERY="jit: 0&")
         os.environ.pop("GITHUB_OUTPUT", None)
+        os.environ.pop("INPUT_REBUILD", None)
         with tempfile.NamedTemporaryFile() as f:
             cb.put(f.name)
         self.assertEqual([s[0] for s in stored], [
@@ -422,7 +435,36 @@ class Put(Saved):
         self.assertEqual(stored[2][2], "application/json")
         self.assertEqual(cb.json.loads(stored[2][1]),
                          {"key": "k" * 64, "commit": "c" * 40, "query": "jit: 0&", "kept": "https://kept/x",
-                          "sha256": hashlib.sha256(b"").hexdigest()})
+                          "sha256": hashlib.sha256(b"").hexdigest(), "rebuild": False})
+        # A run with the input rebuild marks its file as a new build of the URL.
+        stored.clear()
+        os.environ["INPUT_REBUILD"] = "1"
+        with tempfile.NamedTemporaryFile() as f:
+            cb.put(f.name)
+        self.assertIs(cb.json.loads(stored[2][1])["rebuild"], True)
+
+
+class Queue(Saved):
+    def setUp(self):
+        super().setUp()
+        os.environ["GITHUB_RUN_NUMBER"] = "7"
+
+    def answer(self, method, path):
+        return {"workflow_runs": []}
+
+    def test_people_have_their_limit(self):
+        os.environ.pop("INPUT_REBUILD", None)
+        cb.built_today = lambda: (cb.DAILY - 1, cb.REBUILD_DAILY)
+        self.assertIsNone(cb.queue(sleep=lambda s: None))
+        cb.built_today = lambda: (cb.DAILY, 0)
+        self.assertEqual(cb.queue(sleep=lambda s: None), "daily_limit")
+
+    def test_the_rebuilds_have_their_limit(self):
+        os.environ["INPUT_REBUILD"] = "1"
+        cb.built_today = lambda: (cb.DAILY, cb.REBUILD_DAILY - 1)
+        self.assertIsNone(cb.queue(sleep=lambda s: None))
+        cb.built_today = lambda: (0, cb.REBUILD_DAILY)
+        self.assertEqual(cb.queue(sleep=lambda s: None), "daily_limit")
 
 
 class Replace(Saved):
@@ -504,6 +546,20 @@ class Urls(Saved):
             f"beam-u.only.zzz.com: no new build (Not NIFs that a build can use: zzz)\n"
             f"beam-u.q.{Q0}.com: no query in beam-u.q.{Q0}.com.json, so no new build\n"))
 
+    def test_the_oldest_file_first(self):
+        # The name sorts last, and the file is the oldest: its new build
+        # comes first, so a limit of each day does not leave it out.
+        q = "f" * 32
+        self.FACTS = dict(self.FACTS, **{
+            f"beam-u.q.{Q4}.com.json": {"key": "x", "query": "jit: 0&"},
+            f"beam-u.q.{q}.com.json": {"key": "x", "query": "jit: 1&"}})
+        found = [asset(f"beam-u.q.{Q4}.com", 1, "2026-11-29T13:00:00Z"),
+                 asset(f"beam-u.q.{Q4}.com.json", 2, "2026-11-29T13:00:00Z"),
+                 asset(f"beam-u.q.{q}.com", 3, "2026-11-18T05:00:00Z"),
+                 asset(f"beam-u.q.{q}.com.json", 4, "2026-11-18T05:00:00Z")]
+        self.assertEqual(cb.stale_urls(found, "text"),
+                         [(f"q.{q}", "jit: 1&"), (f"q.{Q4}", "jit: 0&")])
+
     def test_a_stale_query(self):
         self.FACTS = dict(self.FACTS, **{f"beam-u.q.{Q4}.com.json": {"key": "x", "query": "jit: 0&"}})
         found = [asset(f"beam-u.q.{Q4}.com", 1), asset(f"beam-u.q.{Q4}.com.json", 2)]
@@ -544,7 +600,7 @@ class Rebuild(Saved):
         cb.assets = lambda: []
         cb.source = lambda commit: "text"
         cb.stale_urls = lambda found, text: [("plus.vix", ""), ("q.0123", "jit: 0&")]
-        cb.today = lambda: 0
+        cb.built_today = lambda: (0, 0)
         self.polls = []
         self.time = [0]
 
@@ -579,10 +635,17 @@ class Rebuild(Saved):
         self.assertEqual(methods, ["POST", "GET", "GET", "GET", "POST", "GET"])
 
     def test_the_limit_of_each_day(self):
-        cb.today = lambda: cb.REBUILD_DAILY
+        cb.built_today = lambda: (0, cb.REBUILD_DAILY)
         self.rebuild()
         self.assertEqual(self.calls, [])
         self.assertIn("the other URLs wait for the next run", self.out.getvalue())
+
+    def test_the_builds_of_people_do_not_stop_the_rebuilds(self):
+        cb.built_today = lambda: (cb.DAILY, 0)
+        self.polls = [self.title("plus.vix", "completed", "success"),
+                      self.title("q.0123", "completed", "success")]
+        self.rebuild()
+        self.assertEqual([c[0] for c in self.calls].count("POST"), 2)
 
     def test_a_run_that_does_not_show(self):
         self.rebuild()

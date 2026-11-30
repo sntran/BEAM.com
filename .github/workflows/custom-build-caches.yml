@@ -262,8 +262,9 @@ jobs:
   # source: a new build of each one, one at a time, through
   # custom-build.yml with the input rebuild. Each run builds only when the
   # KEY of its source is not the KEY of beam-u.URL.com.json, and its new
-  # file replaces the old one. At most custom_build.py REBUILD_DAILY new
-  # builds of the day: the next run (each day) does the rest.
+  # file replaces the old one, the oldest file first. At most
+  # custom_build.py REBUILD_DAILY new builds of the URLs each day: the next
+  # run (each day) does the rest. They do not count in the limit of people.
   urls:
     name: New builds of the URLs
     needs: caches
