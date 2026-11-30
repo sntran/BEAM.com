@@ -86,7 +86,6 @@ lazy_html as a NIF library in WebAssembly ([`docs/NIFS.md`](../docs/NIFS.md),
 | Patch | File | What it does | Items |
 |---|---|---|---|
 | `fine/0001-no-exceptions.patch` | `c_include/fine.hpp` | With `FINE_NO_EXCEPTIONS`, fine raises a pending error when the NIF function returns, with no C++ exception. | F1 |
-| `fine/0002-quiet-variant.patch` | `c_include/fine.hpp` | A variant does not format the term for the error of a type that it tries before the last one. | F2 |
 | `lazy_html/0001-no-exceptions.patch` | `c_src/lazy_html.cpp` | Each `throw` returns the pending error of fine. | F1 |
 
 ## WAMR (`patches/wamr/`)

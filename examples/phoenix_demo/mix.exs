@@ -44,7 +44,7 @@ defmodule PhoenixDemo.MixProject do
   defp deps do
     [
       # beam.com links the NIFs of bcrypt_elixir 4.0.0 and exqlite 0.43.0,
-      # and holds the NIF files of lazy_html 0.1.13. Keep these versions.
+      # and holds the NIF files of lazy_html 0.1.16. Keep these versions.
       {:bcrypt_elixir, "4.0.0"},
       {:exqlite, "0.43.0"},
       {:phoenix, github: "phoenixframework/phoenix", override: true},
@@ -57,7 +57,7 @@ defmodule PhoenixDemo.MixProject do
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, github: "phoenixframework/phoenix_live_view", override: true},
-      {:lazy_html, "0.1.13", only: :test},
+      {:lazy_html, "0.1.16", only: :test},
       {:phoenix_live_dashboard, "~> 0.9.1"},
       {:esbuild, "~> 0.10", runtime: Mix.env() == :dev},
       {:tailwind, "~> 0.5", runtime: Mix.env() == :dev},

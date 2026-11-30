@@ -16,8 +16,12 @@ notes of its release.
     libpng 1.6.59 (the versions of its sharp-libvips) and resvg 0.50.0
     for SVG, rusty_csv 0.5.0, and ex_pdfium 0.7.0 with PDFium
     `chromium/8125`.
-
-  lazy_html stays at 0.1.13.
+  - lazy_html 0.1.16 with fine 0.2.0 (the NIF library in WebAssembly of
+    LiveViewTest). lazy_html 0.1.14 to 0.1.16 add the options
+    `:max_depth`, `:max_memory`, `:max_attributes` and `:timeout`, fix a
+    crash with an invalid CSS selector, and make `to_tree/2` copy the
+    text, so its result does not keep the whole document. A project with
+    `{:lazy_html, "0.1.13"}` must use `{:lazy_html, "0.1.16"}`.
 - The examples and the Phoenix checks use the packages with the fixes of
   these advisories:
   - Ecto 3.14.3: CVE-2026-118391 (GHSA-cxjx-vmm2-qr8r), the query

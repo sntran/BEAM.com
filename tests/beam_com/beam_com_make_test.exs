@@ -280,11 +280,11 @@ defmodule BeamComMakeTest do
 
     # The files of priv/nifs of this repository.
     test "nif_files/2 and file_nifs/0: the files of beam.com" do
-      names = for {name, _} <- :beam_com_make.nif_files(:lazy_html, ~c"0.1.13"), do: name
+      names = for {name, _} <- :beam_com_make.nif_files(:lazy_html, ~c"0.1.16"), do: name
       assert ~w(liblazy_html.aarch64.aot liblazy_html.wasm liblazy_html.x86_64.aot)c == names
-      assert [] == :beam_com_make.nif_files(:lazy_html, ~c"0.1.12")
-      assert [] == :beam_com_make.nif_files(:other, ~c"0.1.13")
-      assert {:lazy_html, ~c"0.1.13"} in :beam_com_make.file_nifs()
+      assert [] == :beam_com_make.nif_files(:lazy_html, ~c"0.1.13")
+      assert [] == :beam_com_make.nif_files(:other, ~c"0.1.16")
+      assert {:lazy_html, ~c"0.1.16"} in :beam_com_make.file_nifs()
       assert :beam_com_make.priv() == :filename.join(:code.lib_dir(:beam_com), ~c"priv")
     end
 

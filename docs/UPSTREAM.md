@@ -4449,7 +4449,8 @@ macOS and Windows).
 
 ### F1. A C++ NIF with exceptions does not build for wasm32-wasi
 
-**Status:** fine 0.1.6 and lazy_html 0.1.13, Zig 0.17 and wasi-sdk 27.
+**Status:** fine 0.2.0 and lazy_html 0.1.16, Zig 0.17.1. (fine 0.1.6
+and lazy_html 0.1.13 with Zig 0.17 and wasi-sdk 27 before.)
 
 **Symptom.** The link of a NIF library that throws (fine throws for
 each argument error, and for `fine::raise`) fails for `wasm32-wasi`:
@@ -4468,8 +4469,8 @@ patch.
 
 ### F2. A variant formats the whole term for each type that it tries
 
-**Status:** fine 0.1.6 (`Decoder<std::variant<...>>`), with and without
-exceptions.
+**Status:** fixed in fine 0.2.0. Seen with fine 0.1.6
+(`Decoder<std::variant<...>>`), with and without exceptions.
 
 **Symptom.** `LazyHTML.from_tree/1` of a tree with a depth of 20,000
 takes 14.7 s with the native NIF of the hex package (96 s with the AOT
@@ -4485,14 +4486,12 @@ subtree) before it cuts the text at 100 characters. The variant then
 drops the error and tries the next type. So each level formats all the
 levels below it.
 
-**Workaround in BEAM.com.**
-[`patches/fine/0002-quiet-variant.patch`](../patches/fine/0002-quiet-variant.patch):
-while a variant tries a type that is not its last one, `format_term()`
-gives an empty text. The error of the last type has the term as before.
-`from_tree` then takes 51 ms with the AOT file.
-
-**Possible upstream fix.** The same in fine, or an error message that is
-made only when the error leaves the decoder.
+**Fix in fine 0.2.0.** A decoder gives a `DecodeError` that holds the
+term, and only `DecodeError::message/1` formats it. A variant drops the
+error of a type that fails, with no text. BEAM.com had
+`patches/fine/0002-quiet-variant.patch` for fine 0.1.6: while a variant
+tried a type that was not its last one, `format_term()` gave an empty
+text. `from_tree` then took 51 ms with the AOT file.
 
 ## wasi-libc
 
