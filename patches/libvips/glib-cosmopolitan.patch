@@ -1,4 +1,4 @@
-glib 2.90.0 with Cosmopolitan (scripts/libvips.sh, for the NIF of vix):
+glib 2.90.1 with Cosmopolitan (scripts/libvips.sh, for the NIF of vix):
 
 - O_NONBLOCK and FD_CLOEXEC are not constants in Cosmopolitan: no static
   assertion on them (C38 of docs/UPSTREAM.md).

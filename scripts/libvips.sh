@@ -21,7 +21,7 @@
 # nasm (the SIMD code of libjpeg-turbo and aom on x86_64), pkg-config,
 # curl, git and python3.
 #
-# The versions are those of sharp-libvips (the libvips of vix 0.42.0),
+# The versions are those of sharp-libvips (the libvips of vix 0.44.0),
 # with the SIMD code of zlib-ng, libjpeg-turbo, libwebp, Highway and aom,
 # and JPEG from libjpeg-turbo. Each CPU is built alone, because the
 # headers of glib and libffi differ. aarch64 is a cross build: no test
@@ -54,8 +54,8 @@ log() { printf '\n==> %s\n' "$*"; }
 # deps: begin. deps_inputs() hashes the text from here to "deps: end".
 # The downloads: NAME SHA-256 URL.
 DOWNLOADS="
-expat-2.8.5.tar.xz 1e727b8933ec51a77a9a9d9afcf8e688bce45d907c13e36ab7393fe36e703182 https://github.com/libexpat/libexpat/releases/download/R_2_8_5/expat-2.8.5.tar.xz
-glib-2.90.0.tar.xz 17d15cac2af80a33271127408e0abc2748eb297c595c2a26409e81e14e7d1b8f https://download.gnome.org/sources/glib/2.90/glib-2.90.0.tar.xz
+expat-2.10.0.tar.xz c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz
+glib-2.90.1.tar.xz 93c941aa17d5eb1d53fe838365f29a8b4e539c222a256d974ec8f30fc413e396 https://download.gnome.org/sources/glib/2.90/glib-2.90.1.tar.xz
 glib-without-gregex.patch b1f2930a11292e529de137c7eb723850e0cc0969b1a2b0358196389312acd272 https://gist.github.com/kleisauke/284d685efa00908da99ea6afbaaf39ae/raw/bdad5489a61c217850631571caf57f5db6ea8b2c/glib-without-gregex.patch
 lcms2-2.20.tar.gz 18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9 https://github.com/mm2/Little-CMS/releases/download/lcms2.20/lcms2-2.20.tar.gz
 libaom-3.15.3.tar.gz 12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04 https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz
@@ -71,7 +71,7 @@ vips-8.18.7.tar.xz 5baaead3b0bb20ffdb9e9ff09aa9fda08620923df77b63b436654cb5e0b3b
 CLONES="
 zlib-ng 2.3.3 12731092979c6d07f42da27da673a9f6c7b13586 https://github.com/zlib-ng/zlib-ng
 proxy-libintl 0.5 33934de09af6a6627eb44e310a8079df009abdbb https://github.com/frida/proxy-libintl
-libpng v1.6.58 3061454d980de7d53608f594194cfac722721d2a https://github.com/pnggroup/libpng
+libpng v1.6.59 cd952f49f95bb27154ae77dbb103032d95f6e580 https://github.com/pnggroup/libpng
 highway 1.4.0 2607d3b5b0113992fe84d3848859eae13b3b52c1 https://github.com/google/highway
 cgif v0.5.4 2dfb49c22fbe3894e46731f7e3b6ffa84311e44e https://github.com/dloebl/cgif
 libimagequant v2.4.1 ce5fdeb1ccd9db288950faa21fd09c42c0a59bbb https://github.com/lovell/libimagequant
@@ -214,7 +214,7 @@ build_deps() {
         --disable-structs --disable-docs --disable-exec-static-tramp
     make -j"$JOBS" install >> ../log 2>&1
 
-    unpack expat-2.8.5
+    unpack expat-2.10.0
     conf_build --without-xmlwf --without-docbook --without-examples --without-tests
     make -j"$JOBS" install dist_cmake_DATA= nodist_cmake_DATA= >> ../log 2>&1
 
@@ -223,7 +223,7 @@ build_deps() {
 
     # glib with no GRegex (the patch of sharp-libvips: no PCRE2), and the
     # changes for Cosmopolitan.
-    unpack glib-2.90.0
+    unpack glib-2.90.1
     patch -p1 < "$SRC/dl/glib-without-gregex.patch" > /dev/null
     patch -p1 < "$ROOT/patches/libvips/glib-cosmopolitan.patch" > /dev/null
     meson_build --force-fallback-for=gvdb -Dintrospection=disabled -Dnls=disabled \

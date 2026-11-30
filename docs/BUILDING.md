@@ -192,8 +192,8 @@ or rebar3. A custom build can have more, or less:
     NimbleCSV. The NIF is native only.
   - `ex_pdfium` is a NIF of Rust with PDFium (pdfium-render with its
     feature `static`). `scripts/pdfium.sh` builds a static `libpdfium.a`
-    for each CPU with cosmocc. It checks out PDFium `chromium/7881` (the
-    version of pdfium-render 0.9.3) with depot_tools (about 2 GB), applies
+    for each CPU with cosmocc. It checks out PDFium `chromium/8125` (the
+    version of pdfium-render 0.9.5) with depot_tools (about 2 GB), applies
     `patches/pdfium` (P1 to P4 in [`UPSTREAM.md`](UPSTREAM.md)), and builds
     it with GCC and the C++ library of cosmocc. It has no V8, no XFA and
     no stack protector. The build takes about 5 to 10 minutes for each

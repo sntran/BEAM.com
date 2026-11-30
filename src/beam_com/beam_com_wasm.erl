@@ -228,7 +228,9 @@ runtime_dir(Root) ->
 native_nifs() ->
     _ = application:load(beam_com),
     Hex = case application:get_env(beam_com, nifs) of
-              {ok, Nifs} when is_list(Nifs) -> [A || {A, _} <- Nifs];
+              %% One name for each package: a package can have more than
+              %% one version (beam_com_make:run/4).
+              {ok, Nifs} when is_list(Nifs) -> lists:usort([A || {A, _} <- Nifs]);
               _ -> []
           end,
     [esqlite | Hex] -- [exqlite].

@@ -7,12 +7,15 @@
 %% NIF), with the build directory of the package in MIX_APP_PATH
 %% (_build/dev/lib/APP). The NIFs of some packages are linked into
 %% beam.com (the env nifs of the beam_com application, which the
-%% step bundle of scripts/steps.sh sets: [{exqlite, "0.41.0"}, {bcrypt_elixir, "3.3.2"},
-%% {argon2_elixir, "4.1.3"}]). ERTS finds a
+%% step bundle of scripts/steps.sh sets: [{exqlite, "0.43.0"},
+%% {bcrypt_elixir, "4.0.0"}, {bcrypt_elixir, "3.3.2"}, {argon2_elixir, "5.0.0"},
+%% {argon2_elixir, "4.1.3"}]). A package can have more than one version: the
+%% next versions have the same NIF code as the first. ERTS finds a
 %% static NIF by the name of its module, before it opens the file that
 %% load_nif/2 gets, so these packages need no make and no C compiler:
 %%
-%%   - A package with a linked NIF, of the same version: nothing to do.
+%%   - A package with a linked NIF, of a version in the list: nothing to
+%%     do.
 %%   - A package with a linked NIF, of another version: an error (the NIF
 %%     functions of the two versions can be different).
 %%   - A package with NIF files in beam.com: the directory
@@ -77,19 +80,27 @@ run(Args, #{app_path := AppPath, cwd := Cwd, nifs := Nifs} = Env) ->
     end.
 
 run(Args, App, Nifs, #{cwd := Cwd} = Env) ->
-    case lists:keyfind(list_to_atom(App), 1, Nifs) of
-        {_, Vsn} ->
+    %% A package can have more than one entry: the first version is the
+    %% version of the source of the NIF, and the next versions have the
+    %% same NIF code (scripts/steps.sh, nif_same_code).
+    case [V || {A, V} <- Nifs, A =:= list_to_atom(App)] of
+        [Vsn | _] = Vsns ->
             case dep_version(Cwd) of
-                Other when is_list(Other), Other =/= Vsn ->
-                    throw({error, "~ts ~ts has a NIF, and ~ts has the NIF of ~ts ~ts "
-                           "(which it always uses). Use ~ts ~ts (in the deps of "
-                           "mix.exs: {:~ts, \"~ts\"})",
-                           [App, Other, name(), App, Vsn, App, Vsn, App, Vsn]});
+                Other when is_list(Other) ->
+                    case lists:member(Other, Vsns) of
+                        true -> ok;
+                        false ->
+                            throw({error, "~ts ~ts has a NIF, and ~ts has the NIF of ~ts ~ts "
+                                   "(which it always uses). Use ~ts ~ts (in the deps of "
+                                   "mix.exs: {:~ts, \"~ts\"})",
+                                   [App, Other, name(), App, Vsn, App,
+                                    lists:join(" or ", Vsns), App, Vsn]})
+                    end;
                 _ ->
                     %% "all" or "clean": the NIF is in beam.com.
                     ok
             end;
-        false ->
+        [] ->
             case find_make(maps:get(make, Env)) of
                 false ->
                     throw({error, "~ts has C code (a NIF) that is not in ~ts, and there "

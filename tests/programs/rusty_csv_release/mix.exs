@@ -10,7 +10,7 @@ defmodule RustyCsvRelease.MixProject do
       app: :rusty_csv_release,
       version: "0.1.0",
       elixir: "~> 1.18",
-      deps: [{:rusty_csv, "0.4.6"}],
+      deps: [{:rusty_csv, "0.5.0"}],
       releases: [rusty_csv_release: [include_erts: false]]
     ]
   end

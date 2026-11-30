@@ -74,7 +74,7 @@ load(Mod, Funs, Path, Info) ->
     {module, Mod} = code:load_binary(Mod, atom_to_list(Mod) ++ ".beam", Bin),
     Mod:'$init'(Path, Info).
 
-%% vix 0.42.0 (libvips 8.18): encode and decode each format of the part,
+%% vix 0.44.0 (libvips 8.18): encode and decode each format of the part,
 %% resize, thumbnail, an SVG, a bad image, and eight processes.
 vix() ->
     %% The janitor of vix (Vix.Nif.Janitor): a resource destructor sends
@@ -136,7 +136,7 @@ size_of(Img) ->
                  || F <- [<<"width">>, <<"height">>, <<"bands">>]],
     lists:flatten(io_lib:format("~bx~bx~b", [W, H, B])).
 
-%% rusty_csv 0.4.6: a parse, and the parallel parse in eight processes.
+%% rusty_csv 0.5.0: a parse, and the parallel parse in eight processes.
 csv() ->
     [[<<"a">>, <<"b">>], [<<"1">>, <<"2">>], [<<"3">>, <<"x,y">>]] =
         ?CSV:parse_string(<<"a,b\n1,2\n3,\"x,y\"\n">>),
@@ -147,7 +147,7 @@ csv() ->
     Rows = ?CSV:parse_string_parallel(Big),
     [true] = in_processes(fun() -> ?CSV:parse_string_parallel(Big) =:= Rows end).
 
-%% ex_pdfium 0.6.0 (PDFium): make, draw, save, open, read the text,
+%% ex_pdfium 0.7.0 (PDFium): make, draw, save, open, read the text,
 %% render, a bad document, and eight processes.
 pdf() ->
     {ok, D} = ?PDF:document_new(),
