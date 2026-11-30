@@ -82,7 +82,10 @@ fetch() {
     echo "$DOWNLOADS" | while read -r name sha url; do
         [ -n "$name" ] || continue
         f=$SRC/dl/$name
-        [ -f "$f" ] || { log "Downloading $name"; curl -fsSL -o "$f.part" "$url"; mv "$f.part" "$f"; }
+        # GitHub gave a release file an HTTP status of 618 two times in
+        # CI. The SHA-256 below checks each file, so curl tries again after
+        # each error.
+        [ -f "$f" ] || { log "Downloading $name"; curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$f.part" "$url"; mv "$f.part" "$f"; }
         sum=$(sha256sum "$f" | cut -d' ' -f1)
         if [ "$sum" != "$sha" ]; then
             echo "Bad SHA-256 of $name: $sum" >&2
