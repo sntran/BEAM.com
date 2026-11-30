@@ -504,6 +504,20 @@ class Urls(Saved):
             f"beam-u.only.zzz.com: no new build (Not NIFs that a build can use: zzz)\n"
             f"beam-u.q.{Q0}.com: no query in beam-u.q.{Q0}.com.json, so no new build\n"))
 
+    def test_the_oldest_file_first(self):
+        # The name sorts last, and the file is the oldest: its new build
+        # comes first, so a limit of each day does not leave it out.
+        q = "f" * 32
+        self.FACTS = dict(self.FACTS, **{
+            f"beam-u.q.{Q4}.com.json": {"key": "x", "query": "jit: 0&"},
+            f"beam-u.q.{q}.com.json": {"key": "x", "query": "jit: 1&"}})
+        found = [asset(f"beam-u.q.{Q4}.com", 1, "2026-11-29T13:00:00Z"),
+                 asset(f"beam-u.q.{Q4}.com.json", 2, "2026-11-29T13:00:00Z"),
+                 asset(f"beam-u.q.{q}.com", 3, "2026-11-18T05:00:00Z"),
+                 asset(f"beam-u.q.{q}.com.json", 4, "2026-11-18T05:00:00Z")]
+        self.assertEqual(cb.stale_urls(found, "text"),
+                         [(f"q.{q}", "jit: 1&"), (f"q.{Q4}", "jit: 0&")])
+
     def test_a_stale_query(self):
         self.FACTS = dict(self.FACTS, **{f"beam-u.q.{Q4}.com.json": {"key": "x", "query": "jit: 0&"}})
         found = [asset(f"beam-u.q.{Q4}.com", 1), asset(f"beam-u.q.{Q4}.com.json", 2)]

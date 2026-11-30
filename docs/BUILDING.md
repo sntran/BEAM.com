@@ -387,7 +387,7 @@ curl -fo beam.com 'https://mkfifo.com/beam.com?otp_version=29.1.2&apps+=mnesia&a
   commit, the lines of its query, its SHA-256, and the URL of its kept
   file (see [A fixed version of a build](#a-fixed-version-of-a-build)). After a push that changes the
   source of a build, the job `urls` of `custom-build-caches.yml` builds
-  each URL again whose key changed, one at a time
+  each URL again whose key changed, one at a time, the oldest file first
   (`custom_build.py rebuild-urls`):
   - The old file stays until the new build is ready. Then the new file
     replaces it, with its `.sha256` file. A request of the URL never

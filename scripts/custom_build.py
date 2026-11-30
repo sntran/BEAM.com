@@ -843,7 +843,12 @@ def stale_urls(found, source_text, read=None):
     (the files of the release) whose NAME.json does not name the KEY of a
     build of the source SOURCE_TEXT. A file of a URL q.HASH with no query
     in NAME.json (a build before NAME.json) stays as it is, until the
-    cleanup of 30 days."""
+    cleanup of 30 days.
+
+    The oldest file comes first, then the name. rebuild_urls() makes at
+    most REBUILD_DAILY new builds each day, so with the order of the names
+    the URLs at the end of that order did not get a new build while each
+    day had a change of the source."""
     by_name = {a["name"]: a for a in found}
     out = []
     for name in sorted(by_name):
@@ -861,8 +866,8 @@ def stale_urls(found, source_text, read=None):
             print(f"{name}: no new build ({str(error)[:200]})")
             continue
         if known.get("key") != new:
-            out.append((url, query))
-    return out
+            out.append((by_name[name].get("created_at", ""), name, url, query))
+    return [(url, query) for _, _, url, query in sorted(out)]
 
 
 def run_of(runs, title, since):
