@@ -3,9 +3,12 @@
 %%
 %%   beam.com tests/programs/close_check.erl DIR
 %%
-%% 1. 50 times: open a file of DIR, write 1 byte, close. The median of the
-%%    close must be less than 2 ms. On Windows, the libc flushed the file
-%%    to the disk at each close (about 9 ms on the ARM64 runner of CI).
+%% 1. 50 times: open a new file of DIR, write 1 byte, close. The median of
+%%    the close must be less than 2 ms. On Windows, the libc flushed the
+%%    file to the disk at each close (about 9 ms on the ARM64 runner of
+%%    CI). The file is new each time: on ext4, the close of a file that its
+%%    open truncated sends the data to the disk (auto_da_alloc), so the
+%%    time of that close is the time of the disk (3.7 ms on one runner).
 %% 2. A socket with {linger, {true, 10}} and 48000 bytes in flight is
 %%    closed: the peer must get all the bytes and then the end of the
 %%    stream, in less than 5 s, 20 times. On Windows, the connection stayed
@@ -23,6 +26,7 @@
 main([Dir]) ->
     F = filename:join(Dir, "close_check.tmp"),
     Us = [begin
+              _ = file:delete(F),
               {ok, Fd} = file:open(F, [write, raw, binary]),
               ok = file:write(Fd, <<"x">>),
               element(1, timer:tc(file, close, [Fd]))
