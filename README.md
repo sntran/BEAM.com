@@ -139,6 +139,110 @@ The npm package `beam.com` runs the same file on Cloudflare Workers, on
 Deno Deploy, in a web page and in Node.js. See [Deploy to the
 edge](#deploy-to-the-edge).
 
+## BEAM.com, now with tailwind.com
+
+[tailwind.com](https://github.com/sntran/tailwind.com) is Tailwind CSS 4
+in one executable file, made in the way of BEAM.com. One file of about
+23 MB runs on the same systems and CPUs as `beam.com`, with no Node.js.
+A Phoenix app can use it in two ways: as its dep, and as a NIF in
+`beam.com`. Each way is a choice. The configuration of the app does not
+change, so you can go back to the stock app at any time.
+
+### The stock Phoenix app
+
+The app of `mix phx.new` uses the Hex package `tailwind`, and it works
+with `mix.com` as it does with Elixir. The line in `mix.exs` is, for
+example (as in [`examples/phoenix_demo`](examples/phoenix_demo/mix.exs)):
+
+```elixir
+{:tailwind, "~> 0.5", runtime: Mix.env() == :dev},
+```
+
+The watcher of the endpoint and `mix assets.deploy` download the
+official `tailwindcss` program of the version of `config :tailwind` into
+`_build`, and run it as a port. Each system and CPU has its own program.
+On Windows on ARM64, the Hex package refuses the CPU (`aarch64`) of the
+native half of `beam.com`: see "Phoenix in one file" in
+[`docs/ELIXIR.md`](docs/ELIXIR.md).
+
+### tailwind.com in place of the Hex package
+
+Change the source of the dep in `mix.exs`, and run `mix.com deps.get`:
+
+```elixir
+{:tailwind, github: "sntran/tailwind.com", tag: "v0.6.0", runtime: Mix.env() == :dev},
+```
+
+tailwind.com has the same application, the same module `Tailwind` and
+the same tasks as the Hex package. The configuration, the watcher and
+the aliases do not change. `mix.com` gets the dep with the `git`
+program, or with its own git client when `PATH` has no `git`. You get:
+
+- One file for each system and CPU. `mix tailwind.install`, the watcher
+  and `assets.deploy` download the `tailwind.com` of the tag into the
+  priv directory of the application `tailwind`.
+- Each version of Tailwind CSS 4 in that file. The `version` of
+  `config :tailwind` can be each 4.x version, for example the `"4.3.0"`
+  of a new Phoenix 1.8.9 app.
+- The same output as the official program, with the same bytes, for the
+  app of `mix phx.new`. The file runs the JavaScript `@plugin`s of
+  heroicons and daisyUI.
+- `Tailwind.Formatter` for `mix format`. It sorts the classes of the
+  templates, as the Prettier plugin of Tailwind CSS does.
+- `--optimize` in the arguments of a profile, for CSS functions and
+  mixins.
+- CSS at run time with `Tailwind.run/2`. For this, remove
+  `runtime: Mix.env() == :dev` from the line, so that the release has
+  the application. In a program of `beam.com -o`, `tailwind.com` runs
+  from the zip.
+
+The usual Elixir works with the same `mix.exs`. See "Phoenix" in the
+[README of tailwind.com](https://github.com/sntran/tailwind.com#phoenix).
+
+### The NIF of tailwind.com
+
+A `beam.com` can have the NIF files of tailwind.com. Then the compiler
+of Tailwind CSS runs in the VM, as a NIF: no process, no download, and a
+small build takes about a third of the time of a port. Get this
+`beam.com` with one request, or with the option `tailwind` of the form
+of [mkfifo.com/beam.com](https://mkfifo.com/beam.com?form):
+
+```sh
+curl -fo beam.com 'https://mkfifo.com/beam.com?nifs+=tailwind'
+```
+
+This URL needs no build. The answer is at once the `beam.com` of `edge`
+with the NIF files of tailwind.com 0.6.0. It is not the `edge` file, so
+`gh attestation verify` does not accept it.
+
+The project does not change: it has the dep of tailwind.com above, with
+the tag `v0.6.0`. After each compile, `beam.com mix` writes the NIF
+files into `_build/ENV/lib/tailwind/priv`. Thus the watcher of
+`mix phx.server`, `mix assets.deploy` and `mix release` use
+the NIF. `mix.exs`, `mix.lock` and `deps/` do not change.
+
+- With another tag of tailwind.com, or with the Hex package,
+  `beam.com mix` writes no file. The dep runs its program, as before.
+- With `config :tailwind, nif: false`, tailwind.com runs its program.
+- The usual Mix and OTP do not load the objects of `beam.com`. On the
+  same project, they run the program of tailwind.com.
+
+See "The NIF files of beam.com" in [`docs/NIFS.md`](docs/NIFS.md).
+
+### Back to the stock Phoenix app
+
+The configuration, the watcher and the aliases are the same in each
+way. To go back:
+
+1. Put back the line of the Hex package in `mix.exs`, or restore
+   `mix.exs` and `mix.lock` with git.
+2. Run `mix.com deps.get`.
+
+The Hex package reads no NIF file, and `beam.com mix` writes no file for
+it. `mix.com deps.clean tailwind --build` removes the old files of
+tailwind.com from `_build`. You can keep the `beam.com` with the NIF
+files: it does not change a project without tailwind.com.
+
 ## Deploy to the edge
 
 A project deploys its `app.com` to Cloudflare Workers and to Deno Deploy
