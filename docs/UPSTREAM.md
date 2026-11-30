@@ -4583,6 +4583,10 @@ The other systems keep the probes. The variable `OPENSSL_armcap` still
 sets the features by hand, also on macOS: `OPENSSL_armcap=0` turns off
 all the assembly code paths that need a feature.
 
+On the Apple M5 Pro of the report, the build of `cee9069` with this patch
+loads crypto in about 1 s with no `OPENSSL_armcap`. A TLS 1.3 connection
+with `verify_peer` and `mix local.hex --force` also work there.
+
 **Possible upstream fix.** In OpenSSL, select the path of sysctl at run
 time when the system is XNU, for a libc that runs on more than one
 system.
