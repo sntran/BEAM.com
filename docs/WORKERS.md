@@ -1279,8 +1279,7 @@ the same time in 4.2 s, and the counter got all of them.
 ## In a web page
 
 The output also runs in a browser tab with JSPI: Chrome and Edge 137 or
-later, and Firefox 153 or later. Safari 27 also has JSPI, but nobody has
-tested the pages of beam.com in Safari yet.
+later, Firefox 153 or later, and Safari 27 or later on macOS and iOS.
 `browser.js` gives `worker.js` the parts of the Workers runtime that it
 uses: a `WebSocketPair` of two ends in the page, and the Cache API of the
 site for the snapshot. A page has no TCP connections (a connection of
@@ -1454,8 +1453,26 @@ visit. The
 same page works in Firefox 157, with one VM for two tabs: the second tab
 was ready in 10 ms.
 
-Not tested yet: Safari, and Chrome for Android. Chrome 148 for Android
-has SharedWorker again, but nobody has checked what occurs to the VM when
+In Safari, [`tests/page/safari.mjs`](../tests/page/safari.mjs) checks a
+site with no WebDriver: it opens the site with `open -a Safari` or
+`xcrun simctl openurl`, and a probe in the page sends each step back to
+its server. On the `xcode-27` runner of GitHub (November 2026, the sites
+of `examples/phoenix_demo` and `examples/worker` at `/repo/`, built with
+the edge `beam.com`):
+
+| | Safari 27.0.1, macOS 27.0.1 | Safari 27.2, iPhone 18 Pro simulator, iOS 27.2 |
+|---|---|---|
+| JSPI, SharedWorker, service worker | yes | yes |
+| Phoenix demo: the app shows (the VM in the SharedWorker) | 3.2 s | 9.7 s |
+| A LiveView event, the link to the login page, the login POST | pass, 4.6 s in all | pass, 11.9 s in all |
+| Worker site: the shell connects and runs an expression | 4.0 s | 16.3 s |
+
+These checks do not cover the tabs (`--tabs` of `check.mjs`): two tabs,
+a reload, and the restore 35 s after the last tab closes. Nobody has
+checked what occurs to the VM when iOS puts Safari in the background.
+
+Not tested yet: Chrome for Android. Chrome 148 for Android has
+SharedWorker again, but nobody has checked what occurs to the VM when
 Android puts the tab in the background.
 
 The limits:
