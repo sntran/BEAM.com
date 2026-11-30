@@ -183,4 +183,22 @@ defmodule BeamComScriptTest do
     assert "old" == System.get_env("BEAM_COM_SCRIPT_TEST_OLD")
     assert "é" == System.get_env("BEAM_COM_SCRIPT_TEST_NEW")
   end
+
+  # The reader of the standard output went away: user stopped, and the
+  # program stops with the status 141 (as SIGPIPE), with no message.
+  test "watch/2: Halt(141) when user stops" do
+    test = self()
+    user = spawn(fn -> Process.sleep(:infinity) end)
+    :ok = :beam_com_script.watch(user, &send(test, {:halt, &1}))
+    refute_receive {:halt, _}, 200
+    Process.exit(user, :kill)
+    assert_receive {:halt, 141}, 5000
+  end
+
+  test "epipe/2: no report of a writer with no reader" do
+    assert :stop == :beam_com_script.epipe(%{msg: {~c"Writer crashed (~p)", [:epipe]}}, [])
+    other = %{msg: {~c"Writer crashed (~p)", [:eio]}}
+    assert other == :beam_com_script.epipe(other, [])
+    assert %{msg: {:string, ~c"x"}} == :beam_com_script.epipe(%{msg: {:string, ~c"x"}}, [])
+  end
 end

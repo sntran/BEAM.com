@@ -290,7 +290,9 @@ the module whose `main/1` runs:
 The release starts all the applications first; then `MODULE:main/1`
 gets the command line arguments (as strings; as binaries for an Elixir
 module), and the program halts with status 0 when `main/1` returns (127
-on an exception), as for one `.erl` file. `vm.args` gets
+on an exception), as for one `.erl` file. When the reader of its
+standard output goes away (`program | head -1`), the program halts with
+status 141 and no message, as a C program that SIGPIPE stops. `vm.args` gets
 `-s beam_com_script main MODULE`. A directory with both `rebar.config`
 and `mix.exs` is built as a rebar3 project; `--tool mix` selects Mix.
 A Mix project that needs Mix itself (for example a Phoenix app) gets a
