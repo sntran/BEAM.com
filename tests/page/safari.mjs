@@ -2,7 +2,7 @@
 // macOS or of the iOS simulator, with no WebDriver:
 //
 //   node tests/page/safari.mjs DIR/page --browser macos|ios|none [--udid UDID]
-//        [--base /repo/] [--phoenix-demo] [--shot FILE.png]
+//        [--base /repo/] [--phoenix-demo | --shell] [--shot FILE.png]
 //
 // It serves DIR/page at --base as tests/page/check.mjs does (GitHub Pages:
 // 404.html, ranges), and puts a probe script into the index.html of the
@@ -15,7 +15,10 @@
 // - with --phoenix-demo: the LiveView connects, a click changes the
 //   counter, the link to the login page stays under BASE/app/, and the
 //   login form (a POST through the service worker) gives "Invalid email or
-//   password".
+//   password";
+// - with --shell (the Erlang shell of examples/worker): the shell connects
+//   to the VM (a WebSocket of the page), and an expression gives its
+//   result.
 // The errors and the console lines of the page and of the frame come with
 // a failure. TIMEOUT (ms, default 300000) bounds the whole check. With
 // --browser none, it only prints the URL: open it in any browser.
@@ -49,6 +52,7 @@ const types = {
 // The probe in the page of the site. It never throws into the page.
 const probe = `(() => {
   const PHOENIX = ${flag('--phoenix-demo')};
+  const SHELL = ${flag('--shell')};
   const BASE = ${JSON.stringify(base)};
   const t0 = performance.now();
   const log = [];
@@ -103,6 +107,20 @@ const probe = `(() => {
       hook(f.contentWindow, 'frame');
       await until('text in the frame', () => d().body && d().body.textContent.trim());
       step('the frame shows: ' + d().body.textContent.trim().replace(/\\s+/g, ' ').slice(0, 160));
+      if (SHELL) {
+        await until('a connected shell', () => !d().getElementById('run').disabled
+          && d().getElementById('facts').textContent.trim() !== 'Connecting…');
+        step('the shell is connected: ' + d().getElementById('facts').textContent.trim().slice(0, 120));
+        const input = d().getElementById('input');
+        input.value = '{erlang:system_info(system_architecture), lists:sum(lists:seq(1, 100))}.';
+        d().getElementById('run').click();
+        const out = await until('the result of the expression', () => {
+          const t = d().getElementById('log').textContent;
+          return t.includes('5050') && t.includes('wasm32') && t;
+        }, 30000);
+        step('the expression gives: ' + out.trim().split(String.fromCharCode(10)).slice(-2).join(' ').slice(0, 160));
+        return done(true, 'the shell runs Erlang code');
+      }
       if (!PHOENIX) return done(true, 'the app shows');
       await until('#click', () => d().getElementById('click'));
       await until('a connected LiveView', () => d().querySelector('[data-phx-main].phx-connected'));
@@ -200,11 +218,12 @@ function shot() {
   if (!file) return;
   if (browser === 'none') return;
   try {
-    if (browser === 'ios') execFileSync('xcrun', ['simctl', 'io', option('--udid', 'booted'), 'screenshot', file], { stdio: 'ignore' });
-    else execFileSync('screencapture', ['-x', file], { stdio: 'ignore' });
+    const shotFile = path.resolve(file);
+    if (browser === 'ios') execFileSync('xcrun', ['simctl', 'io', option('--udid', 'booted'), 'screenshot', '--type=png', shotFile], { stdio: 'pipe' });
+    else execFileSync('screencapture', ['-x', shotFile], { stdio: 'pipe' });
     step(`screenshot: ${file}`);
   } catch (e) {
-    step(`no screenshot (${e.message})`);
+    step(`no screenshot (${e.message.split('\n')[0]}: ${String(e.stderr ?? '').trim().slice(0, 300)})`);
   }
 }
 

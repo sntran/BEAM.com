@@ -67,7 +67,9 @@ jobs:
           udid=$(python3 - <<'PY'
           import json, re
           d = json.load(open("devices.json"))["devices"]
-          ios = sorted((k for k in d if "iOS" in k), key=lambda k: [int(x) for x in re.findall(r"\d+", k)])
+          # The plain runtimes (not one for a single device, as iOS-27-2-iPhone19-4).
+          ios = sorted((k for k in d if re.search(r"SimRuntime\.iOS-[\d-]+$", k)),
+                       key=lambda k: [int(x) for x in re.findall(r"\d+", k)])
           for runtime in reversed(ios):
               phones = [x for x in d[runtime] if x["name"].startswith("iPhone")]
               if phones:
@@ -87,7 +89,7 @@ jobs:
           status=0
           for site in worker phoenix_demo; do
             echo "== $site"
-            opts=""
+            opts=--shell
             [ "$site" = phoenix_demo ] && opts=--phoenix-demo
             node tests/page/safari.mjs "sites/site-$site" --base /repo/ --browser "${{ matrix.browser }}" \
               --udid "${UDID:-booted}" --shot "shots/$site-${{ matrix.browser }}.png" $opts || status=1
