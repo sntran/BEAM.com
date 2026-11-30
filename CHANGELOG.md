@@ -5,6 +5,11 @@ notes of its release.
 
 ## Unreleased
 
+- On macOS arm64, crypto does not run the SIGILL probes of OpenSSL at
+  its first load. It reads the features of the CPU from sysctl, as the
+  usual OpenSSL on macOS. A report from a macOS 27 arm64 computer had
+  the load of `crypto` hang with the build of `8e264be` (SSL2 of
+  `docs/UPSTREAM.md`).
 - Crypto is faster: OpenSSL has its assembly code for each CPU half.
   Before, `libcrypto` was plain C code. On one Intel Xeon, AES-256-GCM
   is 68 times faster, SHA-256 5.6 times, RSA-2048 signs 7 times, and

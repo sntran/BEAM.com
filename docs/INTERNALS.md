@@ -166,7 +166,9 @@ OpenSSL finds the features of the CPU when crypto starts
 (`OPENSSL_init_crypto()`), not before `main()` (C74). On x86_64 it reads
 `cpuid`. On aarch64 it runs a probe instruction for each feature and
 catches SIGILL, because `getauxval()` of Cosmopolitan is not the path
-that OpenSSL takes. The variables `OPENSSL_ia32cap` and `OPENSSL_armcap`
+that OpenSSL takes. On macOS it reads sysctl (`hw.optional.armv8_2_sha512`,
+`hw.optional.armv8_2_sha3`, `machdep.cpu.brand_string`) and runs no
+probe (SSL2). The variables `OPENSSL_ia32cap` and `OPENSSL_armcap`
 set the features by hand.
 
 With the assembly code, on one Intel Xeon with AVX-512 and SHA-NI

@@ -1,0 +1,78 @@
+OpenSSL: no SIGILL probes on XNU (aarch64).
+
+Cosmopolitan Libc does not define __APPLE__, so OPENSSL_cpuid_setup()
+of the aarch64 half took the path of the SIGILL probes on macOS too.
+There, the load of the crypto NIF could hang. On XNU, the features now
+come from sysctl, as on the path of __APPLE__. The other systems keep
+the probes. See SSL2 of docs/UPSTREAM.md.
+
+diff --git a/crypto/armcap.c b/crypto/armcap.c
+index 420c1f8..9367fe2 100644
+--- a/crypto/armcap.c
++++ b/crypto/armcap.c
+@@ -17,6 +17,11 @@
+ #include <setjmp.h>
+ #include <signal.h>
+ #endif
++#if defined(__COSMOPOLITAN__) && defined(__aarch64__)
++#include <cosmo.h> /* IsXnu() */
++/* of the libc, without _COSMO_SOURCE in the other headers */
++int sysctlbyname(const char *, void *, size_t *, void *, size_t);
++#endif
+ #include "internal/cryptlib.h"
+ #ifdef _WIN32
+ #include <windows.h>
+@@ -244,6 +249,39 @@ static unsigned int sysctl_query(const char *name, unsigned int value)
+     return (sysctlbyname(name, &sys_value, &len, NULL, 0) == 0 && sys_value == 1) ? value : 0;
+ }
+ #elif !defined(OSSL_IMPLEMENT_GETAUXVAL)
++#if defined(__COSMOPOLITAN__) && defined(__aarch64__)
++/*
++ * XNU: the features of the CPU come from sysctl, as on the path of
++ * __APPLE__ above, which Cosmopolitan Libc does not take. No SIGILL probe
++ * runs on XNU. Without sysctlbyname() (an older APE loader), the result
++ * is the features that each 64-bit Apple CPU has.
++ */
++static unsigned int xnu_sysctl(const char *name, unsigned int value)
++{
++    unsigned int sys_value = 0;
++    size_t len = sizeof(sys_value);
++
++    return (sysctlbyname(name, &sys_value, &len, NULL, 0) == 0 && sys_value == 1) ? value : 0;
++}
++
++static unsigned int xnu_armcap(void)
++{
++    unsigned int caps = ARMV7_NEON | ARMV8_PMULL | ARMV8_AES | ARMV8_SHA1 | ARMV8_SHA256;
++    char uarch[64];
++    size_t len = sizeof(uarch);
++
++    caps |= xnu_sysctl("hw.optional.armv8_2_sha512", ARMV8_SHA512);
++    caps |= xnu_sysctl("hw.optional.armv8_2_sha3", ARMV8_SHA3);
++    if ((caps & ARMV8_SHA3)
++        && sysctlbyname("machdep.cpu.brand_string", uarch, &len, NULL, 0) == 0
++        && (strncmp(uarch, "Apple M1", 8) == 0 || strncmp(uarch, "Apple M2", 8) == 0
++            || strncmp(uarch, "Apple M3", 8) == 0 || strncmp(uarch, "Apple M4", 8) == 0
++            || strncmp(uarch, "Apple M5", 8) == 0))
++        caps |= ARMV8_UNROLL8_EOR3 | ARMV8_HAVE_SHA3_AND_WORTH_USING;
++    return caps;
++}
++#endif
++
+ /*
+  * Calls a provided probe function, which may SIGILL. If it doesn't, return `value`, otherwise return 0.
+  */
+@@ -366,6 +404,13 @@ void OPENSSL_cpuid_setup(void)
+ 
+     /* If all else fails, do brute force SIGILL-based feature detection */
+ 
++#if defined(__COSMOPOLITAN__) && defined(__aarch64__)
++    if (IsXnu()) {
++        OPENSSL_armcap_P = xnu_armcap();
++        return;
++    }
++#endif
++
+     sigfillset(&all_masked);
+     sigdelset(&all_masked, SIGILL);
+     sigdelset(&all_masked, SIGTRAP);

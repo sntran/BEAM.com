@@ -4548,3 +4548,38 @@ aarch64 instruction of `libcrypto.a` writes x18.
 vpsm4 and vpsm4_ex and in the SVE code of ChaCha20, as the other modules
 do for Apple and Windows.
 
+### SSL2. aarch64 on XNU: the SIGILL probes of the CPU features
+
+**Status:** OpenSSL 4.0.3 with Cosmopolitan Libc, aarch64 half on macOS.
+Seen in a report from a computer with macOS 27 arm64, with the build of
+`8e264be`. The runners of CI (Apple M1, virtual, macOS 26.7.2 and 27.0.1)
+do not show it.
+
+**Symptom.** The first load of the crypto NIF does not end:
+`beam.com elixir -e ':code.ensure_loaded(:crypto)'` hangs, and thus each
+hash, each TLS call and `mix local.hex`.
+
+**Cause.** Not known in full. `OPENSSL_cpuid_setup()` of
+`crypto/armcap.c` has three paths: `__APPLE__` (sysctl), `getauxval()`,
+and the SIGILL probes. Cosmopolitan Libc does not define `__APPLE__`, so
+the aarch64 half took the probes on macOS too. Eleven probe
+instructions run, and those of SM3, SM4, SVE, SVE2 and RNDR give SIGILL
+when the CPU does not have the feature, and a handler leaves with
+`siglongjmp()`. The probes are the one step of the load that depends on
+the CPU. Before the assembly code of OpenSSL, the aarch64 half had no
+`armcap.c` and ran no probe.
+
+**Workaround in BEAM.com.** `patches/openssl/0003-xnu-cpu-features.patch`:
+on XNU (`IsXnu()` at run time), the features come from sysctl, as on the
+path of `__APPLE__`: NEON, AES, PMULL, SHA-1 and SHA-256 on each 64-bit
+Apple CPU, and SHA-512 and SHA-3 from `hw.optional.armv8_2_sha512` and
+`hw.optional.armv8_2_sha3`. Without `sysctlbyname()` (an APE loader
+older than version 10), the result is the features of each Apple CPU.
+The other systems keep the probes. The variable `OPENSSL_armcap` still
+sets the features by hand, also on macOS: `OPENSSL_armcap=0` turns off
+all the assembly code paths that need a feature.
+
+**Possible upstream fix.** In OpenSSL, select the path of sysctl at run
+time when the system is XNU, for a libc that runs on more than one
+system.
+
