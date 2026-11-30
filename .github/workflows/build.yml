@@ -775,7 +775,7 @@ jobs:
             mkdir -p "$app"
             for f in package.json worker.js wrangler.jsonc deno.json; do cp "examples/$name/$f" "$app/"; done
             cp "$RUNNER_TEMP/$name.com" "$app/app.com"
-            (cd "$app" && npm install --no-audit --no-fund "$RUNNER_TEMP"/beam.com-*.tgz wrangler@4.142.0 deno@2.9.6)
+            (cd "$app" && npm install --no-audit --no-fund "$RUNNER_TEMP"/beam.com-*.tgz wrangler@4.169.1 deno@2.9.6)
           done
           # The limits of the hosts (tests/programs/limits_check.erl), as the
           # Durable Object and as the stateless Worker: 504, 503, a new VM, the
