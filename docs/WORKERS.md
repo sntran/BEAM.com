@@ -1439,6 +1439,7 @@ The variables of the VM:
 | `SECRET_KEY_BASE` | a random value for each browser, in `localStorage`, when the release has Phoenix | the page (`secrets` of `env.json`) |
 | `PHX_SERVER` | `true`, when the release has Phoenix | `env.json` |
 | `DATABASE_PATH` | `/tmp/NAME.db` in the memory of the VM, when the release has `exqlite` | `env.json` |
+| The variables of `--env` and `--env-file` | their values, when `env.json` does not give the name | `release.bin` (`.release.json`) |
 
 A GitHub workflow builds the site of an app and publishes it on GitHub
 Pages: see "Publish on GitHub Pages" in the [README](../README.md#publish-on-github-pages).

@@ -1080,6 +1080,26 @@ defmodule BeamComWasmTest do
     )
   end
 
+  # The variables of --env and --env-file win over the defaults of the
+  # release, and change the snapshot key.
+  test "meta/1 and snapshot_key/3 with the variables of --env" do
+    rel = %{
+      name: ~c"app",
+      vsn: ~c"1",
+      kind: :beam_com,
+      files: [],
+      apps: [:phoenix],
+      build_env: [{~c"PHX_SERVER", ~c"false"}, {~c"A", ~c"é"}]
+    }
+
+    assert %{env: %{PHX_SERVER: "false", A: "é"}} = :beam_com_wasm.meta(rel)
+    files = [{~c"a", "a"}]
+    worker = [{~c"worker.js", "w"}]
+    key = :beam_com_wasm.snapshot_key(files, worker)
+    assert key == :beam_com_wasm.snapshot_key(files, worker, [])
+    refute key == :beam_com_wasm.snapshot_key(files, worker, [{~c"A", ~c"1"}])
+  end
+
   defp commands(files) do
     {_, boot} = List.keyfind(files, ~c"releases/1/start.boot", 0)
     {:script, _, cmds} = :erlang.binary_to_term(boot)

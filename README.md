@@ -113,6 +113,11 @@ beam.com examples/greeter_ex -o greeter_ex.com  # Mix, with jason
 beam.com hello.ex -- Alice                      # one Elixir file
 ```
 
+`--env NAME=VALUE` and `--env-file[=FILE]` give the program its
+variables at the build, as with Deno: natively and at the edge, the
+environment of the run wins. See "The variables of the program" in
+[`docs/PROGRAMS.md`](docs/PROGRAMS.md).
+
 Use it as an Elixir installation. A copy or a link of the file with the
 name of a tool is that tool:
 
@@ -342,6 +347,7 @@ page that runs them. A Mix project with Phoenix becomes a release first
 |---|---|---|
 | `path` | `.` | The directory of the app. |
 | `beam-com` | the tag of the workflow, else `edge` | The version of `beam.com`. |
+| `env` | none | The variables of the app: `NAME=VALUE` lines, as `--env` of `beam.com`. Each visitor can read them, so give no secret. |
 | `deploy` | `true` | `false`: build the site, and do not publish it. |
 
 The workflow that calls it must give `pages: write` and `id-token: write`,

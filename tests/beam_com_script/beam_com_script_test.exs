@@ -163,4 +163,24 @@ defmodule BeamComScriptTest do
       assert out =~ "beam.com: ** (RuntimeError) boom"
     end
   end
+
+  # --env of the build: a variable of the environment of the start wins.
+  test "env/1: each variable that the environment does not have" do
+    on_exit(fn ->
+      System.delete_env("BEAM_COM_SCRIPT_TEST_OLD")
+      System.delete_env("BEAM_COM_SCRIPT_TEST_NEW")
+    end)
+
+    System.put_env("BEAM_COM_SCRIPT_TEST_OLD", "old")
+    System.delete_env("BEAM_COM_SCRIPT_TEST_NEW")
+
+    :ok =
+      :beam_com_script.env([
+        {~c"BEAM_COM_SCRIPT_TEST_OLD", ~c"new"},
+        {~c"BEAM_COM_SCRIPT_TEST_NEW", ~c"é"}
+      ])
+
+    assert "old" == System.get_env("BEAM_COM_SCRIPT_TEST_OLD")
+    assert "é" == System.get_env("BEAM_COM_SCRIPT_TEST_NEW")
+  end
 end
