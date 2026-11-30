@@ -15,6 +15,7 @@ FLAGS: [-a APP]... [--allow-read[=PATH,...]] [--allow-write[=PATH,...]]
        [--allow-net[=HOST,...]] [--allow-run[=PROGRAM,...]] [--allow-all]
        [--target TARGET] [--main MODULE] [--tool rebar|mix|mix-release]
        [--extract-priv APP]... [--cacerts FILE]
+       [--env NAME=VALUE]... [--env-file[=FILE]]...
 ```
 
 There is one command line, as for `npm run`: the flags can come before
@@ -400,6 +401,57 @@ of the file as `argv[0]`.)
 [`examples/toolbox`](../examples/toolbox) shows the three: its `main/1`
 comes from `rebar.config`, it runs a shell script from `priv`, and it
 starts itself again as `erl`.
+
+## The variables of the program: `--env` and `--env-file`
+
+`--env NAME=VALUE` and `--env-file[=FILE]` give the program its
+variables at the build, as `deno run` and `deno compile` do. The program
+gets each one that its environment does not have:
+
+- Natively, the boot script sets them (`beam_com_script:env/1`), after
+  the start of `stdlib` and before the config providers of Elixir. So
+  `config/runtime.exs` of a Mix release reads them.
+- At the edge (Workers, Deno, a web page), they are in `.release.json`.
+  A variable of the host replaces each one: a var of a Worker, the
+  environment of Deno, or `env.json` of a page. They replace the
+  defaults of the build (`PHX_SERVER`, `DATABASE_PATH`).
+- A run with no `-o` (`beam.com app.erl --env-file`) gets them too. A
+  change of a value makes a new build in the cache.
+
+The sequence of the values:
+
+- `--env-file` with no file reads `.env` of the current directory, or
+  of the first parent directory with one.
+- In one file, the first line of a name wins. A later file wins over an
+  earlier file.
+- `--env` wins over the files, and the last `--env` of a name wins.
+- A variable of the environment of the run wins over all of them, also
+  with an empty value.
+
+A file has one `NAME=VALUE` on each line, as a `.env` file of Deno:
+
+- A line can start with `export `. A line that is empty or starts with
+  `#` is a comment.
+- A value in single quotes is as it is. A value in double quotes has
+  the escapes `\n`, `\r`, `\t`, `\"`, `\\` and `\$`.
+- A value with no quotes ends at a `#` after a space or a tab.
+
+Caution: Deno replaces `$NAME` and `${NAME}` in a value with no quotes
+or in double quotes, and beam.com does not. Such a value stops the
+build, so one file does not give two values. Put such a value in single
+quotes.
+
+A name has letters, digits and `_`. A variable of the runtime stops the
+build: `RELEASE_*`, `ERL_*`, `BEAM_*`, `WASM_HOST*`, `ROOTDIR`, `BINDIR`,
+`EMU` and `PROGNAME`. Set these where the program runs.
+
+Caution: the new file holds the values, and each visitor of a static
+site can read them. Do not give a secret at the build. Give it where the
+program runs: a secret of a Worker, or the environment of a server.
+
+```sh
+beam.com . -o app.com --env-file --env PHX_HOST=example.com
+```
 
 ## A native file for one system (`--target`)
 

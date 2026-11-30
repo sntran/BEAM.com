@@ -5,6 +5,12 @@ notes of its release.
 
 ## Unreleased
 
+- `--env NAME=VALUE` and `--env-file[=FILE]` give the program its
+  variables at the build, as with Deno. The program gets each one that
+  its environment does not have: natively (before `config/runtime.exs`),
+  on Workers, on Deno and in a web page. A file is a `.env` file of
+  Deno, with no replacement of `$NAME`. `pages-app.yml` has the input
+  `env`. See "The variables of the program" in `docs/PROGRAMS.md`.
 - `beam.com` has no option `--page`. Use `beam.com INPUT -o DIR --target
   wasm32`, and publish `DIR/page`. The page gets the release
   (`release.bin`) with one request, so each static host can serve the

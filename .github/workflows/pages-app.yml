@@ -47,6 +47,13 @@ on:
           The default is the tag of this workflow, else edge.
         type: string
         default: ""
+      env:
+        description: >-
+          The variables of the app: NAME=VALUE lines, as --env of
+          beam.com (a line that starts with # is a comment). Do not give a
+          secret: each visitor can read the values.
+        type: string
+        default: ""
       deploy:
         description: "false: build and check the site, and do not publish it."
         type: boolean
@@ -291,6 +298,7 @@ jobs:
         env:
           PHOENIX: ${{ steps.kind.outputs.phoenix }}
           OUT: ${{ runner.temp }}/out
+          VARS: ${{ inputs.env }}
         run: |
           input=.
           if [ "$PHOENIX" = true ]; then
@@ -298,8 +306,15 @@ jobs:
             [ $# -eq 1 ] || { echo "the build has $# releases in _build/prod/rel" >&2; exit 1; }
             input=$1
           fi
+          # The input env: one --env for each line.
+          vars=()
+          while IFS= read -r line; do
+            line=${line%$'\r'}
+            case $line in ''|'#'*) continue ;; esac
+            vars+=(--env "$line")
+          done <<< "$VARS"
           # OUT/page: the site. The other files of OUT are for Workers.
-          beam.com "$input" -o "$OUT" --target wasm32
+          beam.com "$input" -o "$OUT" --target wasm32 "${vars[@]}"
           test -f "$OUT/page/index.html"
           test -f "$OUT/page/release.bin"
 

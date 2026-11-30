@@ -91,7 +91,14 @@ is_project(Dir) ->
 %% the terminal, and its exit status is the one of beam.com.
 run(#{target := _}) ->
     throw({error, "--target makes a file for another system: use it with -o", []});
-run(#{input := Input} = Opts) ->
+run(#{input := Input} = Opts0) ->
+    %% The values of --env and --env-file are in the name of the file: a
+    %% change of a .env file makes a new build. With no values, the name
+    %% does not change.
+    Opts = case beam_com_build:build_env(Opts0) of
+               [] -> Opts0;
+               Env -> Opts0#{build_env => Env}
+           end,
     File = run_file(Input, maps:without([input, args], Opts)),
     Start = os:system_time(second),
     case fresh(File, Input, self_file()) of
@@ -330,12 +337,24 @@ build_options(["--page" | _], _Opts) ->
            "and publish DIR/page", [name()]});
 build_options(["--cacerts", File | Rest], Opts) ->
     build_options(Rest, Opts#{cacerts => File});
+%% --env NAME=VALUE and --env-file[=FILE], as Deno: see
+%% beam_com_build:build_env/1. --env-file with no file is .env.
+build_options(["--env", Var | Rest], Opts) ->
+    build_options(Rest, add_env(Var, Opts));
+build_options(["--env=" ++ Var | Rest], Opts) ->
+    build_options(Rest, add_env(Var, Opts));
+build_options(["--env-file" | Rest], Opts) ->
+    build_options(Rest, Opts#{env_files => maps:get(env_files, Opts, []) ++ [default]});
+build_options(["--env-file=" | _], _Opts) ->
+    throw({error, "--env-file= needs a file", []});
+build_options(["--env-file=" ++ File | Rest], Opts) ->
+    build_options(Rest, Opts#{env_files => maps:get(env_files, Opts, []) ++ [File]});
 build_options(["--target", Target | Rest], Opts) ->
     build_options(Rest, Opts#{target => beam_com_build:check_target(Target)});
 build_options([Option], _Opts) when Option =:= "-o"; Option =:= "-a";
                                     Option =:= "--target"; Option =:= "--main";
                                     Option =:= "--tool"; Option =:= "--extract-priv";
-                                    Option =:= "--cacerts" ->
+                                    Option =:= "--cacerts"; Option =:= "--env" ->
     throw({error, "option ~ts needs a value", [Option]});
 build_options([[$- | _] = Option | _], _Opts) ->
     throw({error, "unknown option ~ts", [Option]});
@@ -350,6 +369,16 @@ build_options([Arg | _], #{input := Input}) ->
 
 %% The commands before beam.com 0.2 (help, version and build): a hint,
 %% when there is no file of that name.
+%% A variable of --env: NAME=VALUE, with a NAME (an empty VALUE is a
+%% value). beam_com_build:build_env/1 checks the name.
+add_env(Var, Opts) ->
+    case string:split(Var, "=") of
+        [Name, Value] when Name =/= "" ->
+            Opts#{env => maps:get(env, Opts, []) ++ [{Name, Value}]};
+        _ ->
+            throw({error, "--env ~ts: not NAME=VALUE", [Var]})
+    end.
+
 old_command(Input) ->
     case is_old_command(Input) andalso not filelib:is_file(Input) of
         true -> old_hint(Input);
@@ -440,6 +469,13 @@ help([]) ->
      "            the trusted root certificates of the WebAssembly runtime\n"
      "            (TLS), a PEM file, in the edge part of OUTPUT; by default,\n"
      "            none\n"
+     "  --env NAME=VALUE  --env-file[=FILE]\n"
+     "            a variable of the program, or the variables of a\n"
+     "            file of NAME=VALUE lines (.env by default), as Deno. The\n"
+     "            program gets each one that its environment does not have:\n"
+     "            natively, on Workers, on Deno and in a web page. A later\n"
+     "            file wins, and --env wins over the files. Do not give a\n"
+     "            secret: the new file holds the values\n"
      "  --main MODULE\n"
      "            for an application: the module whose main/1 runs, with the\n"
      "            arguments, after the start (as an escript); found in\n"

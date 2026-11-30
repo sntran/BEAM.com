@@ -9,7 +9,7 @@
 -behaviour(application).
 -behaviour(supervisor).
 
--export([start/2, stop/1, main/1, init/1, extract/1]).
+-export([start/2, stop/1, main/1, init/1, extract/1, env/1]).
 
 -ifdef(TEST).
 -export([extract/2]).
@@ -20,6 +20,14 @@
 %% the boot, so the program runs in its own process, after the boot.
 main([Module]) ->
     _ = spawn(fun() -> run(Module) end),
+    ok.
+
+%% The variables of --env and --env-file of the build ([{Name, Value}],
+%% beam_com_build:build_env/1). The boot script calls this before the
+%% config providers. A variable of the environment of the start wins, as
+%% with --env-file of Deno.
+env(Vars) ->
+    [os:putenv(Name, Value) || {Name, Value} <- Vars, os:getenv(Name) =:= false],
     ok.
 
 %% The application beam_com_script itself: it copies the priv
