@@ -1,15 +1,15 @@
 #!/bin/sh
 # Livebook in a web page (page/index.html): the release of setup.sh as
-# one app.com, the runtime of beam.com and the files of page/, as static
+# release.bin, the runtime of beam.com and the files of page/, as static
 # files for a site (the root of the site on GitHub Pages: docs/site.sh).
 #
 #   BEAM_COM=/path/to/beam.com wasm/livebook/page.sh DIR OUT
 #
 # DIR is the directory of setup.sh (with the release of Livebook). OUT is
-# the site of "beam.com RELEASE -o OUT --page", with the page of Livebook
-# in place of the page of beam.com:
+# the site of "beam.com RELEASE -o BUILD --target wasm32" (BUILD/page), with
+# the page of Livebook in place of the page of beam.com:
 # - index.html, sw.js, vm.js, ws-shim.js: the page (see index.html);
-# - app.com: the release of Livebook;
+# - release.bin: the release of Livebook;
 # - beam.wasm, beam.mjs, worker.js, browser.js, browser/, app-com.js,
 #   runtime-id.js: the runtime. The VM runs in a Web Worker, which has no
 #   import map, so this worker.js imports the files of browser/;
@@ -26,13 +26,17 @@ DIR=${1:?usage: page.sh DIR OUT}
 OUT=${2:?usage: page.sh DIR OUT}
 NODE=${NODE:-node}
 
-rm -rf "$OUT/app" "$OUT/licenses"
-"$BEAM_COM" "$DIR/livebook/_build/prod/rel/livebook" -o "$OUT" --page \
+BUILD=$(mktemp -d)
+trap 'rm -rf "$BUILD"' EXIT
+"$BEAM_COM" "$DIR/livebook/_build/prod/rel/livebook" -o "$BUILD/out" --target wasm32 \
     --cacerts "$DIR/cacert.pem"
+rm -rf "$OUT/app" "$OUT/licenses" "$OUT/app.com"
+mkdir -p "$OUT"
+cp -R "$BUILD/out/page/." "$OUT/"
 # The page of Livebook in place of the page of beam.com.
-rm -f "$OUT/main.js" "$OUT/scope.js" "$OUT/404.html"
+rm -f "$OUT/main.js" "$OUT/scope.js" "$OUT/404.html" "$OUT/env.json"
 cp "$HERE"/page/index.html "$HERE"/page/sw.js "$HERE"/page/vm.js "$HERE"/page/ws-shim.js "$OUT/"
-# config.json: the newest iframe page in app/static.json of --page.
+# config.json: the newest iframe page in app/static.json of the site.
 "$NODE" -e '
 const fs = require("fs"), path = require("path");
 const [app, iframe] = process.argv.slice(1);

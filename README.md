@@ -333,9 +333,10 @@ release candidate `@v0.1.0-rc.8` in place of `@v0.1.0`. With `@main`, the
 workflow uses the `edge` build of `beam.com`.
 
 The workflow ([`pages-app.yml`](.github/workflows/pages-app.yml)) builds
-the app with `beam.com INPUT -o DIR --page`, and publishes the static site
-`DIR`: the native file `app.com` and the page that runs it. A Mix project
-with Phoenix becomes a release first (`mix.com release`). Its inputs:
+the app with `beam.com INPUT -o DIR --target wasm32`, and publishes the
+static site `DIR/page`: the release (`release.bin`), the runtime, and the
+page that runs them. A Mix project with Phoenix becomes a release first
+(`mix.com release`). Its inputs:
 
 | Input | Default | What |
 |---|---|---|
@@ -363,10 +364,11 @@ NIFs of the WebAssembly runtime. The limits:
   site closes, the data goes, and the next visit starts from the snapshot
   of the boot.
 - No outgoing TCP: a connection of Erlang gets `econnrefused`.
-- The first visit downloads `beam.wasm` (about 6.5 MB) and the parts of
-  `app.com` that the release needs (about 13 MB for a Phoenix app).
-- The browser needs JSPI: Chrome and Edge 137 or later, or Firefox 153
-  or later.
+- The first visit downloads `beam.wasm` and `release.bin`: for
+  `examples/phoenix_demo`, 21 MB, or 12 MB with the compression of GitHub
+  Pages.
+- The browser needs JSPI: Chrome and Edge 137 or later, Firefox 153 or
+  later, or Safari 27 or later.
 
 Caution: all the project sites of one GitHub account share one origin
 (`USER.github.io`), also the user site. A page of another site of the
@@ -458,7 +460,7 @@ the Erlang shell in your browser is at
 | [`docs/PROGRAMS.md`](docs/PROGRAMS.md) | Run and build programs: the inputs, Hex packages, command line programs, native files (`--target`), distributed Erlang, a release in the zip, debugging. |
 | [`docs/ELIXIR.md`](docs/ELIXIR.md) | Elixir programs, the tools (`mix`, `iex`, `elixir`), Phoenix from source, Phoenix in one file, the file watcher. |
 | [`docs/DEPLOY.md`](docs/DEPLOY.md) | Deploy a Phoenix app to a Linux server: a build on the server or in CI, systemd, migrations, new code with no restart, and what needs a restart. |
-| [`docs/WORKERS.md`](docs/WORKERS.md) | Cloudflare Workers, Deno Deploy and web pages: `app.com` with the npm package, Durable Objects, Ecto SQLite, HTTP through `fetch()`, snapshots, tenants, static sites (`--page`), and limits. |
+| [`docs/WORKERS.md`](docs/WORKERS.md) | Cloudflare Workers, Deno Deploy and web pages: `app.com` with the npm package, Durable Objects, Ecto SQLite, HTTP through `fetch()`, snapshots, tenants, static sites (`--target wasm32`), and limits. |
 | [`docs/NOTEBOOKS.md`](docs/NOTEBOOKS.md) | The documentation as notebooks that run in your browser: a tour of beam.com, the WebAssembly VM, the anatomy of the file, WebAssembly programs, hosts and storage, networking, and building programs. |
 | [`docs/LIBRARIES.md`](docs/LIBRARIES.md) | Crypto and TLS, SQLite, and WebAssembly in Erlang code. |
 | [`docs/SANDBOX.md`](docs/SANDBOX.md) | `--allow-read`, `--allow-write`, `--allow-net`, `--allow-run`: a program that gives up what it does not need. |

@@ -322,8 +322,12 @@ build_options(["--extract-priv", App | Rest], Opts) ->
     build_options(Rest, Opts#{extract_priv => maps:get(extract_priv, Opts, []) ++ [list_to_atom(App)]});
 build_options(["--no-edge" | Rest], Opts) ->
     build_options(Rest, Opts#{edge => false});
-build_options(["--page" | Rest], Opts) ->
-    build_options(Rest, Opts#{page => true});
+%% --page wrote a site with a native app.com (before 0.1.0). The site of
+%% --target wasm32 (DIR/page) needs no native program, and no host with
+%% range requests.
+build_options(["--page" | _], _Opts) ->
+    throw({error, "there is no option --page: use \"~ts INPUT -o DIR --target wasm32\", "
+           "and publish DIR/page", [name()]});
 build_options(["--cacerts", File | Rest], Opts) ->
     build_options(Rest, Opts#{cacerts => File});
 build_options(["--target", Target | Rest], Opts) ->
@@ -425,10 +429,10 @@ help([]) ->
      "            wasm32 with -o FILE.com: only the part that the WebAssembly\n"
      "            runtime reads (a zip with the release and the edge part), with\n"
      "            no native program: about 25 MB less, for serve(app) of the\n"
-     "            npm package beam.com. It does not run natively\n"
-     "  --page    (with -o) OUTPUT is a directory: a static site that runs\n"
-     "            the app in the browser of each visitor (GitHub Pages), with\n"
-     "            OUTPUT/app.com and the page of the WebAssembly runtime\n"
+     "            npm package beam.com. It does not run natively.\n"
+     "            wasm32 with -o DIR: the files of a Worker, and DIR/page, a\n"
+     "            static site that runs the app in the browser of each\n"
+     "            visitor (GitHub Pages)\n"
      "  --no-edge (with -o) no WebAssembly part in OUTPUT. By default, the\n"
      "            same file also runs in the WebAssembly runtime (Workers,\n"
      "            Deno, a web page), with about 40 to 80 KB more\n"

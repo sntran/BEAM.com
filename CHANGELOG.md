@@ -5,6 +5,13 @@ notes of its release.
 
 ## Unreleased
 
+- `beam.com` has no option `--page`. Use `beam.com INPUT -o DIR --target
+  wasm32`, and publish `DIR/page`. The page gets the release
+  (`release.bin`) with one request, so each static host can serve the
+  site. The site of `--page` held the native `app.com`, and the page read
+  it with range requests. A host with no range requests sent all of the
+  file: 35 MB for one Phoenix app. `pages-app.yml` publishes `DIR/page`
+  now, with the same inputs. `DIR/page` also has `.nojekyll`.
 - Build URLs get the new source sooner. After a push that changes the
   source, each URL is built again, the URL with the oldest file first,
   at most 20 each day. These builds no longer take the 10 builds of

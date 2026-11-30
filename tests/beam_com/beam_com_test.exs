@@ -173,9 +173,11 @@ defmodule BeamComTest do
       refute Map.has_key?(opts([~c"d", ~c"-o", ~c"d.com"]), :edge)
     end
 
-    test "--page: a site" do
-      assert %{page: true} = opts([~c"d", ~c"-o", ~c"site", ~c"--page"])
-      refute Map.has_key?(opts([~c"d", ~c"-o", ~c"d.com"]), :page)
+    test "--page: gone, a hint" do
+      assert catch_throw(opts([~c"d", ~c"-o", ~c"site", ~c"--page"])) ==
+               {:error,
+                ~c"there is no option --page: use \"~ts INPUT -o DIR --target wasm32\", and publish DIR/page",
+                [~c"beam.com"]}
     end
 
     test "the commands before 0.2: a hint (build)" do

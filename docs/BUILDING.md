@@ -623,7 +623,7 @@ app, use `app.com` and the npm package (see
 | `licenses/` | The license texts of the software in `beam.wasm`. Wrangler uploads them with the runtime (about 80 KB). |
 | `deno.js`, `deno.json`, `deno/` | The same runtime on Deno and Deno Deploy. |
 | `browser.js`, `browser/` | The same runtime in a web page. |
-| `page/` | A static site of the release, with its own `release.bin`. `--page` writes the site of an `app.com` (see "A static site for any app" in `WORKERS.md`). |
+| `page/` | A static site of the release, with its own `release.bin` (see "A static site for any app" in `WORKERS.md`). |
 
 The build also runs the release one time on this computer, to find the
 modules of its boot (`BEAM_COM_WASM_NATIVE_RUN=0` turns this off).
