@@ -1538,7 +1538,11 @@ if [ "$os" = linux ] && [ "${BEAM_COM_TEST_OFFLINE:-0}" != 1 ] && [ -f "$dir/bea
     linked_nifs
     if [ -d hello ] && [ -n "$exqlite_vsn" ] && [ -n "$bcrypt_vsn" ]; then
         cd hello
-        sed "s/{:ecto_sqlite3, \"[^\"]*\"},/& {:exqlite, \"$exqlite_vsn\"},/" mix.exs > mix.exs.new
+        # ecto_sql 3.14: 3.15.0 refuses the option collate: of the
+        # migration of phx.gen.auth for SQLite ("unknown option :collate
+        # given to add/3").
+        sed -e "s/{:ecto_sqlite3, \"[^\"]*\"},/& {:exqlite, \"$exqlite_vsn\"},/" \
+            -e "s/{:ecto_sql, \"[^\"]*\"}/{:ecto_sql, \"~> 3.14.0\"}/" mix.exs > mix.exs.new
         mv mix.exs.new mix.exs
         net_check mix.com 'phoenix@@exqlite' deps.get
         check mix.com 'creating lib/hello/accounts.ex' phx.gen.auth Accounts User users --no-live
