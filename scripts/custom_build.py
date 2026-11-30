@@ -25,7 +25,9 @@ Usage:
   custom_build.py current    Status 0 when the release has the file of a
                              build of a URL, and its NAME.json names KEY.
   custom_build.py today      The number of new builds of the release of today
-                             (UTC): no .sha256, .json or .new file.
+                             (UTC): no .sha256, .json or .new file. The
+                             builds of people and the new builds of the URLs
+                             together (built_today()).
   custom_build.py put FILE   Puts FILE in the release of kept files of the
     month, as beam-SHA256.com (keep()). Then it puts FILE in the release,
     as asset_name(), with NAME.sha256 before it (the line of sha256sum),
@@ -68,14 +70,18 @@ import urllib.parse
 import urllib.request
 
 # The limits of the builds of beam.com: one build at a time, at most
-# QUEUE runs that wait, and at most DAILY new builds each day (UTC).
+# QUEUE runs that wait, and at most DAILY new builds of people each day
+# (UTC). A new query is a new build, so DAILY is the limit of all the
+# requests together.
 QUEUE = 3
 DAILY = 10
 WAIT_SECONDS = 180 * 60
-# A new build of the URLs after a change of the source starts only while
-# the release has fewer than REBUILD_DAILY new builds of today. Thus the
-# requests of people always have DAILY - REBUILD_DAILY new builds or more.
-REBUILD_DAILY = 5
+# The new builds of the URLs after a change of the source (rebuild_urls())
+# have a limit of their own: at most REBUILD_DAILY each day. They do not
+# count in DAILY, so the requests of people always have DAILY new builds.
+# With 31 * (DAILY + REBUILD_DAILY) new files in a month, the release of
+# kept files of the month stays below the 1,000 files of a release.
+REBUILD_DAILY = 20
 # The wait of rebuild_urls() for one build: the queue and the timeout of
 # the job build of custom-build.yml. NEW_RUN_SECONDS is the wait for the
 # run of a dispatch to show in the list of the runs.
@@ -91,7 +97,7 @@ RELEASE = "custom-builds"
 # prerelease of its month (UTC), kept-YYYYMM, as beam-SHA256.com. No job
 # deletes them, so a lock that names the bytes always finds them. One
 # release for each month: GitHub permits 1,000 files in one release, and
-# a month has at most 31 * DAILY new builds.
+# a month has at most 31 * (DAILY + REBUILD_DAILY) new builds.
 KEPT = "kept-"
 
 NIFS = ("picosat_elixir", "vix", "rusty_csv", "ex_pdfium")
@@ -681,12 +687,29 @@ def exists():
     return any(a["name"] == asset_name() for a in assets())
 
 
-def today(now=None):
-    """The files that the release got today (UTC): the new builds."""
+def built_today(now=None, read=None):
+    """The new builds that the release got today (UTC), as (PEOPLE,
+    REBUILDS): the files with no .sha256, .json or .new name. A new build
+    of a URL of rebuild_urls() has "rebuild": true in its NAME.json (put()
+    of a run with the input rebuild). Each other file is a build of
+    people."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     day = now.strftime("%Y-%m-%d")
-    return sum(1 for a in assets()
-               if a["created_at"].startswith(day) and not a["name"].endswith(SIDE_FILES))
+    by_name = {a["name"]: a for a in assets()}
+    people = rebuilds = 0
+    for name, a in by_name.items():
+        if not a["created_at"].startswith(day) or name.endswith(SIDE_FILES):
+            continue
+        if facts(by_name.get(name + ".json"), read).get("rebuild") is True:
+            rebuilds += 1
+        else:
+            people += 1
+    return people, rebuilds
+
+
+def today(now=None, read=None):
+    """The number of the new builds of today: built_today() together."""
+    return sum(built_today(now, read))
 
 
 def cleanup(now=None, days=30):
@@ -735,7 +758,8 @@ def put(file):
     store(name + ".sha256", f"{digest}  {name}\n".encode(), "text/plain")
     store(name, data, "application/octet-stream")
     info = {"key": os.environ.get("KEY", ""), "commit": os.environ.get("GITHUB_SHA", ""),
-            "query": os.environ.get("INPUT_QUERY", ""), "sha256": digest, "kept": kept}
+            "query": os.environ.get("INPUT_QUERY", ""), "sha256": digest, "kept": kept,
+            "rebuild": os.environ.get("INPUT_REBUILD") == "1"}
     store(name + ".json", json.dumps(info, sort_keys=True).encode() + b"\n",
           "application/json")
     output = os.environ.get("GITHUB_OUTPUT")
@@ -883,15 +907,16 @@ def rebuild_urls(commit, sleep=time.sleep, clock=time.monotonic, now=None):
     the file of the URL is not of its source, and its new file replaces
     the old one (put()). Thus a request of the URL gets the old file until
     the new one is there, and never waits. The loop stops at
-    REBUILD_DAILY new builds of today: the next run of the workflow (each
-    day) does the rest."""
+    REBUILD_DAILY new builds of the URLs of today (built_today()): the
+    next run of the workflow (each day) does the rest. The builds of people
+    do not count in that limit."""
     repo = os.environ["GITHUB_REPOSITORY"]
     now = now or (lambda: datetime.datetime.now(datetime.timezone.utc))
     runs = (f"/repos/{repo}/actions/workflows/custom-build.yml/runs"
             "?event=workflow_dispatch&per_page=100")
     for url, query in stale_urls(assets(), source(commit)):
-        if today() >= REBUILD_DAILY:
-            print(f"{REBUILD_DAILY} new builds today: the other URLs wait for the next run")
+        if built_today()[1] >= REBUILD_DAILY:
+            print(f"{REBUILD_DAILY} new builds of the URLs today: the other URLs wait for the next run")
             return
         # One minute before now: the clock of GitHub can be a bit late.
         since = (now() - datetime.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -922,7 +947,9 @@ def queue(sleep=time.sleep, clock=time.monotonic):
     """Waits until each older run of beam.com ends: a FIFO of the
     run numbers, with one build at a time. Gives None at the turn of this
     run, or the reason of a refusal: queue_full (QUEUE runs wait before
-    it, after the build that runs), daily_limit or timeout."""
+    it, after the build that runs), daily_limit or timeout. The limit of
+    a run with the input rebuild (INPUT_REBUILD) is REBUILD_DAILY new
+    builds of the URLs, else DAILY new builds of people (built_today())."""
     repo = os.environ["GITHUB_REPOSITORY"]
     number = int(os.environ["GITHUB_RUN_NUMBER"])
     path = (
@@ -937,7 +964,10 @@ def queue(sleep=time.sleep, clock=time.monotonic):
             return "queue_full"
         first = False
         if not before:
-            return "daily_limit" if today() >= DAILY else None
+            people, rebuilds = built_today()
+            if os.environ.get("INPUT_REBUILD") == "1":
+                return "daily_limit" if rebuilds >= REBUILD_DAILY else None
+            return "daily_limit" if people >= DAILY else None
         if clock() - start > WAIT_SECONDS:
             return "timeout"
         sleep(60)

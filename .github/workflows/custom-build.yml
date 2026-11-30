@@ -208,7 +208,8 @@ jobs:
           if python3 -I scripts/custom_build.py "$FIND"; then echo REUSE=1 >> "$GITHUB_ENV"; fi
 
       # The FIFO beam.com: one build at a time, in the sequence of the
-      # requests, at most 3 that wait, and at most 10 new builds each day.
+      # requests, at most 3 that wait, and at most 10 new builds of people
+      # each day. The rebuilds of the URLs have a limit of their own.
       # A request that waited can find the file of an identical request.
       - name: Wait for the turn
         if: github.event_name == 'workflow_dispatch' && env.REUSE != '1' && env.REFUSED == ''
@@ -216,6 +217,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FIND: ${{ inputs.rebuild == '1' && 'current' || 'exists' }}
+          # A rebuild of a URL has the limit of the rebuilds, not of people.
+          INPUT_REBUILD: ${{ inputs.rebuild }}
         run: |
           python3 -I scripts/custom_build.py queue
           if python3 -I scripts/custom_build.py "$FIND"; then echo REUSE=1 >> "$GITHUB_ENV"; fi
@@ -461,6 +464,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_QUERY: ${{ inputs.query }}
+          # NAME.json of a rebuild of a URL has "rebuild": true.
+          INPUT_REBUILD: ${{ inputs.rebuild }}
         run: python3 -I scripts/custom_build.py put "build/$OUT_NAME"
 
       - name: Upload

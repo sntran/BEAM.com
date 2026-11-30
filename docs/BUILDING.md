@@ -270,7 +270,10 @@ client that is not a browser. The same bytes also stay in the prerelease
   refuses a request that leaves out an application that another one
   needs, before the build, and the email gives the reason.
 - One build runs at a time, in the sequence of the requests. At most 3
-  requests wait, and at most 10 new builds are made each day (UTC).
+  requests wait, and at most 10 new builds of requests are made each day
+  (UTC). A new query is a new build, so the limit is for all the requests
+  together. The new builds of the URLs after a change of the source have
+  a limit of their own (below).
 - Two requests with the same choices get the same file: the second one
   gets the link at once, with no build. The key of the file is the
   SHA-256 of the choices and of the source of the build (`source()` of
@@ -392,9 +395,12 @@ curl -fo beam.com 'https://mkfifo.com/beam.com?otp_version=29.1.2&apps+=mnesia&a
   - The old file stays until the new build is ready. Then the new file
     replaces it, with its `.sha256` file. A request of the URL never
     waits for this build.
-  - The job starts a new build only while the release has fewer than 5
-    new builds of the day, so people always have 5 builds of the 10 of
-    each day. The run of the next day builds the other URLs.
+  - The job makes at most 20 new builds of the URLs each day, the URL
+    with the oldest file first. These builds do not count in the 10 new
+    builds of requests: the `NAME.json` of such a build has
+    `"rebuild": true`. Thus one run after a push builds each URL again in
+    about one hour, while there are 20 URLs or fewer. With more, the run
+    of the next day builds the other URLs.
   - A new build that fails puts no mark, and the old file stays. The
     next run tries again.
   - A file of a query from before `NAME.json` has no lines of its query,
@@ -506,7 +512,8 @@ one version:
   the attestation has no `.sha256` file and no attestation. Lock a new
   build.
 - One release holds each month, because GitHub permits 1,000 files in
-  one release. A month has at most 310 new builds.
+  one release. A month has at most 930 new builds: 10 of requests and 20
+  of the URLs each day.
 
 A release of BEAM.com also has files that stay, with `SHA256SUMS` and an
 attestation.

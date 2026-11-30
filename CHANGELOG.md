@@ -5,6 +5,11 @@ notes of its release.
 
 ## Unreleased
 
+- Build URLs get the new source sooner. After a push that changes the
+  source, each URL is built again, the URL with the oldest file first,
+  at most 20 each day. These builds no longer take the 10 builds of
+  requests of each day. Before, at most 5 URLs a day were built again,
+  in the order of their names, so some URLs kept an old file for days.
 - On macOS arm64, crypto does not run the SIGILL probes of OpenSSL at
   its first load. It reads the features of the CPU from sysctl, as the
   usual OpenSSL on macOS. On an Apple M5 Pro with macOS 27.2.1, the
