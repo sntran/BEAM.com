@@ -53,6 +53,7 @@ the assembly code of both builds.
 |---|---|---|---|
 | `0001-cpuid-setup.patch` | `crypto/x86_64cpuid.pl`, `crypto/armcap.c` | No CPU setup before `main()`: no call from the `.init` section on x86_64, and no constructor on aarch64. `OPENSSL_init_crypto()` does the setup. | C74 |
 | `0002-aarch64-registers.patch` | `crypto/sm4/build.info`, `crypto/chacha/build.info`, `crypto/chacha/asm/chacha-armv8.pl` | The aarch64 build uses no assembly code that writes x18: SM4 has only `sm4-armv8.S`, not vpsm4, and ChaCha20 has no SVE code. | SSL1 |
+| `0003-xnu-cpu-features.patch` | `crypto/armcap.c` | On XNU, the aarch64 half takes the features of the CPU from sysctl, as the path of `__APPLE__` does. No SIGILL probe runs on macOS. | SSL2 |
 
 ## Elixir (`patches/elixir/`)
 

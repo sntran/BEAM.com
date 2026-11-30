@@ -4548,3 +4548,46 @@ aarch64 instruction of `libcrypto.a` writes x18.
 vpsm4 and vpsm4_ex and in the SVE code of ChaCha20, as the other modules
 do for Apple and Windows.
 
+### SSL2. aarch64 on XNU: the SIGILL probes of the CPU features
+
+**Status:** OpenSSL 4.0.3 with Cosmopolitan Libc, aarch64 half on macOS.
+Seen on an Apple M5 Pro with macOS 27.2.1 (issue 225), with the build of
+`8e264be`. The runners of CI (Apple M1, virtual, macOS 26.7.2 and 27.0.1)
+do not show it.
+
+**Symptom.** The first load of the crypto NIF does not end:
+`beam.com elixir -e ':code.ensure_loaded(:crypto)'` hangs, and thus each
+hash, each TLS call and `mix local.hex`. In a sample of the stopped VM,
+one scheduler is at one address in each of 2,536 samples, in the load of
+the NIF. With `OPENSSL_armcap=0x987d`, which skips the probes, crypto
+loads in about 1 s and gives the correct SHA-256.
+
+**Cause.** The SIGILL probes. Which probe does not end is not known: the
+address is in a build that we do not have. `OPENSSL_cpuid_setup()` of
+`crypto/armcap.c` has three paths: `__APPLE__` (sysctl), `getauxval()`,
+and the SIGILL probes. Cosmopolitan Libc does not define `__APPLE__`, so
+the aarch64 half took the probes on macOS too. Eleven probe
+instructions run, and those of SM3, SM4, SVE, SVE2 and RNDR give SIGILL
+when the CPU does not have the feature, and a handler leaves with
+`siglongjmp()`. The probes are the one step of the load that depends on
+the CPU. Before the assembly code of OpenSSL, the aarch64 half had no
+`armcap.c` and ran no probe.
+
+**Workaround in BEAM.com.** `patches/openssl/0003-xnu-cpu-features.patch`:
+on XNU (`IsXnu()` at run time), the features come from sysctl, as on the
+path of `__APPLE__`: NEON, AES, PMULL, SHA-1 and SHA-256 on each 64-bit
+Apple CPU, and SHA-512 and SHA-3 from `hw.optional.armv8_2_sha512` and
+`hw.optional.armv8_2_sha3`. Without `sysctlbyname()` (an APE loader
+older than version 10), the result is the features of each Apple CPU.
+The other systems keep the probes. The variable `OPENSSL_armcap` still
+sets the features by hand, also on macOS: `OPENSSL_armcap=0` turns off
+all the assembly code paths that need a feature.
+
+On the Apple M5 Pro of the report, the build of `cee9069` with this patch
+loads crypto in about 1 s with no `OPENSSL_armcap`. A TLS 1.3 connection
+with `verify_peer` and `mix local.hex --force` also work there.
+
+**Possible upstream fix.** In OpenSSL, select the path of sysctl at run
+time when the system is XNU, for a libc that runs on more than one
+system.
+
