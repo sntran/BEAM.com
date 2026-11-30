@@ -660,12 +660,28 @@ scope. For an `app.com`, `npx beam.com --snapshot` does the same.
    puts its files on the release that is there, and skips npm when npm
    has the version.
 
-For a tag, the job **Find a tested run of this commit** comes first. It
-waits for the run of the push of the same commit to `main`. When that run
-passed, the tag run builds and tests nothing: the release job takes
-`beam.com` and `beam-emu.com` of that run, and the release takes about
-two minutes. When there is no such run, or it did not pass, the tag run
-builds and tests the commit, as a run of `main` does (about 25 minutes).
+The job **Find a tested run of this commit** comes first. The build job
+of each run puts the tree that it built in the artifact `tree`; for a
+pull request, that is the tree of the merge.
+
+- **A push to `main`** (a merge): the job looks for a passed run of the
+  same tree, from this repository and not from a fork
+  ([`.github/scripts/tested_run.sh`](../.github/scripts/tested_run.sh)).
+  Usually that is the run of the merged pull request, when nothing came
+  to `main` between its run and the merge. It waits while such a run has
+  not ended. When that run passed, the run of `main` builds and tests
+  nothing: the jobs **Publish the edge binary** and **Publish the parts
+  of the build URLs** take the files of that run, and `edge` changes
+  about two minutes after the merge. Such a run of `main` shows no
+  benchmarks; the run of the pull request had the performance gate.
+- **A tag**: the job waits for the run of the push of the same commit to
+  `main`. When that run passed, the tag run builds and tests nothing: the
+  release job takes `beam.com` and `beam-emu.com` of the run that built
+  them (that run, or the run that it reused), and the release takes about
+  two minutes.
+
+When there is no such run, or it did not pass, the run builds and tests
+the commit (about 25 minutes).
 
 [Another workflow](../.github/workflows/pages.yml) publishes the site of
 BEAM.com on GitHub Pages ([`site.sh`](site.sh)): these docs as ExDoc

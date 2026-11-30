@@ -55,14 +55,23 @@ env:
 # label moves to a new Ubuntu on a date of GitHub (26.04 from 2026-10-19),
 # and a named image does not change under a release candidate.
 jobs:
-  # A tag on a commit of main (or a run by hand with the input release):
-  # the run of that push to main already built and tested the commit. This job waits for that run, and when it
-  # passed, it gives its id: then this run builds and tests nothing, and
-  # the release job takes the files of that run. With no such run, or one
-  # that did not pass, this run builds and tests the commit.
+  # A run that another run of the same tree makes unnecessary:
   #
-  # The job runs for each event, and it does not fail: for a run that is
-  # not for a release, it gives no id at once. A job that a job of its needs
+  # - A push to main (a merge): the run of the merged pull request built
+  #   and tested the same tree (.github/scripts/tested_run.sh: the
+  #   artifact "tree" of each build). This job waits while such a run has
+  #   not ended. When it passed, the job gives its id: then this run
+  #   builds and tests nothing, and the jobs edge and edge-parts take the
+  #   files of that run. So edge changes about two minutes after a merge.
+  # - A tag on a commit of main (or a run by hand with the input release):
+  #   the run of that push to main already built and tested the commit.
+  #   This job waits for that run, and when it passed, it gives the id of
+  #   the run that built the files (that run, or the run that it reused).
+  #   Then the release job takes the files of that run.
+  #
+  # With no such run, or one that did not pass, this run builds and tests
+  # the commit. The job runs for each event, and it does not fail: for
+  # another run, it gives no id at once. A job that a job of its needs
   # skipped (also through other jobs) does not run, so a skip of this job
   # stops all the tests.
   reuse:
@@ -77,12 +86,29 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE: ${{ inputs.release }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
       - id: find
         run: |
           case $GITHUB_EVENT_NAME:$GITHUB_REF:${RELEASE:+release} in
             push:refs/tags/v*:) ;;
             workflow_dispatch:refs/heads/main:release) ;;
-            *) echo "not a run for a release: this run builds and tests the commit"; exit 0 ;;
+            push:refs/heads/main:)
+              # 100 tries, 30 s apart, while a run of the same tree has not
+              # ended: the job ends before its timeout.
+              for try in $(seq 100); do
+                status=0
+                run=$(.github/scripts/tested_run.sh "$GITHUB_SHA") || status=$?
+                case $status in
+                  0) echo "the run $run built and tested the tree of $GITHUB_SHA"
+                     echo "run=$run" >> "$GITHUB_OUTPUT"; exit 0 ;;
+                  3) echo "a run of the same tree has not ended"; sleep 30 ;;
+                  *) break ;;
+                esac
+              done
+              echo "no passed run of the tree of $GITHUB_SHA: this run builds and tests the commit"
+              exit 0 ;;
+            *) echo "not a run for main or a release: this run builds and tests the commit"; exit 0 ;;
           esac
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA"
           # 100 tries, 30 s apart: the job ends before its timeout, and an
@@ -91,7 +117,23 @@ jobs:
             state=$(gh api "$runs" --jq '[.workflow_runs[] | "\(.id) \(.status) \(.conclusion)"] | first // ""') || state=""
             echo "the push to main of $GITHUB_SHA: ${state:-no run}"
             case $state in
-              *" completed success") echo "run=${state%% *}" >> "$GITHUB_OUTPUT"; break ;;
+              *" completed success")
+                # The run that built the files: the push run, or the run
+                # that the push run reused (it has no files of its own).
+                # A push run of before the artifact "tree" has its files.
+                run=$(.github/scripts/tested_run.sh "$GITHUB_SHA") || run=""
+                if [ -z "$run" ]; then
+                  files=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${state%% *}/artifacts?name=beam.com" \
+                    --jq '[.artifacts[] | select(.expired | not)] | length') || files=0
+                  [ "$files" = 0 ] || run=${state%% *}
+                fi
+                if [ -n "$run" ]; then
+                  echo "the files of the run $run"
+                  echo "run=$run" >> "$GITHUB_OUTPUT"
+                else
+                  echo "no files of a tested run: this run builds and tests the commit"
+                fi
+                break ;;
               *" completed "*|"") break ;;
             esac
             sleep 30
@@ -193,6 +235,21 @@ jobs:
         with:
           name: ${{ matrix.out }}
           path: build/${{ matrix.out }}
+          if-no-files-found: error
+
+      # The tree that this run builds (for a pull request, the tree of the
+      # merge): a push to main with the same tree takes the files of this
+      # run when it passed (the job reuse, .github/scripts/tested_run.sh).
+      - name: Record the tree
+        if: matrix.out == 'beam.com'
+        run: git rev-parse 'HEAD^{tree}' > build/tree.txt
+
+      - name: Upload the tree
+        if: matrix.out == 'beam.com'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: tree
+          path: build/tree.txt
           if-no-files-found: error
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
@@ -1151,10 +1208,18 @@ jobs:
   # SHA-256. Then the Deploy Hook of the Livebook Worker (the secret
   # LIVEBOOK_DEPLOY_HOOK, when it is set) builds wasm/livebook with it and
   # deploys it (Workers Builds, see wasm/livebook/build.sh).
+  #
+  # With a run to reuse (the job reuse), the files come from that run, and
+  # this run tests nothing. Else each test job of this run must pass.
   edge:
     name: Publish the edge binary
-    needs: [unit, models, one-file, page, test, test-bsd, test-no-landlock]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [reuse, unit, models, one-file, page, test, test-bsd, test-no-landlock]
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      (needs.reuse.outputs.run != '' || (needs.unit.result == 'success' &&
+        needs.models.result == 'success' && needs.one-file.result == 'success' &&
+        needs.page.result == 'success' && needs.test.result == 'success' &&
+        needs.test-bsd.result == 'success' && needs.test-no-landlock.result == 'success'))
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     # One publish at a time, and only the run of the newest commit of main
@@ -1163,6 +1228,7 @@ jobs:
       group: edge
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: write
       id-token: write
       attestations: write
@@ -1186,11 +1252,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: steps.newest.outputs.newest == 'true'
 
+      # A token gives the files of another run (the tested run of reuse);
+      # with no token, the files of this run.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         if: steps.newest.outputs.newest == 'true'
         with:
           name: beam.com
           path: bin
+          run-id: ${{ needs.reuse.outputs.run || github.run_id }}
+          github-token: ${{ needs.reuse.outputs.run && github.token || '' }}
 
       # The provenance of beam.com, as for a release: gh attestation verify
       # beam.com --repo sntran/BEAM.com.
@@ -1252,7 +1322,7 @@ jobs:
   # did not end, and deletes the older ones.
   edge-parts:
     name: Publish the parts of the build URLs
-    needs: edge
+    needs: [reuse, edge]
     if: needs.edge.outputs.published == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -1260,6 +1330,7 @@ jobs:
       group: edge-parts
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -1267,10 +1338,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # The files of the tested run of reuse, else of this run.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: beam.com
           path: bin
+          run-id: ${{ needs.reuse.outputs.run || github.run_id }}
+          github-token: ${{ needs.reuse.outputs.run && github.token || '' }}
 
       # The store can have no part of a key (a recipe that changed): then
       # the run has no store_nifs, and the parts in the release stay.
@@ -1279,6 +1353,8 @@ jobs:
         with:
           name: store_nifs
           path: bin
+          run-id: ${{ needs.reuse.outputs.run || github.run_id }}
+          github-token: ${{ needs.reuse.outputs.run && github.token || '' }}
 
       - name: Cut the program into segments
         run: |
