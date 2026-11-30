@@ -5,6 +5,12 @@ notes of its release.
 
 ## Unreleased
 
+- A program of one file or with `--main` stops when the reader of its
+  standard output goes away, for example `program | head -1`: the status
+  is 141, as for a C program that SIGPIPE stops, with no message. Before,
+  its next write waited forever. OTP stops `user` after the write error,
+  and the application master of the program sent each request to the
+  stopped `user`.
 - Build URLs get the new source sooner. After a push that changes the
   source, each URL is built again, the URL with the oldest file first,
   at most 20 each day. These builds no longer take the 10 builds of

@@ -579,6 +579,22 @@ if [ -d examples ]; then
             failed="$failed
   script_check.b.com big 1000000 with a slow reader: $slow lines (expected 1000001)"
         fi
+        # A reader that goes away (head -1): the program stops with the
+        # status 141, as a C program that SIGPIPE stops, with no message.
+        # Before, its next write waited forever.
+        rm -f "$dir/epipe.status"
+        ( $runner "$dir/script_check.b.com" big 2>"$dir/epipe.err"
+          echo $? >"$dir/epipe.status" ) | head -1 >/dev/null
+        epipe_status=$(cat "$dir/epipe.status" 2>/dev/null)
+        if [ "$epipe_status" = 141 ] && [ ! -s "$dir/epipe.err" ]; then
+            echo "PASS: script_check.b.com big with a reader that goes away"
+        else
+            echo "FAIL: script_check.b.com big with a reader that goes away: status $epipe_status"
+            cat "$dir/epipe.err" 2>/dev/null
+            fail=1
+            failed="$failed
+  script_check.b.com big with a reader that goes away: status $epipe_status (expected 141, no message)"
+        fi
         check script_check.b.com 'returned' spawn
         ERL_FLAGS='+S 1'
         export ERL_FLAGS

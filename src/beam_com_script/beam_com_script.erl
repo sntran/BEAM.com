@@ -9,11 +9,15 @@
 -behaviour(application).
 -behaviour(supervisor).
 
--export([start/2, stop/1, main/1, init/1, extract/1]).
+-export([start/2, stop/1, main/1, init/1, extract/1, epipe/2]).
 
 -ifdef(TEST).
--export([extract/2]).
+-export([extract/2, watch/2]).
 -endif.
+
+%% The exit status of a program whose standard output has no reader, as
+%% a C program that SIGPIPE stops: 128 + 13.
+-define(SIGPIPE_STATUS, 141).
 
 %% The entry of an application program ("beam.com build --main MODULE"):
 %% vm.args has "-s beam_com_script main MODULE". init calls this during
@@ -36,6 +40,7 @@ stop(_State) ->
 
 run(Module) ->
     wait_for_boot(),
+    watch_user(),
     Elixir = lists:prefix("Elixir.", atom_to_list(Module)),
     Args = case Elixir of
                %% Elixir programs get binaries, as from System.argv/0.
@@ -56,6 +61,44 @@ format(true, Class, Reason, Stack) ->
     'Elixir.Exception':format(Class, Reason, Stack);
 format(false, Class, Reason, Stack) ->
     erl_error:format_exception(Class, Reason, Stack).
+
+%% When the reader of the standard output goes away (for example
+%% "program | head -1"), a write gets EPIPE: user_drv logs "Writer crashed
+%% (epipe)" and stops, and user stops with it. Nothing starts user again.
+%% The program writes through its application master, which sends each
+%% request to the dead user, so the request waits forever. Thus, when user
+%% stops while the program runs, the program stops with the status of a C
+%% program that SIGPIPE stops, and with no message (epipe/2). At a stop of
+%% the system (init:stop/0), user stops too: that is not this case.
+watch_user() ->
+    case whereis(user) of
+        undefined ->
+            ok;
+        User ->
+            _ = logger:add_primary_filter(beam_com_epipe, {fun ?MODULE:epipe/2, []}),
+            watch(User, fun erlang:halt/1)
+    end.
+
+%% A process that calls Halt(141) when User stops, except in a stop of
+%% the system. Halt is erlang:halt/1, or a fun of a test.
+watch(User, Halt) ->
+    _ = spawn(fun() ->
+                      Ref = monitor(process, User),
+                      receive
+                          {'DOWN', Ref, process, User, _} ->
+                              case init:get_status() of
+                                  {stopping, _} -> ok;
+                                  _ -> Halt(?SIGPIPE_STATUS)
+                              end
+                      end
+              end),
+    ok.
+
+%% The logger filter of watch_user/0: no report of user_drv for a reader
+%% of the standard output that went away. The default handler would also
+%% write "Failed to write log message to stdout" to standard error.
+epipe(#{msg := {"Writer crashed (~p)", [epipe]}}, _) -> stop;
+epipe(Event, _) -> Event.
 
 wait_for_boot() ->
     case init:get_status() of
