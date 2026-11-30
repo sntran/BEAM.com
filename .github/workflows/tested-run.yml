@@ -1,0 +1,34 @@
+# A temporary check (branch debug/edge-reuse only) of
+# .github/scripts/tested_run.sh: the commit of feat/edge-reuse, with its
+# check run of build.yml in progress and then done, and a19e90c (a run of
+# before the artifact "tree").
+name: Tested run
+
+on:
+  push:
+    branches: [debug/edge-reuse]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: a19e90c (no artifact tree)
+        run: |
+          status=0; run=$(.github/scripts/tested_run.sh a19e90c492ae4ecfc60f76673cebf297cc57bd9c) || status=$?
+          echo "a19e90c: status $status, run '$run'"
+      - name: 4024444 while its run goes, and then
+        run: |
+          for try in $(seq 50); do
+            status=0; run=$(.github/scripts/tested_run.sh 4024444fe5bb2214746d619e6d5c0b8b774e24cb) || status=$?
+            echo "$(date -u +%H:%M) 4024444: status $status, run '$run'"
+            [ "$status" = 3 ] || break
+            sleep 60
+          done
