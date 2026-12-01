@@ -76,6 +76,34 @@ defmodule BeamComMakeTest do
                error_text(fn -> run([~c"all"], old, ~c"/p/_build/dev/lib/exqlite") end)
     end
 
+    # bcrypt_elixir 4.0.0 and 3.3.2 have the same NIF code: the env nifs
+    # has both (nif_same_code of scripts/steps.sh).
+    test "a linked NIF with the same code for two versions", %{dir: dir} do
+      nifs = [{:bcrypt_elixir, ~c"4.0.0"}, {:bcrypt_elixir, ~c"3.3.2"}]
+
+      run = fn vsn ->
+        cwd = :filename.join(dir, ~c"bcrypt_elixir-" ++ vsn)
+        write(cwd, ~c"mix.exs", "[app: :bcrypt_elixir, version: \"#{vsn}\"]\n")
+
+        error_text(fn ->
+          :beam_com_make.run([~c"all"], %{
+            cwd: cwd,
+            app_path: ~c"/p/_build/dev/lib/bcrypt_elixir",
+            nifs: nifs,
+            make: ~c"/nowhere/make"
+          })
+        end)
+      end
+
+      assert :ok == run.(~c"4.0.0")
+      assert :ok == run.(~c"3.3.2")
+
+      assert ~c"bcrypt_elixir 3.3.1 has a NIF, and beam.com has the NIF of " ++
+               ~c"bcrypt_elixir 4.0.0 (which it always uses). Use bcrypt_elixir " ++
+               ~c"4.0.0 or 3.3.2 (in the deps of mix.exs: {:bcrypt_elixir, \"4.0.0\"})" ==
+               run.(~c"3.3.1")
+    end
+
     test "another package: the make of PATH, else an error", %{dir: dir, other: other} do
       case :os.find_executable(~c"make") do
         false ->
@@ -252,11 +280,11 @@ defmodule BeamComMakeTest do
 
     # The files of priv/nifs of this repository.
     test "nif_files/2 and file_nifs/0: the files of beam.com" do
-      names = for {name, _} <- :beam_com_make.nif_files(:lazy_html, ~c"0.1.13"), do: name
+      names = for {name, _} <- :beam_com_make.nif_files(:lazy_html, ~c"0.1.16"), do: name
       assert ~w(liblazy_html.aarch64.aot liblazy_html.wasm liblazy_html.x86_64.aot)c == names
-      assert [] == :beam_com_make.nif_files(:lazy_html, ~c"0.1.12")
-      assert [] == :beam_com_make.nif_files(:other, ~c"0.1.13")
-      assert {:lazy_html, ~c"0.1.13"} in :beam_com_make.file_nifs()
+      assert [] == :beam_com_make.nif_files(:lazy_html, ~c"0.1.13")
+      assert [] == :beam_com_make.nif_files(:other, ~c"0.1.16")
+      assert {:lazy_html, ~c"0.1.16"} in :beam_com_make.file_nifs()
       assert :beam_com_make.priv() == :filename.join(:code.lib_dir(:beam_com), ~c"priv")
     end
 

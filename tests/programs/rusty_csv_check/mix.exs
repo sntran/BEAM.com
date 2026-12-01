@@ -9,7 +9,7 @@ defmodule RustyCsvCheck.MixProject do
       app: :rusty_csv_check,
       version: "0.1.0",
       elixir: "~> 1.18",
-      deps: [{:rusty_csv, "0.4.6"}, {:nimble_csv, "1.3.0"}],
+      deps: [{:rusty_csv, "0.5.0"}, {:nimble_csv, "1.3.0"}],
       escript: [main_module: RustyCsvCheck]
     ]
   end

@@ -4166,7 +4166,7 @@ skips the native build, for runtimes that have the NIFs built in
 
 ### E5. vix: global functions with common names, and a precompiled libvips
 
-**Status:** vix 0.42.0.
+**Status:** vix 0.44.0.
 
 **Symptom.** The emulator does not link with the NIF of vix:
 `raise_exception` is defined two times (in the NIFs of vix and crypto).
@@ -4335,7 +4335,7 @@ other targets.
 
 ### R2. rustler finds the NIF functions with dlsym()
 
-**Status:** rustler 0.38.0, as a static NIF of beam.com (rusty_csv 0.4.6).
+**Status:** rustler 0.39.0, as a static NIF of beam.com (rusty_csv 0.5.0).
 
 **Symptom.** A NIF of rustler links into the emulator as a static NIF
 (it exports `CRATE_nif_init`), but its init function calls `dlopen()`
@@ -4354,7 +4354,7 @@ calls to the `enif_*` functions, as a NIF in C makes.
 
 ### R3. rustler_precompiled downloads a native library, or needs rustler
 
-**Status:** rustler_precompiled 0.10.1, rusty_csv 0.4.6.
+**Status:** rustler_precompiled 0.10.1, rusty_csv 0.5.0.
 
 **Symptom.** Mix downloads the precompiled NIF of a package, which
 beam.com cannot load. With `force_build`, the compilation stops:
@@ -4387,7 +4387,7 @@ for runtimes that have the NIFs built in, as for E4.
 
 ### R4. rusty_csv reads Mix.Project.config() when it compiles
 
-**Status:** rusty_csv 0.4.6.
+**Status:** rusty_csv 0.5.0.
 
 **Symptom.** `beam.com DIR -o OUT` cannot compile rusty_csv:
 `Mix.ProjectStack` is not alive.
@@ -4449,7 +4449,8 @@ macOS and Windows).
 
 ### F1. A C++ NIF with exceptions does not build for wasm32-wasi
 
-**Status:** fine 0.1.6 and lazy_html 0.1.13, Zig 0.17 and wasi-sdk 27.
+**Status:** fine 0.2.0 and lazy_html 0.1.16, Zig 0.17.1. (fine 0.1.6
+and lazy_html 0.1.13 with Zig 0.17 and wasi-sdk 27 before.)
 
 **Symptom.** The link of a NIF library that throws (fine throws for
 each argument error, and for `fine::raise`) fails for `wasm32-wasi`:
@@ -4468,8 +4469,8 @@ patch.
 
 ### F2. A variant formats the whole term for each type that it tries
 
-**Status:** fine 0.1.6 (`Decoder<std::variant<...>>`), with and without
-exceptions.
+**Status:** fixed in fine 0.2.0. Seen with fine 0.1.6
+(`Decoder<std::variant<...>>`), with and without exceptions.
 
 **Symptom.** `LazyHTML.from_tree/1` of a tree with a depth of 20,000
 takes 14.7 s with the native NIF of the hex package (96 s with the AOT
@@ -4485,14 +4486,12 @@ subtree) before it cuts the text at 100 characters. The variant then
 drops the error and tries the next type. So each level formats all the
 levels below it.
 
-**Workaround in BEAM.com.**
-[`patches/fine/0002-quiet-variant.patch`](../patches/fine/0002-quiet-variant.patch):
-while a variant tries a type that is not its last one, `format_term()`
-gives an empty text. The error of the last type has the term as before.
-`from_tree` then takes 51 ms with the AOT file.
-
-**Possible upstream fix.** The same in fine, or an error message that is
-made only when the error leaves the decoder.
+**Fix in fine 0.2.0.** A decoder gives a `DecodeError` that holds the
+term, and only `DecodeError::message/1` formats it. A variant drops the
+error of a type that fails, with no text. BEAM.com had
+`patches/fine/0002-quiet-variant.patch` for fine 0.1.6: while a variant
+tried a type that was not its last one, `format_term()` gave an empty
+text. `from_tree` then took 51 ms with the AOT file.
 
 ## wasi-libc
 

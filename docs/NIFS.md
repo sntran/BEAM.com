@@ -138,8 +138,8 @@ with the function `LIB_nif_init` and the libraries that it needs.
 `scripts/nif_object.sh` makes the native NIF objects of such a part:
 
 ```sh
-sh scripts/nif_object.sh build/cosmocc vix DIR nifs/vix-0.42.0
-sh scripts/nif_object.sh build/cosmocc rustycsv DIR nifs/rusty_csv-0.4.6 native/librustycsv
+sh scripts/nif_object.sh build/cosmocc vix DIR nifs/vix-0.44.0
+sh scripts/nif_object.sh build/cosmocc rustycsv DIR nifs/rusty_csv-0.5.0 native/librustycsv
 ```
 
 The first command writes `vix.x86_64.o` and `vix.aarch64.o`, the second
@@ -170,8 +170,8 @@ them.
 The directory `lib/beam_com/priv/nifs/APP-VSN` of the zip of `beam.com`
 holds files of the priv directory of the package `APP` of version
 `VSN`: a NIF library in WebAssembly (lazy_html), or native NIF objects.
-For example, `nifs/vix-0.42.0/vix.x86_64.o` and
-`nifs/rusty_csv-0.4.6/native/librustycsv.x86_64.o`. `beam.com --version`
+For example, `nifs/vix-0.44.0/vix.x86_64.o` and
+`nifs/rusty_csv-0.5.0/native/librustycsv.x86_64.o`. `beam.com --version`
 names these packages ("NIF files"). The list comes from the directory,
 so a `beam.com` with more files in its zip needs no other build:
 
@@ -318,8 +318,8 @@ rusty_csv or ex_pdfium from hex.pm, with no static NIF of them:
 
 ```sh
 beam.com scripts/assemble.erl -- beam.com beam-vix.com \
-  lib/beam_com/priv/nifs/vix-0.42.0/vix.x86_64.o=nifs/vix-0.42.0/vix.x86_64.o \
-  lib/beam_com/priv/nifs/vix-0.42.0/vix.aarch64.o=nifs/vix-0.42.0/vix.aarch64.o
+  lib/beam_com/priv/nifs/vix-0.44.0/vix.x86_64.o=nifs/vix-0.44.0/vix.x86_64.o \
+  lib/beam_com/priv/nifs/vix-0.44.0/vix.aarch64.o=nifs/vix-0.44.0/vix.aarch64.o
 ./beam-vix.com my_project -o my_project.com
 ```
 
@@ -469,33 +469,33 @@ On macOS with Apple silicon, the AOT code runs from memory with
 
 ## C++ (lazy_html)
 
-[lazy_html](https://hex.pm/packages/lazy_html) 0.1.13 (the HTML parser
+[lazy_html](https://hex.pm/packages/lazy_html) 0.1.16 (the HTML parser
 of `Phoenix.LiveViewTest`, a C++ NIF with fine and lexbor) works as a
-NIF library in WebAssembly: its 93 tests pass with the `.wasm` file and
-with the AOT file, also `render_component/3` and `live_isolated/2` of
-LiveViewTest.
+NIF library in WebAssembly. The 93 tests of lazy_html 0.1.13 passed with
+the `.wasm` file and with the AOT file, also `render_component/3` and
+`live_isolated/2` of LiveViewTest. CI runs the tests of
+`examples/phoenix_demo` (LiveViewTest) with lazy_html 0.1.16.
 
 `beam.com` has this library: a Mix project with `{:lazy_html,
-"0.1.13"}` gets it, with no C++ compiler and no download. The tools of
+"0.1.16"}` gets it, with no C++ compiler and no download. The tools of
 Elixir (`mix.com`, `iex.com`) make elixir_make build lazy_html with
 make (the env `force_build` of elixir_make), and the make of `beam.com`
 copies `liblazy_html.wasm` and its AOT files into the priv directory of
 the package. `beam.com PROJECT -o app.com` puts the same files into the
 program. A program with another version of lazy_html gets an error that
-names the version of `beam.com`. The files add about 3.4 MB (0.95 MB
+names the version of `beam.com`. The files add about 3.6 MB (1.0 MB
 compressed) to `beam.com`, and nothing to a program without lazy_html.
 [`scripts/lazy_html.sh`](../scripts/lazy_html.sh) builds them again
-(`priv/nifs/lazy_html-0.1.13/`).
+(`priv/nifs/lazy_html-0.1.16/`).
 
 wasm32-wasi links no C++ exceptions, so fine and lazy_html need a small
 change, which a flag turns on:
 [`patches/fine/0001-no-exceptions.patch`](../patches/fine/0001-no-exceptions.patch)
 (in `deps/fine`) and
 [`patches/lazy_html/0001-no-exceptions.patch`](../patches/lazy_html/0001-no-exceptions.patch)
-(in the package). Also apply
-[`patches/fine/0002-quiet-variant.patch`](../patches/fine/0002-quiet-variant.patch):
-without it, `from_tree` of a deep tree takes a time that grows with the
-square of the depth, also natively (`docs/UPSTREAM.md`, F2). Then, with
+(in the package). fine 0.2.0 makes the text of a decode error only when
+the error leaves the decoder, so `from_tree` of a deep tree needs no
+other patch (`docs/UPSTREAM.md`, F2). Then, with
 lexbor at the commit of the `Makefile` of lazy_html:
 
 ```sh

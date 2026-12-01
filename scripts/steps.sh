@@ -35,18 +35,22 @@
 #   SQLITE           0: leave out SQLite (the esqlite NIF, linked into
 #                    beam.com, and the esqlite application in the zip;
 #                    default 1)
-#   SQLITE_VERSION   SQLite version (default 3.53.4), and SQLITE_YEAR, the
+#   SQLITE_VERSION   SQLite version (default 3.54.1), and SQLITE_YEAR, the
 #                    year directory of its download on sqlite.org (2026)
-#   EXQLITE_VERSION  Version of the hex.pm package exqlite (default 0.41.0),
+#   EXQLITE_VERSION  Version of the hex.pm package exqlite (default 0.43.0),
 #                    whose NIF is linked into beam.com (for ecto_sqlite3),
 #                    with the SQLite of esqlite. Only with SQLITE=1 and
 #                    ELIXIR=1.
 #   BCRYPT_ELIXIR_VERSION  Version of the hex.pm package bcrypt_elixir
-#                    (default 3.3.2), whose NIF is linked into beam.com (for
-#                    phx.gen.auth). Only with ELIXIR=1.
+#                    (default 4.0.0), whose NIF is linked into beam.com (for
+#                    phx.gen.auth). The default also serves 3.3.2, which
+#                    has the same NIF code (nif_same_code). Only with
+#                    ELIXIR=1.
 #   ARGON2_ELIXIR_VERSION  Version of the hex.pm package argon2_elixir
-#                    (default 4.1.3), whose NIF is linked into beam.com (for
-#                    phx.gen.auth --hashing-lib argon2). Only with ELIXIR=1.
+#                    (default 5.0.0), whose NIF is linked into beam.com (for
+#                    phx.gen.auth --hashing-lib argon2). The default also
+#                    serves 4.1.3, which has the same NIF code. Only with
+#                    ELIXIR=1.
 #   NIFS_OMIT        The default NIFs to leave out, separated by spaces:
 #                    exqlite, bcrypt_elixir, argon2_elixir (default none).
 #   EXTRA_NIFS       More hex.pm packages whose NIFs are linked (a custom
@@ -142,22 +146,22 @@ SQLITE=${SQLITE:-1}
 # esqlite (Apache-2.0), with the SQLite amalgamation (public domain) of
 # sqlite.org instead of the older copy in esqlite.
 ESQLITE_COMMIT=${ESQLITE_COMMIT:-5c8d590d8eb70de17dd2c64dfc7502f4fd2fcba8}
-SQLITE_VERSION=${SQLITE_VERSION:-3.53.4}
+SQLITE_VERSION=${SQLITE_VERSION:-3.54.1}
 SQLITE_YEAR=${SQLITE_YEAR:-2026}
-SQLITE_SHA256=${SQLITE_SHA256:-1e71ddf93849c6a6ecf58b827c0692073d2dd7ee40196158068f7b29f422e87d}
+SQLITE_SHA256=${SQLITE_SHA256:-0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9}
 # The NIFs of Elixir packages (with the SHA-256 of the hex.pm tarball).
 # The tools of Elixir compile these packages without a C compiler (see
 # src/beam_com/beam_com_make.erl).
-EXQLITE_VERSION=${EXQLITE_VERSION:-0.41.0}
-EXQLITE_SHA256=${EXQLITE_SHA256:-a7e9b6bed529ab72aa07ed2a925ac109c27e6877a7a8af252361c396a4192855}
-BCRYPT_ELIXIR_VERSION=${BCRYPT_ELIXIR_VERSION:-3.3.2}
-BCRYPT_ELIXIR_SHA256=${BCRYPT_ELIXIR_SHA256:-471be5151874ae7931911057d1467d908955f93554f7a6cd1b7d804cac8cef53}
-ARGON2_ELIXIR_VERSION=${ARGON2_ELIXIR_VERSION:-4.1.3}
-ARGON2_ELIXIR_SHA256=${ARGON2_ELIXIR_SHA256:-7c295b8d8e0eaf6f43641698f962526cdf87c6feb7d14bd21e599271b510608c}
+EXQLITE_VERSION=${EXQLITE_VERSION:-0.43.0}
+EXQLITE_SHA256=${EXQLITE_SHA256:-aa9996f5f582b01f641076632a03bfe139655606b2ba2c86bf528656adf22a5a}
+BCRYPT_ELIXIR_VERSION=${BCRYPT_ELIXIR_VERSION:-4.0.0}
+BCRYPT_ELIXIR_SHA256=${BCRYPT_ELIXIR_SHA256:-7c0673d36990424109895199410af9fe793343be4749455c1381c77dd3796730}
+ARGON2_ELIXIR_VERSION=${ARGON2_ELIXIR_VERSION:-5.0.0}
+ARGON2_ELIXIR_SHA256=${ARGON2_ELIXIR_SHA256:-a505f1a586a1a1d0d111fc7a48edb83a63b485103ec997a1d5796fb80a255378}
 PICOSAT_ELIXIR_VERSION=${PICOSAT_ELIXIR_VERSION:-0.2.3}
 PICOSAT_ELIXIR_SHA256=${PICOSAT_ELIXIR_SHA256:-f76c9db2dec9d2561ffaa9be35f65403d53e984e8cd99c832383b7ab78c16c66}
-VIX_VERSION=${VIX_VERSION:-0.42.0}
-VIX_SHA256=${VIX_SHA256:-c4c92051653859dc5219f553a93fa777d63525ee961c48e16e9f61fed02472ee}
+VIX_VERSION=${VIX_VERSION:-0.44.0}
+VIX_SHA256=${VIX_SHA256:-8f7500548b419acf64331b7a873c0c43b1d24c8d4c97e5f05c23afb65b6ace2d}
 VIX_PARTS=${VIX_PARTS:-}
 NIFS_OMIT=${NIFS_OMIT:-}
 for p in $NIFS_OMIT; do
@@ -166,10 +170,10 @@ for p in $NIFS_OMIT; do
         *) echo "Not a default NIF in NIFS_OMIT: $p (exqlite, bcrypt_elixir or argon2_elixir)" >&2; exit 1 ;;
     esac
 done
-RUSTY_CSV_VERSION=${RUSTY_CSV_VERSION:-0.4.6}
-RUSTY_CSV_SHA256=${RUSTY_CSV_SHA256:-db9967f0889b9b967a9a1d084fcfbac56c1b0f09cb1faa84b6405e9450f6e059}
-EX_PDFIUM_VERSION=${EX_PDFIUM_VERSION:-0.6.0}
-EX_PDFIUM_SHA256=${EX_PDFIUM_SHA256:-a4f57f4074050e0062b1e80dc39db1fe8a5d9c5eb15928b0211939813c3b3f63}
+RUSTY_CSV_VERSION=${RUSTY_CSV_VERSION:-0.5.0}
+RUSTY_CSV_SHA256=${RUSTY_CSV_SHA256:-501faed837cbed16fd41d305b4f9a7354d775c3388423f9f0c1df4f09dc5e58c}
+EX_PDFIUM_VERSION=${EX_PDFIUM_VERSION:-0.7.0}
+EX_PDFIUM_SHA256=${EX_PDFIUM_SHA256:-c2497163ddc091dd0d2540dd3ac94b48c87acd425994aa2cdc75f692391fa1df}
 # More packages whose NIFs are linked (custom builds), from the list of
 # hex_nif_recipe(): for example "picosat_elixir". Only with ELIXIR=1.
 EXTRA_NIFS=${EXTRA_NIFS:-}
@@ -700,7 +704,7 @@ step_sqlite() {
             https://github.com/mmzeeman/esqlite.git "$ESQLITE_COMMIT"
         git -C "$ESQLITE" checkout -q FETCH_HEAD
     fi
-    # The amalgamation of SQLITE_VERSION: 3.53.4 is 3530400 in the name.
+    # The amalgamation of SQLITE_VERSION: 3.54.1 is 3540100 in the name.
     amalgamation=$(echo "$SQLITE_VERSION" | awk -F. '{printf "sqlite-amalgamation-%d%02d%02d00", $1, $2, $3}')
     if ! grep -q "define SQLITE_VERSION *\"$SQLITE_VERSION\"" "$ESQLITE/c_src/sqlite3/sqlite3.h"; then
         log "Downloading SQLite $SQLITE_VERSION"
@@ -1143,7 +1147,23 @@ hex_nifs() {
     use_exqlite && echo "exqlite $EXQLITE_VERSION"
     for p in $(hex_nif_packages); do
         echo "$p $(hex_nif_recipe "$p" | cut -d' ' -f1)"
+        for v in $(nif_same_code "$p"); do echo "$p $v"; done
     done
+    return 0
+}
+
+# nif_same_code NAME: the older versions of the package NAME whose NIF
+# code (c_src and its Makefile) is the same as the code of the default
+# version. beam_com_make accepts them for the linked NIF. phx.gen.auth
+# of Phoenix 1.8 asks for {:bcrypt_elixir, "~> 3.0"} and
+# {:argon2_elixir, "~> 4.0"}. bcrypt_elixir 4.0.0 and argon2_elixir
+# 5.0.0 only remove the dependency comeonin. Another version of the
+# package (a custom build) gets no older version.
+nif_same_code() {
+    case $1 in
+        bcrypt_elixir) [ "$BCRYPT_ELIXIR_VERSION" = 4.0.0 ] && echo 3.3.2 ;;
+        argon2_elixir) [ "$ARGON2_ELIXIR_VERSION" = 5.0.0 ] && echo 4.1.3 ;;
+    esac
     return 0
 }
 
@@ -2084,7 +2104,7 @@ step_bundle() {
     mkdir -p "$STAGE/lib/beam_com/ebin" "$STAGE/lib/beam_com_script-0.1.0/ebin"
     "$ERL_TOP/bin/erlc" -DBEAM_COM_SHA1DC -o "$STAGE/lib/beam_com/ebin" "$ROOT"/src/beam_com/*.erl
     # The .app file gets the full version of OTP, and the Elixir packages
-    # whose NIFs are linked ([{exqlite, "0.41.0"}, ...]).
+    # whose NIFs are linked ([{exqlite, "0.43.0"}, ...]).
     nifs=$(hex_nifs | awk '{printf "%s{%s, \"%s\"}", (NR > 1 ? ", " : ""), $1, $2}')
     sed -e "s/{otp_version, \"\"}/{otp_version, \"$OTP_VERSION\"}/" \
         -e "s/{nifs, \[\]}/{nifs, [$nifs]}/" \

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Build priv/nifs/lazy_html-0.1.13/: lazy_html 0.1.13 (the HTML parser of
+# Build priv/nifs/lazy_html-0.1.16/: lazy_html 0.1.16 (the HTML parser of
 # Phoenix.LiveViewTest, a C++ NIF with fine and lexbor) as a NIF library
 # in WebAssembly, and its AOT files (docs/NIFS.md, "C++"). beam.com
 # copies these files into the priv directory of a Mix project with
-# lazy_html 0.1.13 (src/beam_com/beam_com_make.erl).
+# lazy_html 0.1.16 (src/beam_com/beam_com_make.erl).
 #
 #   ZIG=zig WAMRC=wamrc scripts/lazy_html.sh
 #
@@ -17,12 +17,12 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 : "${WAMRC:?set WAMRC to wamrc of WAMR 2.4.5}"
 include=${NIF_INCLUDE:-$(beam.com --nif-include)}
 work=${WORK:-$root/tmp/lazy_html}
-out=$root/priv/nifs/lazy_html-0.1.13
+out=$root/priv/nifs/lazy_html-0.1.16
 
 # The packages of hex.pm, with the outer checksums of mix.lock, and the
-# commit of lexbor of lazy_html 0.1.13 (@lexbor_git_sha of its mix.exs).
-LAZY_HTML_SHA256=9a8405d6785fe6f8423b86e0ec5f21806ef79941fe853eac3d14fbbb173c34e9
-FINE_SHA256=5638eb4495488e885ebec167fa57973e5c35e1a50c344eb7666c90ec1c4e3b12
+# commit of lexbor of lazy_html 0.1.16 (@lexbor_git_sha of its mix.exs).
+LAZY_HTML_SHA256=bb0ee0376a94a7261032d8b8c74eca0248c39b3f3d21361b1814702c0e1caaa9
+FINE_SHA256=6f69a9e8dadbfd017b27f611b000362870683ae65f28aec904f36ec4c5058db5
 LEXBOR_COMMIT=244b84956a6dc7eec293781d051354f351274c46
 
 sha256() {
@@ -47,8 +47,8 @@ hex_package() {
 }
 
 mkdir -p "$work"
-hex_package lazy_html 0.1.13 "$LAZY_HTML_SHA256"
-hex_package fine 0.1.6 "$FINE_SHA256"
+hex_package lazy_html 0.1.16 "$LAZY_HTML_SHA256"
+hex_package fine 0.2.0 "$FINE_SHA256"
 (cd "$work/fine" && for p in "$root"/patches/fine/*.patch; do patch -s -p1 < "$p"; done)
 (cd "$work/lazy_html" && for p in "$root"/patches/lazy_html/*.patch; do patch -s -p1 < "$p"; done)
 

@@ -151,8 +151,8 @@ iex.com -S mix phx.server        # http://localhost:4000
 - `beam.com` has the OTP applications that a new Phoenix app needs
   beyond Elixir: `xmerl` (for `swoosh`) and `runtime_tools`. It also
   has `tools`, for `mix test --cover`.
-- The NIFs of `exqlite` 0.41.0 (for `ecto_sqlite3`), `bcrypt_elixir`
-  3.3.2 (for `phx.gen.auth`) and `argon2_elixir` 4.1.3 (for
+- The NIFs of `exqlite` 0.43.0 (for `ecto_sqlite3`), `bcrypt_elixir`
+  4.0.0 (for `phx.gen.auth`) and `argon2_elixir` 5.0.0 (for
   `phx.gen.auth --hashing-lib argon2`) are linked into `beam.com`, as
   static NIFs (see "SQLite" in [`LIBRARIES.md`](LIBRARIES.md)). The packages from hex.pm work unchanged: ERTS finds a
   static NIF by the name of its module, before it opens the file in
@@ -171,7 +171,10 @@ iex.com -S mix phx.server        # http://localhost:4000
   uses its NIF. A package with native NIF objects in the zip of
   `beam.com` ("NIF files", docs/NIFS.md) gets them in its priv directory. With another version, `mix compile` stops with an error
   that tells what to put in the deps of `mix.exs` (for example
-  `{:exqlite, "0.41.0"}`).
+  `{:exqlite, "0.43.0"}`). `bcrypt_elixir` 3.3.2 and `argon2_elixir`
+  4.1.3 have the same NIF code as 4.0.0 and 5.0.0, so `beam.com` also
+  accepts them: `phx.gen.auth` of Phoenix 1.8 asks for
+  `{:bcrypt_elixir, "~> 3.0"}` and `{:argon2_elixir, "~> 4.0"}`.
 - The esbuild and tailwind watchers download their programs and run
   them as ports, as they do with Elixir. CI does not test the watchers
   on Windows.

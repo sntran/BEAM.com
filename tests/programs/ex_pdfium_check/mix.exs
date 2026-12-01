@@ -9,7 +9,7 @@ defmodule ExPdfiumCheck.MixProject do
       app: :ex_pdfium_check,
       version: "0.1.0",
       elixir: "~> 1.18",
-      deps: [{:ex_pdfium, "0.6.0"}],
+      deps: [{:ex_pdfium, "0.7.0"}],
       escript: [main_module: ExPdfiumCheck]
     ]
   end

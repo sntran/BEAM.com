@@ -40,7 +40,7 @@ OpenSSL 4.0.3 (libcrypto, for the crypto NIF)
   Apache License 2.0 (LICENSE).
   https://github.com/openssl/openssl
 
-SQLite 3.53.4
+SQLite 3.54.1
   Public domain. https://sqlite.org/copyright.html
 
 esqlite (the SQLite NIF of Erlang)
@@ -54,25 +54,25 @@ application)
   Apache License 2.0 with LLVM Exceptions (licenses/wamr.txt).
   https://github.com/bytecodealliance/wasm-micro-runtime
 
-exqlite 0.41.0 (its NIF, for ecto_sqlite3)
+exqlite 0.43.0 (its NIF, for ecto_sqlite3)
   Copyright 2021 Matthew A. Johnston.
   MIT License (licenses/exqlite.txt).
   https://github.com/elixir-sqlite/exqlite
 
-bcrypt_elixir 3.3.2 (its NIF, for phx.gen.auth)
+bcrypt_elixir 4.0.0 (its NIF, for phx.gen.auth)
   BSD-3-Clause, ISC and BSD-4-Clause licenses (licenses/bcrypt_elixir.txt).
   This product includes software developed by Niels Provos.
   https://github.com/riverrun/bcrypt_elixir
 
-argon2_elixir 4.1.3 (its NIF, for phx.gen.auth --hashing-lib argon2)
+argon2_elixir 5.0.0 (its NIF, for phx.gen.auth --hashing-lib argon2)
   Apache License 2.0 (LICENSE). The Argon2 reference code: Copyright
   2015 Daniel Dinu, Dmitry Khovratovich, Jean-Philippe Aumasson and
   Samuel Neves, under CC0 1.0 or the Apache License 2.0.
   https://github.com/riverrun/argon2_elixir
 
-lazy_html 0.1.13, fine 0.1.6 and lexbor (the NIF library in WebAssembly
+lazy_html 0.1.16, fine 0.2.0 and lexbor (the NIF library in WebAssembly
 of lazy_html in lib/beam_com/priv/nifs; only a program with lazy_html
-0.1.13 contains it)
+0.1.16 contains it)
   lazy_html and fine: Apache License 2.0 (LICENSE).
   https://github.com/dashbitco/lazy_html https://github.com/elixir-nx/fine
   lexbor: Copyright 2018-2020 Alexander Borisov. Apache License 2.0

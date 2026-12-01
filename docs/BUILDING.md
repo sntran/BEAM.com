@@ -26,7 +26,7 @@ The build downloads:
   [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md),
   the Windows layer of the aarch64 libc, and the loader
   `bin/ape-arm64.exe` of Windows on ARM64;
-- the source of Erlang/OTP 29.1.2, OpenSSL 4.0.3, SQLite 3.53.4,
+- the source of Erlang/OTP 29.1.2, OpenSSL 4.0.3, SQLite 3.54.1,
   esqlite, WAMR 2.4.5 and Elixir 1.20.5;
 - the hex.pm packages whose NIFs it links (exqlite, bcrypt_elixir and
   argon2_elixir), with a check of their SHA-256;
@@ -192,8 +192,8 @@ or rebar3. A custom build can have more, or less:
     NimbleCSV. The NIF is native only.
   - `ex_pdfium` is a NIF of Rust with PDFium (pdfium-render with its
     feature `static`). `scripts/pdfium.sh` builds a static `libpdfium.a`
-    for each CPU with cosmocc. It checks out PDFium `chromium/7881` (the
-    version of pdfium-render 0.9.3) with depot_tools (about 2 GB), applies
+    for each CPU with cosmocc. It checks out PDFium `chromium/8125` (the
+    version of pdfium-render 0.9.5) with depot_tools (about 2 GB), applies
     `patches/pdfium` (P1 to P4 in [`UPSTREAM.md`](UPSTREAM.md)), and builds
     it with GCC and the C++ library of cosmocc. It has no V8, no XFA and
     no stack protector. The build takes about 5 to 10 minutes for each

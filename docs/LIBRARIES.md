@@ -17,7 +17,7 @@ server with the certificates of the OS (on Windows too).
 
 ## SQLite
 
-`beam.com` has SQLite 3.53.4, with the
+`beam.com` has SQLite 3.54.1, with the
 [esqlite](https://github.com/mmzeeman/esqlite) NIF. SQLite itself is
 compiled from its amalgamation with `cosmocc`; esqlite is the small NIF
 that gives Erlang code the SQLite API (`esqlite3:open/1`, `exec/2`,

@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: build/pdfium-src
-          key: pdfium-src-7881-${{ matrix.cpu }}-small-v1
+          key: pdfium-src-8125-${{ matrix.cpu }}-small-v1
 
       # The key of custom-build.yml.
       - name: The inputs of libpdfium.a
