@@ -569,6 +569,15 @@ if [ -d examples ]; then
             fail=1
         fi
         unset BEAM_COM_CRASH_REPORTS
+        # The crash report also ends when the system has an addr2line
+        # (C76 of docs/UPSTREAM.md). On macOS arm64, the report started
+        # it with fork(), and the program did not end. This addr2line
+        # fails, so the report shows the symbols of the zip.
+        printf '#!/bin/sh\nexit 1\n' > "$dir/addr2line.sh"
+        chmod +x "$dir/addr2line.sh"
+        ADDR2LINE=$(cd "$dir" && pwd)/addr2line.sh; export ADDR2LINE
+        check_status 134 script_check.b.com 'aborting@@Uncaught SIGABRT@@halt_2' abort
+        unset ADDR2LINE
         check script_check.b.com '^line 100000$@@^last line$' big
         # A slow reader of the standard output: it reads only after 3 s,
         # and it must get each line.
