@@ -25,7 +25,7 @@ An item that is not a problem now says so in a line
 **Status: obsolete** (the part that needed it is not in BEAM.com now) or
 **Status: fixed upstream**. No item has been sent upstream yet.
 
-BEAM.com uses cosmocc 4.0.2-patched.6 of
+BEAM.com uses cosmocc 4.0.2-patched.7 of
 [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
 official cosmocc 4.0.2 with one commit for each fix of its
 [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md).
@@ -2531,6 +2531,133 @@ run the SIGILL probes at each start.
 **Possible upstream fix.** Keep the start chain in sections of its own
 names (`.init.*`) only, and refuse or document a plain `.init` from
 another object.
+
+### C75. macOS: a wait with no deadline ends with `ETIMEDOUT` after 71.6 minutes
+
+**Status:** fixed in sntran/cosmopolitan 4.0.2-patched.7. Open in 4.0.2
+and in the branch master of 2026-11-19 (`libc/intrin/cosmo_futex.c`),
+macOS x86_64 and arm64. Issue 232.
+
+**Symptom.** On macOS arm64, an idle VM stopped 4,295 seconds (71.6
+minutes) after its start. `beam.com idle.exs` with
+`Process.sleep(:infinity)` printed 29 lines
+`pthread/ethr_event.c:523: Fatal error in wait__(): Connection timed out (60)`
+and one line
+`common/ethr_mutex.c:1378: Fatal error in ethr_cond_wait(): Connection timed out (60)`.
+Each thread that waited since the start, such as a dirty scheduler,
+called `abort()` at the same time. Then the crash report did not end
+(C76).
+
+**Cause.** On XNU, `cosmo_futex_wait()` gives `ulock_wait()` a relative
+timeout of 32 bits, in microseconds. For `ulock_wait()`, only the
+timeout 0 is no timeout.
+
+- For a wait with no deadline, the libc gave the timeout `-1u`. That
+  value is a timeout of 2^32 - 1 microseconds, and `ulock_wait()` gave
+  `ETIMEDOUT` after 71.6 minutes.
+- For a deadline of more than 2^32 - 1 microseconds, the libc gave `-1u`
+  too. The wait ended with `ETIMEDOUT` 71.6 minutes after its start,
+  before its deadline.
+
+On macOS arm64, `pthread_cond_wait()` gives that `ETIMEDOUT` to its
+caller. ERTS accepts only 0 and `EINTR` from a wait with no deadline
+(`wait__()` of `erts/lib_src/pthread/ethr_event.c`, and
+`ethr_cond_wait()`), and it calls `abort()` for each other result. On
+macOS x86_64, `pthread_cond_wait()` uses nsync, which waits again when
+no deadline passed. On both CPUs, `sem_wait()` stopped at an assert, and
+`pthread_join()` gave `EBUSY`.
+
+**Fix in sntran/cosmopolitan.** The commit "cosmo_futex: a wait does not
+end at 71.6 minutes on XNU (C75)": a wait with no deadline has the
+timeout 0. A wait with a longer deadline waits in parts: after
+`ETIMEDOUT`, it calculates the time that remains, and it waits again
+until the deadline. `fixes.com long` of `tool/cosmocc/check/fixes.c` is
+a check of 75 minutes, which the workflow of the fork runs on macOS by
+hand: `pthread_cond_wait()`, `sem_wait()` and `pthread_join()` must end
+only at their wake, and `pthread_cond_timedwait()` only at its deadline
+or at its wake. On macOS arm64 (the runner `macos-latest`):
+
+- With the libc of the official cosmocc 4.0.2, `pthread_cond_wait()`
+  gave `ETIMEDOUT` and `pthread_join()` gave `EBUSY` after 4,294,970 ms,
+  and then the program stopped.
+- With the fix, the three waits with no deadline ended with 0 at their
+  wake, after 4,405 seconds. `pthread_cond_timedwait()` gave `ETIMEDOUT`
+  at its deadline, after 4,350,002 ms.
+
+**Possible upstream fix.** The same change applies to master.
+
+### C76. macOS arm64: the crash report does not end, and the process uses each processor
+
+**Status:** fixed in sntran/cosmopolitan 4.0.2-patched.7. Open in 4.0.2
+and in the branch master of 2026-11-19 (`libc/log/oncrash_arm64.c`,
+`libc/log/oncrash_amd64.c`), each system. Issue 232.
+
+**Symptom.** On macOS arm64, with an `addr2line` on the `PATH` or in the
+variable `ADDR2LINE`, a VM that called `abort()` did not end. After the
+fault of C75, 30 threads called `abort()` at the same time: one thread
+waited in `AppendFileLine()`, each other thread used a whole processor
+(1,700% on 18 processors), and the process answered no request. A
+runner of GitHub (`macos-latest`) showed the fault with the build of the
+edge release and the `addr2line` of GNU Binutils 2.47:
+
+- `:erlang.halt(:abort)` did not end in 120 seconds, with no processor
+  load.
+- An idle VM that got `SIGABRT` 20 times was alive after 63 seconds,
+  with 18 threads in the loop of the lock.
+- With no `addr2line`, the VM ended at once with the status 134 in both
+  cases.
+
+**Cause.** The fault has two parts.
+
+1. On aarch64, the report runs `addr2line` for each frame
+   (`AppendFileLine()`): `vfork()`, `execve()`, a read of its output to
+   the end, and then `wait4()`. ERTS ignores `SIGCHLD`
+   (`erts_sys_unix_later_init()`), so the system removes a child at its
+   end. On XNU, a `wait4()` that waits at that time continues only when
+   the process has no other child, and a VM always has the child
+   `erl_child_setup`. The stack of the thread was `__oncrash` →
+   `__oncrash_impl` → `AppendFileLine` → `sys_wait4`, and the VM had no
+   `addr2line` child. A C program with 30 threads and the same
+   `addr2line` ended at once, because it does not ignore `SIGCHLD`.
+2. Only one thread at a time makes a crash report. `__oncrash()` kept
+   each other thread that crashed in a loop with no pause and no limit
+   (`SpinLock()`), for the lock of the report. With a thread that holds
+   the lock for good, the process never ends.
+
+The report of x86_64 starts `addr2line` only on Linux, so part 1 shows
+only on aarch64. Part 2 is on each system and each CPU.
+
+**Reproducer.** `tool/cosmocc/check/fixes.c` of the fork, check C76: 16
+threads call `abort()` at the same time in three programs. One has an
+`addr2line` that does not end. One ignores `SIGCHLD` and has another
+child. One sends its report to a pipe that is full. On macOS arm64,
+with the libc of the official cosmocc 4.0.2, each program used the
+processors until the alarm of the check ended it after 60 seconds. With
+the fix, the programs end in 5 seconds, in 74 ms, and in 10 seconds,
+with less than 100 ms of processor time each.
+
+**Fix in sntran/cosmopolitan.** The commit "Crash report: each wait of
+the report has a limit (C76)":
+
+- The report asks for the end of `addr2line` with `WNOHANG`, with pauses
+  of 1 ms.
+- `addr2line` has 5 seconds for all the frames of a report. Then the
+  report stops it, and the frames show their symbols.
+- A thread waits for the lock of the report with pauses of 10 ms, for 10
+  seconds at most. After that time, a signal other than `SIGTRAP` and
+  `SIGQUIT` ends the process with its default action.
+- On Windows on aarch64, the report starts no `addr2line`, as on x86_64.
+
+On macOS arm64, `vfork()` is `fork()`, and the child of a `fork()` of a
+process with threads can stop in the fork handlers of libSystem (C32).
+The limit of 5 seconds also ends such a child.
+
+**Use in BEAM.com.** `tests/run.sh` runs the abort check of
+`script_check.b.com` again with an `addr2line` in `ADDR2LINE`. With an
+older build, `BEAM_COM_CRASH_REPORTS=0` turns the report off: an
+`abort()` then ends the VM at once.
+
+**Possible upstream fix.** The same change applies to master.
 
 ## WAMR (WebAssembly Micro Runtime)
 
