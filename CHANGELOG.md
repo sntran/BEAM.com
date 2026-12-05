@@ -5,6 +5,21 @@ notes of its release.
 
 ## Unreleased
 
+- On macOS, an idle VM does not stop after 71.6 minutes (issue 232).
+  Before, each thread of the VM that waited with no deadline, such as a
+  dirty scheduler, got `ETIMEDOUT` after 2^32 microseconds. ERTS then
+  printed `Fatal error in wait__(): Connection timed out (60)` and
+  called `abort()`. A wait with a deadline after 71.6 minutes also
+  ended too soon (C75 of `docs/UPSTREAM.md`).
+- A crash report ends, also on a computer with `addr2line`. Before, on
+  macOS arm64, one `abort()` of the VM did not end when `addr2line` was
+  on the `PATH` or in `ADDR2LINE`: the report waited for good for its
+  `addr2line`. Each other thread that crashed at the same time used a
+  whole processor. Now each wait of the report has a limit, and the
+  process ends with the status 134 (C76 of `docs/UPSTREAM.md`).
+
+  The build uses cosmocc 4.0.2-patched.7 of sntran/cosmopolitan, with
+  the fixes of C75 and C76.
 - The NIFs of `beam.com` are newer:
   - SQLite 3.54.1 and exqlite 0.43.0.
   - bcrypt_elixir 4.0.0 and argon2_elixir 5.0.0. Their NIF code is the
@@ -77,7 +92,8 @@ notes of its release.
   (`enable-ec_nistp_64_gcc_128`). On aarch64, SM4-XTS stays C code and
   ChaCha20 uses no SVE code, because that assembly code writes x18 (SSL1
   of `docs/UPSTREAM.md`).
-  The build uses cosmocc 4.0.2-patched.6 of sntran/cosmopolitan:
+  cosmocc 4.0.2-patched.6 of sntran/cosmopolitan has the fixes of the
+  libc for this code:
   - On aarch64, a `siglongjmp()` after the probe of a CPU feature
     changed a register of the caller (C72).
   - On aarch64, a signal handler gets the thread pointer when the

@@ -25,7 +25,7 @@ An item that is not a problem now says so in a line
 **Status: obsolete** (the part that needed it is not in BEAM.com now) or
 **Status: fixed upstream**. No item has been sent upstream yet.
 
-BEAM.com uses cosmocc 4.0.2-patched.6 of
+BEAM.com uses cosmocc 4.0.2-patched.7 of
 [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
 official cosmocc 4.0.2 with one commit for each fix of its
 [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md).
@@ -2534,10 +2534,9 @@ another object.
 
 ### C75. macOS: a wait with no deadline ends with `ETIMEDOUT` after 71.6 minutes
 
-**Status:** fixed in the branch `fix/xnu-wait-limits` of sntran/cosmopolitan,
-which is in no release yet. Open in 4.0.2 and in the branch master of
-2026-11-19 (`libc/intrin/cosmo_futex.c`), macOS x86_64 and arm64. Issue
-232.
+**Status:** fixed in sntran/cosmopolitan 4.0.2-patched.7. Open in 4.0.2
+and in the branch master of 2026-11-19 (`libc/intrin/cosmo_futex.c`),
+macOS x86_64 and arm64. Issue 232.
 
 **Symptom.** On macOS arm64, an idle VM stopped 4,295 seconds (71.6
 minutes) after its start. `beam.com idle.exs` with
@@ -2589,10 +2588,9 @@ or at its wake. On macOS arm64 (the runner `macos-latest`):
 
 ### C76. macOS arm64: the crash report does not end, and the process uses each processor
 
-**Status:** fixed in the branch `fix/xnu-wait-limits` of sntran/cosmopolitan,
-which is in no release yet. Open in 4.0.2 and in the branch master of
-2026-11-19 (`libc/log/oncrash_arm64.c`, `libc/log/oncrash_amd64.c`).
-Issue 232.
+**Status:** fixed in sntran/cosmopolitan 4.0.2-patched.7. Open in 4.0.2
+and in the branch master of 2026-11-19 (`libc/log/oncrash_arm64.c`,
+`libc/log/oncrash_amd64.c`), each system. Issue 232.
 
 **Symptom.** On macOS arm64, with an `addr2line` on the `PATH` or in the
 variable `ADDR2LINE`, a VM that called `abort()` did not end. After the
@@ -2655,8 +2653,8 @@ process with threads can stop in the fork handlers of libSystem (C32).
 The limit of 5 seconds also ends such a child.
 
 **Use in BEAM.com.** `tests/run.sh` runs the abort check of
-`script_check.b.com` again with an `addr2line` in `ADDR2LINE`. Until a
-build has the fix, `BEAM_COM_CRASH_REPORTS=0` turns the report off: an
+`script_check.b.com` again with an `addr2line` in `ADDR2LINE`. With an
+older build, `BEAM_COM_CRASH_REPORTS=0` turns the report off: an
 `abort()` then ends the VM at once.
 
 **Possible upstream fix.** The same change applies to master.
