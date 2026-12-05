@@ -2576,7 +2576,14 @@ until the deadline. `fixes.com long` of `tool/cosmocc/check/fixes.c` is
 a check of 75 minutes, which the workflow of the fork runs on macOS by
 hand: `pthread_cond_wait()`, `sem_wait()` and `pthread_join()` must end
 only at their wake, and `pthread_cond_timedwait()` only at its deadline
-or at its wake.
+or at its wake. On macOS arm64 (the runner `macos-latest`):
+
+- With the libc of the official cosmocc 4.0.2, `pthread_cond_wait()`
+  gave `ETIMEDOUT` and `pthread_join()` gave `EBUSY` after 4,294,970 ms,
+  and then the program stopped.
+- With the fix, the three waits with no deadline ended with 0 at their
+  wake, after 4,405 seconds. `pthread_cond_timedwait()` gave `ETIMEDOUT`
+  at its deadline, after 4,350,002 ms.
 
 **Possible upstream fix.** The same change applies to master.
 
@@ -2642,6 +2649,10 @@ the report has a limit (C76)":
   seconds at most. After that time, a signal other than `SIGTRAP` and
   `SIGQUIT` ends the process with its default action.
 - On Windows on aarch64, the report starts no `addr2line`, as on x86_64.
+
+On macOS arm64, `vfork()` is `fork()`, and the child of a `fork()` of a
+process with threads can stop in the fork handlers of libSystem (C32).
+The limit of 5 seconds also ends such a child.
 
 **Use in BEAM.com.** `tests/run.sh` runs the abort check of
 `script_check.b.com` again with an `addr2line` in `ADDR2LINE`. Until a
