@@ -407,15 +407,24 @@ class Source(unittest.TestCase):
         with self.assertRaises(SystemExit):
             cb.source("commit", lambda *args: "100644 blob dd\tMakefile\n")
 
-    def test_the_paths_of_the_workflow_of_the_caches(self):
-        """A push starts custom-build-caches.yml when it changes a path of
-        source(), or custom_build.py."""
-        with open(os.path.join(HERE, "..", ".github", "workflows", "custom-build-caches.yml")) as f:
+    def test_the_workflow_of_the_caches_follows_the_tested_builds(self):
+        """custom-build-caches.yml starts after a build of main ("Build and
+        test BEAM.com"), not on a push, and builds the commit of the tag
+        edge: the ref of the rebuilds and of the FIFO."""
+        workflows = os.path.join(HERE, "..", ".github", "workflows")
+        with open(os.path.join(workflows, "custom-build-caches.yml")) as f:
             text = f.read()
-        block = text.split("    paths-ignore:\n", 1)[1].split("  schedule:", 1)[0]
-        found = [line.strip()[2:].strip('"') for line in block.splitlines()]
-        want = ["*.md"] + [p for n in cb.NOT_SOURCE for p in (n, n + "/**")]
-        self.assertEqual(found, want)
+        with open(os.path.join(workflows, "build.yml")) as f:
+            name = f.readline().strip()
+        self.assertEqual(name, "name: Build and test BEAM.com")
+        on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn('    workflows: ["Build and test BEAM.com"]\n', on)
+        self.assertIn("    branches: [main]\n", on)
+        self.assertNotIn("push:", on)
+        self.assertIn(f"git/ref/tags/{cb.TESTED_REF}", text)
+        self.assertEqual(cb.TESTED_REF, "edge")
+        with open(os.path.join(HERE, "..", "scripts", "beam-fifo.py")) as f:
+            self.assertIn(f'"GITHUB_REF": "{cb.TESTED_REF}"', f.read())
 
 
 class Put(Saved):
@@ -626,8 +635,8 @@ class Rebuild(Saved):
         self.rebuild()
         dispatches = [cb.json.loads(c[2]) for c in self.calls if c[0] == "POST"]
         self.assertEqual(dispatches, [
-            {"ref": "main", "inputs": {"url": "plus.vix", "query": "", "rebuild": "1"}},
-            {"ref": "main", "inputs": {"url": "q.0123", "query": "jit: 0&", "rebuild": "1"}},
+            {"ref": "edge", "inputs": {"url": "plus.vix", "query": "", "rebuild": "1"}},
+            {"ref": "edge", "inputs": {"url": "q.0123", "query": "jit: 0&", "rebuild": "1"}},
         ])
         self.assertEqual(self.polls, [])
         # The second dispatch comes after the end of the first run.

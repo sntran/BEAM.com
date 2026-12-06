@@ -5,6 +5,17 @@ notes of its release.
 
 ## Unreleased
 
+- The files of the build URLs of mkfifo.com/beam.com come only from a
+  commit of `main` that passed all its tests: the tag `edge`, as the file
+  `edge` does. Before, the new builds of the URLs started at the push of
+  a merge, so a URL could give the file of a commit whose tests failed
+  later. Now `custom-build-caches.yml` starts after each build of `main`
+  that passed, and it builds the commit of `edge`. A build of a URL, of
+  the form or of a rebuild starts on the tag `edge`, and
+  `custom-build.yml` refuses a dispatch on a branch other than `main`.
+- `beam.com --version` names the commit of the source of the file, with
+  its date (the line `Commit`). A pin can name this commit, and a person
+  can see which build a URL gave.
 - A custom build with `vix` and `ex_pdfium` saves an AVIF of an image
   with alpha (issue 234). Before, on x86_64, the save stopped the VM
   with SIGSEGV at 0x70. The object of the NIF of ex_pdfium kept the

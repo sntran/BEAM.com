@@ -239,6 +239,12 @@ closes the issue. A custom build has the WebAssembly runtime too
 (`--target wasm32`), and CI builds and runs a program with it before the
 answer. It is built from `main`, and the answer names the commit.
 
+Each other custom build (the form and the build URLs of mkfifo.com, and
+the new builds of the URLs) comes from the tag `edge`: the newest commit
+of `main` that passed all its tests, as the file `edge` does
+(`scripts/publish_edge.sh` moves the tag). A merge whose build fails
+changes no file. `beam.com --version` names the commit of a file.
+
 Without a GitHub account, use the form of
 [mkfifo.com/beam.com](https://mkfifo.com/beam.com?form). Download gives
 the file in the browser, when its build is ready (a build URL, below).
@@ -304,9 +310,10 @@ client that is not a browser. The same bytes also stay in the prerelease
     [`custom-build-caches.yml`](../.github/workflows/custom-build-caches.yml)
     builds a custom build with all the parts of `vix`, `ex_pdfium` and
     `rusty_csv`. It fills the store and these caches for the default
-    versions. It runs after a push that changes the source of a build,
-    and each day, because GitHub removes a cache that no run reads for 7
-    days. Then it builds the build URLs again (below).
+    versions, from the commit of the tag `edge`. It runs after each build
+    of `main` that passed, and each day, because GitHub removes a cache
+    that no run reads for 7 days. Then it builds the build URLs again
+    (below).
   - The build and its checks are in
     [`custom-build-parts.yml`](../.github/workflows/custom-build-parts.yml).
     `build.yml` also runs it, in each run (the job Parts), with no write
@@ -395,17 +402,17 @@ curl -fo beam.com 'https://mkfifo.com/beam.com?otp_version=29.1.2&apps+=mnesia&a
   names in the sequence of `sort`, each one time.
 - `NAME.json` next to the file of a URL holds the key of its build, the
   commit, the lines of its query, its SHA-256, and the URL of its kept
-  file (see [A fixed version of a build](#a-fixed-version-of-a-build)). After a push that changes the
-  source of a build, the job `urls` of `custom-build-caches.yml` builds
-  each URL again whose key changed, one at a time, the oldest file first
-  (`custom_build.py rebuild-urls`):
+  file (see [A fixed version of a build](#a-fixed-version-of-a-build)). After a build of `main` that
+  passed, the job `urls` of `custom-build-caches.yml` builds each URL
+  again whose key changed, from the tag `edge`, one at a time, the oldest
+  file first (`custom_build.py rebuild-urls`):
   - The old file stays until the new build is ready. Then the new file
     replaces it, with its `.sha256` file. A request of the URL never
     waits for this build.
   - The job makes at most 20 new builds of the URLs each day, the URL
     with the oldest file first. These builds do not count in the 10 new
     builds of requests: the `NAME.json` of such a build has
-    `"rebuild": true`. Thus one run after a push builds each URL again in
+    `"rebuild": true`. Thus one run after a merge builds each URL again in
     about one hour, while there are 20 URLs or fewer. With more, the run
     of the next day builds the other URLs.
   - A new build that fails puts no mark, and the old file stays. The
@@ -467,9 +474,9 @@ static NIF of them, and the builder gives the objects to the packages:
 A build URL does not name a version of BEAM.com. It names the choices,
 and the file of a URL can change:
 
-- After a push that changes the source of a build, a new build of
-  `main` replaces the file, with the same name
-  (`custom-build-caches.yml`).
+- After a merge that changes the source of a build, and after its build
+  of `main` passed, a new build of the tag `edge` replaces the file, with
+  the same name (`custom-build-caches.yml`).
 - The file goes away 30 days after its build, also when its key did not
   change. The next request then makes a new build. A new build of the
   same key does not have the same bytes.

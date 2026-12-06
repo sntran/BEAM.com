@@ -82,6 +82,12 @@ WAIT_SECONDS = 180 * 60
 # With 31 * (DAILY + REBUILD_DAILY) new files in a month, the release of
 # kept files of the month stays below the 1,000 files of a release.
 REBUILD_DAILY = 20
+# The ref of each new build of a URL: the tag edge, which
+# scripts/publish_edge.sh moves to each commit of main that passed all its
+# tests. Thus the workflow and the source of a build come from a tested
+# commit. The FIFO beam.com dispatches its builds on the same ref
+# (BEAM_FIFO_GITHUB_REF of scripts/beam-fifo.py).
+TESTED_REF = "edge"
 # The wait of rebuild_urls() for one build: the queue and the timeout of
 # the job build of custom-build.yml. NEW_RUN_SECONDS is the wait for the
 # run of a dispatch to show in the list of the runs.
@@ -130,8 +136,7 @@ ELIXIR_VERSIONS = {
 # The paths of the repository that do not change the file of a build:
 # the documents, the tests, the workflows, the Mix project of the tests,
 # and the envelopes of the FIFO. A change of another path makes a new
-# KEY. The paths-ignore of custom-build-caches.yml has the same paths,
-# except this file.
+# KEY.
 NOT_SOURCE = (".github", ".formatter.exs", ".gitignore", "docs", "examples", "js", "lib",
               "mix.exs", "mix.lock", "package.json", "priv/seeds", "specs", "tests")
 # This file only makes the settings of a build, and KEY has the settings.
@@ -920,7 +925,7 @@ def rebuild_urls(commit, sleep=time.sleep, clock=time.monotonic, now=None):
             return
         # One minute before now: the clock of GitHub can be a bit late.
         since = (now() - datetime.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        body = {"ref": "main", "inputs": {"url": url, "query": query, "rebuild": "1"}}
+        body = {"ref": TESTED_REF, "inputs": {"url": url, "query": query, "rebuild": "1"}}
         github(f"/repos/{repo}/actions/workflows/custom-build.yml/dispatches", "POST",
                json.dumps(body).encode(), "application/json")
         print(f"started a new build of {url}")

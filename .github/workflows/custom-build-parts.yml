@@ -17,9 +17,10 @@ name: Parts of the custom builds
 #
 # Two workflows call it:
 #
-# - custom-build-caches.yml, on main (save_caches): the caches that were
-#   missing are saved, and the new parts go to the artifact parts-new.
-#   The job store of custom-build-caches.yml puts them in the store.
+# - custom-build-caches.yml, on main (save_caches), for the commit of the
+#   tag edge (ref): the caches that were missing are saved, and the new
+#   parts go to the artifact parts-new. The job store of
+#   custom-build-caches.yml puts them in the store.
 # - build.yml, for each run (store_nifs): the native NIF objects of the
 #   parts go to the artifact store_nifs (scripts/store_nifs.sh), for the
 #   test jobs and edge-parts. So a pull request that changes a part has
@@ -42,6 +43,10 @@ on:
         description: Put the native NIF objects of the parts in the artifact store_nifs (build.yml).
         type: boolean
         default: false
+      ref:
+        description: The commit to build. Empty is the commit of the run (build.yml).
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -59,6 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
       # The inputs of workflow_dispatch of custom-build.yml, as the form of
@@ -72,7 +78,8 @@ jobs:
           INPUT_SQLITE: "1"
           INPUT_WASM: "1"
           INPUT_NIFS: default exqlite bcrypt_elixir argon2_elixir vix vix-avif vix-gif vix-icc vix-svg ex_pdfium rusty_csv
-        run: python3 -I scripts/custom_build.py dispatch "$GITHUB_SHA"
+          COMMIT: ${{ inputs.ref || github.sha }}
+        run: python3 -I scripts/custom_build.py dispatch "$COMMIT"
 
       # The steps and the keys of custom-build.yml, from "Cache cosmocc" to
       # "Install meson". Keep them the same. Each cache is restored here,
