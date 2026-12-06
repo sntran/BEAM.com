@@ -708,9 +708,12 @@ model far from it.
 
 [`tests/programs/store_nif_check`](../tests/programs/store_nif_check)
 loads the NIFs of the store as native NIF objects: vix, rusty_csv and
-ex_pdfium. The job Build of CI makes their objects from the parts of the
-build (`store_nifs.tar.gz`), and `tests/run.sh` and `tests/run.ps1` put
-them in `priv/` and run the program on each system. For vix, it encodes
+ex_pdfium. The job Parts of CI (`custom-build-parts.yml`) builds each
+part that the store does not have yet, from the commit of the run, and
+`scripts/store_nifs.sh` makes their objects (`store_nifs.tar.gz`). So a
+pull request that changes a part has its objects checked before the
+merge. `tests/run.sh` and `tests/run.ps1` put them in `priv/` and run the
+program on each system. For vix, it encodes
 and decodes JPEG, PNG, WebP, AVIF and GIF, loads an SVG, resizes, and
 makes a thumbnail. For ex_pdfium, it makes, saves, opens, reads and
 renders a PDF document. For rusty_csv, it parses with the threads of

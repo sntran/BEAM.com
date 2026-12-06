@@ -2708,9 +2708,10 @@ object, the native NIF object of ex_pdfium has 3 undefined weak names:
 `gettid`, `__cxa_pure_virtual` and `__cxa_thread_atexit_impl`.
 
 - `make test` runs the reproducer (`step_test` of `scripts/steps.sh`).
-- `custom-build-caches.yml` runs `tests/programs/vix_check` with its
+- `custom-build-parts.yml` runs `tests/programs/vix_check` with its
   build, which links vix, ex_pdfium and rusty_csv. The check saves an
-  AVIF with alpha.
+  AVIF with alpha. `build.yml` (each pull request) and
+  `custom-build-caches.yml` (main) run this workflow.
 
 **Possible upstream fix.** objcopy could remove the group of a symbol
 that it makes local, or write a warning. The linker keeps one group of

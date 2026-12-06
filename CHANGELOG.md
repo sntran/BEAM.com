@@ -12,6 +12,15 @@ notes of its release.
   the address 0. Now `scripts/rust_link.sh` makes an object with no
   group, and `vix_check` saves an AVIF with alpha (C77 of
   `docs/UPSTREAM.md`). The build URLs get new files with the fix.
+- CI checks a new NIF part before the merge. Each run of `build.yml` now
+  builds the parts that the store does not have, from its commit (the
+  new workflow `custom-build-parts.yml`), with no write to the store.
+  The test jobs then load their native NIF objects on each system, and
+  `vix_check` runs with the static NIFs of vix, ex_pdfium and rusty_csv.
+  Before, a pull request that changed a part had no such check, and the
+  build of `main` found the faults after the merge. Each publish of
+  `edge` now also cuts the program of parts again: before, a publish
+  with a new part kept the program of an earlier `edge`.
 - On macOS, an idle VM does not stop after 71.6 minutes (issue 232).
   Before, each thread of the VM that waited with no deadline, such as a
   dirty scheduler, got `ETIMEDOUT` after 2^32 microseconds. ERTS then

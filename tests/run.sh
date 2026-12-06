@@ -2274,9 +2274,10 @@ files() {
 
 # The NIFs of the store as native NIF objects: vix, rusty_csv and
 # ex_pdfium, and the NIF files of tailwind.com (scripts/file_nifs.sh).
-# store_nifs.tar.gz of CI (the job Build of build.yml) holds their objects
-# for each CPU, in the tree nifs/APP-VSN of a program, the license texts
-# in licenses/NAME, parts.txt and nif_needs.com.
+# store_nifs.tar.gz of CI (scripts/store_nifs.sh in the job Parts of
+# build.yml, also for a part that the store does not have yet) holds their
+# objects for each CPU, in the tree nifs/APP-VSN of a program, the license
+# texts in licenses/NAME, parts.txt and nif_needs.com.
 if [ -d examples ] && [ -f "$dir/store_nifs.tar.gz" ]; then
     store=$dir/store_nifs
     rm -rf "${store:?}"
