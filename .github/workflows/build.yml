@@ -258,84 +258,6 @@ jobs:
           path: build/cosmocc/bin/ape-x86_64.elf
           if-no-files-found: error
 
-      # The NIFs of the store as native NIF objects (docs/NIFS.md): the
-      # parts of vix, rusty_csv and ex_pdfium for the OTP of this build
-      # (their keys from scripts/steps.sh part_keys), and their objects
-      # from scripts/nif_object.sh, in the tree nifs/APP-VSN of a program
-      # (lib/beam_com/priv/nifs), with the license texts of a part
-      # (licenses-NAME, PDFium) in licenses/NAME, as the static build has
-      # them. parts.txt gives the files of each package, one line "PKG
-      # PREFIX/=DIR" for each directory, in the sequence of the packages,
-      # for scripts/assemble.erl. nif_needs.com (tests/cosmo/nif_needs.c)
-      # checks that the program has each name that the x86_64 objects
-      # need. The jobs test and test-bsd check the aarch64 objects, and
-      # run them (tests/run.sh). When the store has no part of a key (a
-      # recipe that changed), the step writes a warning, and there is no
-      # store_nifs.tar.gz. The NIF files of scripts/file_nifs.sh (the
-      # objects of a release of another project, such as tailwind.com)
-      # are parts too, with their file SOURCE.
-      - name: The NIF objects of the store
-        if: matrix.out == 'beam.com'
-        env:
-          PARTS_URL: https://github.com/${{ github.repository }}/releases/download/parts
-        run: |
-          out=build/store_nifs
-          rm -rf "$out" build/store_nifs.tar.gz
-          mkdir -p "$out/tree/nifs"
-          export EXTRA_NIFS="vix rusty_csv ex_pdfium" VIX_PARTS="avif gif icc svg"
-          sh scripts/steps.sh part_keys > "$out/keys"
-          sh scripts/steps.sh nif_recipes > "$out/recipes"
-          missing=
-          for p in $EXTRA_NIFS; do
-            set -- $(awk -v p="$p" '$1 == p' "$out/recipes")
-            vsn=$2 lib=$3 file=$4
-            key=$(awk -v n="nif-$p" '$1 == n { print $2 }' "$out/keys")
-            mkdir -p "$out/$p"
-            if [ -n "$key" ] && curl -fsSL --retry 3 -o "$out/$p.tar.xz" "$PARTS_URL/nif-$p-$key.tar.xz"; then
-              tar -xJf "$out/$p.tar.xz" -C "$out/$p"
-              sh scripts/nif_object.sh build/cosmocc "$lib" "$out/$p" "$out/tree/nifs/$p-$vsn" "$file"
-              echo "$p lib/beam_com/priv/nifs/$p-$vsn/=nifs/$p-$vsn" >> "$out/parts"
-              for l in "$out/$p"/licenses-*; do
-                [ -d "$l" ] || continue
-                name=${l##*/licenses-}
-                mkdir -p "$out/tree/licenses/$name"
-                cp "$l"/* "$out/tree/licenses/$name/"
-                echo "$p licenses/$name/=licenses/$name" >> "$out/parts"
-              done
-            else
-              echo "::warning::The store has no part nif-$p-$key: no native NIF object of $p"
-              missing=1
-            fi
-          done
-          for p in $(sh scripts/file_nifs.sh names); do
-            if line=$(sh scripts/file_nifs.sh fetch "$p" "$out/tree"); then
-              echo "$line" >> "$out/parts"
-            else
-              echo "::warning::No NIF files of $p (scripts/file_nifs.sh)"
-              missing=1
-            fi
-          done
-          if [ -z "$missing" ]; then
-            # cosmocc also writes nif_needs.aarch64.elf: the .com file has
-            # both CPUs, so only it goes into the tree.
-            build/cosmocc/bin/cosmocc -O2 -Wno-unused-function -I build/otp/erts/emulator/beam \
-              -o "$out/nif_needs.com" tests/cosmo/nif_needs.c
-            cp "$out/nif_needs.com" "$out/tree/nif_needs.com"
-            LC_ALL=C sort -s -k1,1 "$out/parts" > "$out/tree/parts.txt"
-            cat "$out/tree/parts.txt"
-            find "$out/tree/nifs" -name '*.x86_64.o' -exec "$out/tree/nif_needs.com" {} +
-            tar -czf build/store_nifs.tar.gz -C "$out/tree" .
-            find "$out/tree" -type f -exec ls -l {} +
-          fi
-
-      - name: Upload the NIF objects of the store
-        if: matrix.out == 'beam.com' && hashFiles('build/store_nifs.tar.gz') != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: store_nifs
-          path: build/store_nifs.tar.gz
-          if-no-files-found: error
-
       - name: Test
         timeout-minutes: 5
         run: BEAM_COM_VERBOSE=1 timeout 120 build/cosmocc/bin/make test
@@ -404,6 +326,22 @@ jobs:
         with:
           path: build/wasm/openssl
           key: ${{ steps.cache_openssl_for_webassembly.outputs.cache-primary-key }}
+
+  # The parts of the custom builds (custom-build-parts.yml): a build with
+  # vix, ex_pdfium and rusty_csv, which makes each part that the store does
+  # not have from this commit, and checks it. The native NIF objects of the
+  # parts go to the artifact store_nifs (scripts/store_nifs.sh), which the
+  # test jobs and edge-parts read. So a pull request that changes a part
+  # has its objects checked on each system before the merge. This job
+  # writes nothing to the store or to the caches: only
+  # custom-build-caches.yml on main does.
+  parts:
+    name: Parts
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.run == '' }}
+    uses: ./.github/workflows/custom-build-parts.yml
+    with:
+      store_nifs: true
 
   # The unit tests (the step unit) on the beam.com of the job build, in
   # their own job: the jobs that need the build do not wait for them.
@@ -850,7 +788,7 @@ jobs:
 
   test:
     name: Run on ${{ matrix.name }}
-    needs: [build, example-release]
+    needs: [build, example-release, parts]
     strategy:
       fail-fast: false
       matrix:
@@ -940,7 +878,7 @@ jobs:
   # Ubuntu archives did not answer (October 2026).
   test-bsd:
     name: Run on ${{ matrix.name }}
-    needs: [build, example-release]
+    needs: [build, example-release, parts]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
@@ -1065,7 +1003,7 @@ jobs:
   # and the checkout is writable.
   test-no-landlock:
     name: Run on Linux x86_64 with no Landlock
-    needs: [build, example-release]
+    needs: [build, example-release, parts]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -1273,20 +1211,15 @@ jobs:
           name: beam.com
           path: bin
 
-      # The store can have no part of a key (a recipe that changed): then
-      # the run has no store_nifs, and the parts in the release stay.
+      # The job parts makes store_nifs in each run, also when a part is
+      # new: so each publish of edge has the objects of its own parts.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        continue-on-error: true
         with:
           name: store_nifs
           path: bin
 
       - name: Cut the program into segments
         run: |
-          if [ ! -f bin/store_nifs.tar.gz ]; then
-            echo "::warning::No store_nifs in this run: the parts in the release stay"
-            exit 0
-          fi
           chmod +x bin/beam.com
           mkdir -p store parts
           tar -xzf bin/store_nifs.tar.gz -C store

@@ -307,6 +307,13 @@ client that is not a browser. The same bytes also stay in the prerelease
     versions. It runs after a push that changes the source of a build,
     and each day, because GitHub removes a cache that no run reads for 7
     days. Then it builds the build URLs again (below).
+  - The build and its checks are in
+    [`custom-build-parts.yml`](../.github/workflows/custom-build-parts.yml).
+    `build.yml` also runs it, in each run (the job Parts), with no write
+    to the store or to the caches. It makes each part that the store does
+    not have from the commit of the run. Thus a pull request that changes
+    a part has its native NIF objects checked on each system before the
+    merge (`scripts/store_nifs.sh`, and `tests/run.sh`).
   - A pull request only reads the caches, so its copies do not push out
     the caches of `main` from the 10 GB of the repository. The log of
     `custom-build-caches.yml` shows the use of the 10 GB and the largest

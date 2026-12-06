@@ -1,0 +1,303 @@
+name: Parts of the custom builds
+
+# Builds beam.com with the choices of a custom build of the form, with the
+# default NIFs and each heavy NIF: vix with all its parts, ex_pdfium and
+# rusty_csv. scripts/custom_build.py makes the settings, so the versions
+# and the keys are those of custom-build.yml. The build takes each part
+# from the store (docs/BUILDING.md, "The store of parts"), and builds each
+# part that the store does not have: the built OTP (about 7 minutes),
+# Elixir (about 1 minute) and each NIF (vix with its libraries about 15
+# minutes, ex_pdfium with libpdfium.a about 21 minutes). With each part in
+# the store, the build takes about one minute.
+#
+# The caches, for a part that is not in the store yet: the libraries of
+# libvips (about 13 minutes), ccache for OTP (about 4 minutes),
+# libpdfium.a (about 20 minutes) and the WebAssembly runtime (about 3
+# minutes).
+#
+# Two workflows call it:
+#
+# - custom-build-caches.yml, on main (save_caches): the caches that were
+#   missing are saved, and the new parts go to the artifact parts-new.
+#   The job store of custom-build-caches.yml puts them in the store.
+# - build.yml, for each run (store_nifs): the native NIF objects of the
+#   parts go to the artifact store_nifs (scripts/store_nifs.sh), for the
+#   test jobs and edge-parts. So a pull request that changes a part has
+#   its objects checked before the merge, and each publish of edge has
+#   the objects of its parts.
+#
+# Caution: a part is code that goes into the files of beam.com. This
+# workflow never writes the store. It has no token with write access, and
+# the checkout keeps no token, so the build cannot use one. A pull request
+# only reads the caches, so its copies do not push out the caches of main
+# from the 10 GB of the repository.
+on:
+  workflow_call:
+    inputs:
+      save_caches:
+        description: Save each cache that was missing, and put the new parts in the artifact parts-new (main only).
+        type: boolean
+        default: false
+      store_nifs:
+        description: Put the native NIF objects of the parts in the artifact store_nifs (build.yml).
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  COSMOCC_VERSION: "4.0.2-patched.7"
+  OPENSSL_VERSION: "4.0.3"
+  EMSDK_VERSION: "6.0.10"
+
+jobs:
+  parts:
+    name: Build the parts
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # The inputs of workflow_dispatch of custom-build.yml, as the form of
+      # mkfifo.com sends them, with the default NIFs and each heavy NIF.
+      - name: The choices of a custom build
+        env:
+          INPUT_HEX: "0"
+          INPUT_REBAR3: "0"
+          INPUT_ELIXIR: "1"
+          INPUT_JIT: "1"
+          INPUT_SQLITE: "1"
+          INPUT_WASM: "1"
+          INPUT_NIFS: default exqlite bcrypt_elixir argon2_elixir vix vix-avif vix-gif vix-icc vix-svg ex_pdfium rusty_csv
+        run: python3 -I scripts/custom_build.py dispatch "$GITHUB_SHA"
+
+      # The steps and the keys of custom-build.yml, from "Cache cosmocc" to
+      # "Install meson". Keep them the same. Each cache is restored here,
+      # and saved at the end only with save_caches.
+      - name: Cache cosmocc
+        id: cosmocc
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/cosmocc
+          key: cosmocc-${{ env.COSMOCC_VERSION }}-checked
+
+      - name: Download cosmocc
+        run: make toolchain
+
+      - name: Cache OpenSSL
+        id: openssl
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/openssl
+          key: openssl-${{ env.OPENSSL_VERSION }}-cosmocc-${{ env.COSMOCC_VERSION }}-asm-${{ hashFiles('patches/openssl/**') }}
+
+      - name: Register the APE loader
+        run: |
+          sudo cp build/cosmocc/bin/ape-x86_64.elf /usr/bin/ape
+          sudo sh -c 'echo -1 > /proc/sys/fs/binfmt_misc/status' || true
+          sudo sh -c 'echo 1 > /proc/sys/fs/binfmt_misc/status' || true
+          sudo sh -c "echo ':APE:M::MZqFpD::/usr/bin/ape:' > /proc/sys/fs/binfmt_misc/register"
+          sudo sh -c "echo ':APE-jart:M::jartsr::/usr/bin/ape:' > /proc/sys/fs/binfmt_misc/register"
+
+      - name: Cache emsdk
+        id: emsdk
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/emsdk
+          key: emsdk-${{ env.EMSDK_VERSION }}-checked
+
+      - name: Cache OpenSSL for WebAssembly
+        id: wasm_openssl
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/wasm/openssl
+          key: wasm-openssl-${{ env.OPENSSL_VERSION }}-emsdk-${{ env.EMSDK_VERSION }}
+
+      - name: The inputs of the WebAssembly runtime
+        run: |
+          k=$(sh scripts/steps.sh wasm_runtime_key)
+          echo "WASM_RUNTIME_INPUTS=$k" >> "$GITHUB_ENV"
+          # The keys of the caches of libpdfium.a, libvips and ccache.
+          k=$(sh scripts/steps.sh cache_keys)
+          echo "$k" >> "$GITHUB_ENV"
+
+      - name: Cache the WebAssembly runtime
+        id: wasm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/wasm-runtime
+          key: wasm-runtime-${{ env.OTP_VERSION }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.WASM_RUNTIME_INPUTS }}
+
+      - name: The recipe of the libraries of libvips
+        run: |
+          k=$(sh scripts/libvips.sh --deps-key)
+          echo "LIBVIPS_DEPS_KEY=$k" >> "$GITHUB_ENV"
+
+      - name: Cache the libraries of libvips
+        id: deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/libvips-deps
+          key: libvips-deps-cosmocc-${{ env.COSMOCC_VERSION }}-${{ env.LIBVIPS_DEPS_KEY }}
+
+      - name: Cache libpdfium.a (x64)
+        id: pdfium_x64
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/pdfium/x64
+          key: libpdfium-x64-cosmocc-${{ env.COSMOCC_VERSION }}-${{ env.PDFIUM_INPUTS }}
+
+      - name: Cache libpdfium.a (arm64)
+        id: pdfium_arm64
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/pdfium/arm64
+          key: libpdfium-arm64-cosmocc-${{ env.COSMOCC_VERSION }}-${{ env.PDFIUM_INPUTS }}
+
+      - name: Install ccache
+        run: sudo apt-get install -y ccache
+
+      - name: Cache ccache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/ccache
+          key: ccache-cosmocc-${{ env.COSMOCC_VERSION }}-otp-${{ env.OTP_VERSION }}-${{ env.CCACHE_INPUTS }}
+          restore-keys: |
+            ccache-cosmocc-${{ env.COSMOCC_VERSION }}-otp-${{ env.OTP_VERSION }}-
+            ccache-cosmocc-${{ env.COSMOCC_VERSION }}-otp-
+
+      - name: Install meson
+        run: |
+          python3 -m pip install --user meson==1.12.1
+          sudo apt-get install -y ninja-build nasm
+
+      # The build of custom-build.yml, with the store. Each part that the
+      # build made goes to PARTS_PUT.
+      - name: Build
+        env:
+          CC: cosmocc
+          AR: cosmoar
+          CCACHE: "1"
+          PARTS_URL: https://github.com/${{ github.repository }}/releases/download/parts
+          PARTS_PUT: ${{ runner.temp }}/parts-new
+        run: |
+          build/cosmocc/bin/make
+          CCACHE_DIR=build/ccache ccache -s
+          # The key of each part, for the log.
+          sh scripts/steps.sh part_keys
+
+      - name: Check the file
+        run: |
+          build/beam.com --version | tee version.txt
+          grep -q 'Linked NIFs.* vix-' version.txt
+          grep -q 'Linked NIFs.* ex_pdfium-' version.txt
+
+      # The static NIFs share one link: a name of one NIF can change the
+      # code of another. This build links vix, ex_pdfium and rusty_csv,
+      # and an AVIF save with alpha crashed in such a build (issue 234).
+      # Before the new parts go into the store.
+      - name: Check vix in the file
+        run: |
+          build/beam.com tests/programs/vix_check -o build/vix_check.com
+          build/vix_check.com | tee vix_check.txt
+          grep -q '^vix_check: ok$' vix_check.txt
+          grep -q '^vix_check: avif 160x120$' vix_check.txt
+          grep -q '^vix_check: avif alpha 4 bands to 4, 2 bands to 4$' vix_check.txt
+          grep -q '^vix_check: gif 160x120$' vix_check.txt
+
+      # The native NIF objects of the parts of this build: the new parts
+      # from PARTS_PUT, the others from the store.
+      - name: The NIF objects of the parts
+        if: inputs.store_nifs
+        env:
+          PARTS_URL: https://github.com/${{ github.repository }}/releases/download/parts
+          PARTS_DIR: ${{ runner.temp }}/parts-new
+        run: sh scripts/store_nifs.sh build/store_nifs.tar.gz
+
+      - name: Upload the NIF objects of the parts
+        if: inputs.store_nifs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: store_nifs
+          path: build/store_nifs.tar.gz
+          if-no-files-found: error
+
+      # For the job store of custom-build-caches.yml. With no new part,
+      # there is no artifact.
+      - name: Upload the new parts
+        if: inputs.save_caches
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: parts-new
+          path: ${{ runner.temp }}/parts-new/*.tar.xz
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # The saves of the caches, after the checks, as the post steps of
+      # actions/cache did before: only when the job has no error.
+      - name: Save the cache of cosmocc
+        if: inputs.save_caches && steps.cosmocc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/cosmocc
+          key: ${{ steps.cosmocc.outputs.cache-primary-key }}
+
+      - name: Save the cache of OpenSSL
+        if: inputs.save_caches && steps.openssl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/openssl
+          key: ${{ steps.openssl.outputs.cache-primary-key }}
+
+      - name: Save the cache of emsdk
+        if: inputs.save_caches && steps.emsdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/emsdk
+          key: ${{ steps.emsdk.outputs.cache-primary-key }}
+
+      - name: Save the cache of OpenSSL for WebAssembly
+        if: inputs.save_caches && steps.wasm_openssl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/wasm/openssl
+          key: ${{ steps.wasm_openssl.outputs.cache-primary-key }}
+
+      - name: Save the cache of the WebAssembly runtime
+        if: inputs.save_caches && steps.wasm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/wasm-runtime
+          key: ${{ steps.wasm.outputs.cache-primary-key }}
+
+      - name: Save the cache of the libraries of libvips
+        if: inputs.save_caches && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/libvips-deps
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Save the cache of libpdfium.a (x64)
+        if: inputs.save_caches && steps.pdfium_x64.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/pdfium/x64
+          key: ${{ steps.pdfium_x64.outputs.cache-primary-key }}
+
+      - name: Save the cache of libpdfium.a (arm64)
+        if: inputs.save_caches && steps.pdfium_arm64.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/pdfium/arm64
+          key: ${{ steps.pdfium_arm64.outputs.cache-primary-key }}
+
+      - name: Save the cache of ccache
+        if: inputs.save_caches && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
