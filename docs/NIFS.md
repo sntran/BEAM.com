@@ -259,9 +259,10 @@ no file, and it uses its own program, as before.
 The version of the package must be a version of its directory. A
 linked NIF of the same package wins: ERTS finds a static NIF first.
 
-The NIF of vix sends each object that a resource destructor frees to
-the process `Elixir.Vix.Nif.Janitor`, as `Vix.Nif` starts it. Without
-this process, the destructor makes new resources with no end.
+The NIF of vix 0.44.0 frees the object of each resource in two threads
+of its own (`c_src/cleanup.c` of vix), and needs no Erlang process for
+it. vix 0.42.0 sent each object to the process
+`Elixir.Vix.Nif.Janitor`, as `Vix.Nif` starts it.
 
 ### Leave BEAM.com
 

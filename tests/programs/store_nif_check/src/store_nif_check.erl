@@ -77,12 +77,6 @@ load(Mod, Funs, Path, Info) ->
 %% vix 0.44.0 (libvips 8.18): encode and decode each format of the part,
 %% resize, thumbnail, an SVG, a bad image, and eight processes.
 vix() ->
-    %% The janitor of vix (Vix.Nif.Janitor): a resource destructor sends
-    %% it each object, and it unrefs the object in a new process.
-    case whereis('Elixir.Vix.Nif.Janitor') of
-        undefined -> register('Elixir.Vix.Nif.Janitor', spawn(fun janitor/0));
-        _ -> ok
-    end,
     {8, _, _} = ?VIX:nif_vips_version(),
     W = 640, H = 480,
     Px = << <<(X rem 256), (Y rem 256), ((X + Y) rem 256)>>
@@ -113,13 +107,6 @@ vix() ->
                                          {ok, J} = ?VIX:nif_image_write_to_buffer(Img, <<".jpg">>),
                                          size_of(load(J))
                                  end).
-
-janitor() ->
-    receive
-        {unref_gobject, T} -> spawn(fun() -> ok = ?VIX:nif_g_object_unref(T) end);
-        {unref_gboxed, T} -> spawn(fun() -> ok = ?VIX:nif_g_boxed_unref(T) end)
-    end,
-    janitor().
 
 load(Bytes) ->
     {ok, Loader} = ?VIX:nif_foreign_find_load_buffer(Bytes),
@@ -183,35 +170,37 @@ funs("vix") ->
       {nif_foreign_find_load_buffer, 1}, {nif_foreign_find_load_source, 1},
       {nif_foreign_find_save, 1}, {nif_foreign_find_save_buffer, 1},
       {nif_foreign_find_save_target, 1}, {nif_foreign_get_loader_suffixes, 0},
-      {nif_foreign_get_suffixes, 0}, {nif_g_boxed_unref, 1},
-      {nif_g_object_type_name, 1}, {nif_g_object_unref, 1},
-      {nif_g_type_from_instance, 1}, {nif_g_type_name, 1},
-      {nif_image_array, 1}, {nif_image_copy_memory, 1},
+      {nif_foreign_get_loaders, 0}, {nif_foreign_get_suffixes, 0},
+      {nif_g_object_type_name, 1}, {nif_g_type_from_instance, 1},
+      {nif_g_type_name, 1}, {nif_image_array, 1}, {nif_image_copy_memory, 1},
       {nif_image_get_as_string, 2}, {nif_image_get_fields, 1},
-      {nif_image_get_header, 2}, {nif_image_hasalpha, 1}, {nif_image_new, 0},
-      {nif_image_new_from_binary, 5}, {nif_image_new_from_file, 1},
-      {nif_image_new_from_image, 2}, {nif_image_new_from_source, 2},
-      {nif_image_new_matrix_from_array, 5}, {nif_image_new_temp_file, 1},
-      {nif_image_remove_metadata, 2}, {nif_image_set_metadata, 4},
-      {nif_image_to_target, 3}, {nif_image_update_metadata, 3},
-      {nif_image_write_area_to_binary, 2}, {nif_image_write_to_binary, 1},
-      {nif_image_write_to_buffer, 2}, {nif_image_write_to_file, 2},
-      {nif_int_array, 1}, {nif_interpolate_new, 1}, {nif_pipe_open, 1},
-      {nif_read, 2}, {nif_source_new, 0}, {nif_target_new, 0},
+      {nif_image_get_header, 2}, {nif_image_hasalpha, 1}, {nif_image_kill, 1},
+      {nif_image_new, 0}, {nif_image_new_from_binary, 5},
+      {nif_image_new_from_file, 1}, {nif_image_new_from_image, 2},
+      {nif_image_new_from_source, 2}, {nif_image_new_matrix_from_array, 5},
+      {nif_image_new_temp_file, 1}, {nif_image_remove_metadata, 2},
+      {nif_image_set_metadata, 4}, {nif_image_to_target_async, 4},
+      {nif_image_update_metadata, 3}, {nif_image_write_area_to_binary, 2},
+      {nif_image_write_to_binary, 1}, {nif_image_write_to_buffer, 2},
+      {nif_image_write_to_file, 2}, {nif_int_array, 1},
+      {nif_interpolate_new, 1}, {nif_read, 2},
+      {nif_source_new_from_binary, 1}, {nif_target_new, 0},
       {nif_vips_blob, 1}, {nif_vips_blob_to_erl_binary, 1},
-      {nif_vips_cache_get_max, 0}, {nif_vips_cache_get_max_files, 0},
-      {nif_vips_cache_get_max_mem, 0}, {nif_vips_cache_set_max, 1},
+      {nif_vips_block_untrusted_set, 1}, {nif_vips_cache_get_max, 0},
+      {nif_vips_cache_get_max_files, 0}, {nif_vips_cache_get_max_mem, 0},
+      {nif_vips_cache_get_size, 0}, {nif_vips_cache_set_max, 1},
       {nif_vips_cache_set_max_files, 1}, {nif_vips_cache_set_max_mem, 1},
       {nif_vips_concurrency_get, 0}, {nif_vips_concurrency_set, 1},
       {nif_vips_double_array_to_erl_list, 1}, {nif_vips_enum_list, 0},
       {nif_vips_flag_list, 0}, {nif_vips_image_array_to_erl_list, 1},
       {nif_vips_int_array_to_erl_list, 1}, {nif_vips_leak_set, 1},
-      {nif_vips_nickname_find, 1}, {nif_vips_operation_call, 2},
+      {nif_vips_nickname_find, 1}, {nif_vips_operation_block_set, 2},
+      {nif_vips_operation_call, 2}, {nif_vips_operation_call_async, 3},
       {nif_vips_operation_get_arguments, 1}, {nif_vips_operation_list, 0},
       {nif_vips_ref_string, 1}, {nif_vips_ref_string_to_erl_binary, 1},
-      {nif_vips_shutdown, 0}, {nif_vips_tracked_get_mem, 0},
-      {nif_vips_tracked_get_mem_highwater, 0}, {nif_vips_version, 0},
-      {nif_write, 2}];
+      {nif_vips_shutdown, 0}, {nif_vips_tracked_get_allocs, 0},
+      {nif_vips_tracked_get_files, 0}, {nif_vips_tracked_get_mem, 0},
+      {nif_vips_tracked_get_mem_highwater, 0}, {nif_vips_version, 0}];
 funs("rustycsv") ->
     [{encode_string, 7}, {encode_string_parallel, 7}, {get_rust_memory, 0},
       {get_rust_memory_peak, 0}, {parse_string, 1}, {parse_string_fast, 1},
