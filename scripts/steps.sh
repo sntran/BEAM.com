@@ -194,6 +194,15 @@ DEBUG_INFO=${DEBUG_INFO:-0}
 OTP_DOCS=${OTP_DOCS:-0}
 REBAR3=${REBAR3:-0}
 BUILD=${BUILD:-$ROOT/build}
+# The commit of the source, for the line Commit of "beam.com --version":
+# HEAD of the git of ROOT, or empty in a tree with no .git of its own (not
+# the commit of a repository around it). CI checks out the commit of its
+# build. The step bundle writes it, so a new commit is a new key of that
+# step.
+if [ -z "${BEAM_COM_COMMIT+set}" ]; then
+    BEAM_COM_COMMIT=
+    [ ! -e "$ROOT/.git" ] || BEAM_COM_COMMIT=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
+fi
 COSMOCC=${COSMOCC:-$BUILD/cosmocc}
 WIN_ARM64=${WIN_ARM64:-1}
 CC=${CC:-cosmocc}
@@ -2103,10 +2112,27 @@ step_bundle() {
     # client always checks the objects (beam_com_git).
     mkdir -p "$STAGE/lib/beam_com/ebin" "$STAGE/lib/beam_com_script-0.1.0/ebin"
     "$ERL_TOP/bin/erlc" -DBEAM_COM_SHA1DC -o "$STAGE/lib/beam_com/ebin" "$ROOT"/src/beam_com/*.erl
-    # The .app file gets the full version of OTP, and the Elixir packages
-    # whose NIFs are linked ([{exqlite, "0.43.0"}, ...]).
+    # The .app file gets the full version of OTP, the commit of the source
+    # and its date (YYYY-MM-DD, the date of the commit: the same commit
+    # gives the same text), and the Elixir packages whose NIFs are linked
+    # ([{exqlite, "0.43.0"}, ...]).
     nifs=$(hex_nifs | awk '{printf "%s{%s, \"%s\"}", (NR > 1 ? ", " : ""), $1, $2}')
+    commit_date=
+    case $BEAM_COM_COMMIT in
+        "") ;;
+        *[!0-9a-f]*)
+            echo "BEAM_COM_COMMIT is not a commit: $BEAM_COM_COMMIT" >&2
+            exit 1 ;;
+        *)
+            commit_date=$(git -C "$ROOT" show -s --format=%cs "$BEAM_COM_COMMIT" 2>/dev/null || true)
+            case $commit_date in
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+                *) commit_date= ;;
+            esac ;;
+    esac
     sed -e "s/{otp_version, \"\"}/{otp_version, \"$OTP_VERSION\"}/" \
+        -e "s/{commit, \"\"}/{commit, \"$BEAM_COM_COMMIT\"}/" \
+        -e "s/{commit_date, \"\"}/{commit_date, \"$commit_date\"}/" \
         -e "s/{nifs, \[\]}/{nifs, [$nifs]}/" \
         "$ROOT/src/beam_com/beam_com.app.src" \
         > "$STAGE/lib/beam_com/ebin/beam_com.app"

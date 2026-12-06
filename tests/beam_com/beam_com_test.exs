@@ -593,6 +593,29 @@ defmodule BeamComTest do
       end
     end
 
+    test "the commit of the source from the .app file" do
+      commit = ~c"0123456789abcdef0123456789abcdef01234567"
+      {:ok, without} = output([~c"--version"])
+      refute without =~ "  Commit      :"
+      :ok = :application.set_env(:beam_com, :commit, commit)
+      :ok = :application.set_env(:beam_com, :commit_date, ~c"2026-12-06")
+
+      try do
+        {:ok, text} = output([~c"--version"])
+
+        assert text =~
+                 ~r/\A\S+ \S+\n  Commit      : #{commit} \(2026-12-06\)\n  Erlang\/OTP  : /
+
+        # A commit with no date (git could not read it): no date.
+        :ok = :application.set_env(:beam_com, :commit_date, ~c"")
+        {:ok, nodate} = output([~c"--version"])
+        assert nodate =~ "  Commit      : #{commit}\n"
+      after
+        :application.set_env(:beam_com, :commit, ~c"")
+        :application.set_env(:beam_com, :commit_date, ~c"")
+      end
+    end
+
     test "the linked NIFs of Elixir packages from the .app file" do
       {:ok, without} = output([~c"--version"])
       refute without =~ "Linked NIFs"

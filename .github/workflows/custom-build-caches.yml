@@ -19,45 +19,20 @@ name: Caches and parts of the custom builds
 # Then the job urls builds again each build URL of the FIFO beam.com
 # (beam-u.URL.com) whose source changed, with the parts of the store. The
 # old file stays until its new build replaces it, so a request never
-# waits for a build after a push.
+# waits for a build after a merge.
 #
-# A push starts the workflow when it changes a path of the source of a
-# build: paths-ignore has the paths of NOT_SOURCE of
-# scripts/custom_build.py, and the Markdown files at the top
-# (tests/custom_build_test.py checks it). A push that changes only
-# scripts/custom_build.py starts it too, because that file makes the
-# settings of a build.
+# Each job uses one commit: the commit of the tag edge, the newest commit
+# of main that passed all its tests (scripts/publish_edge.sh moves the
+# tag). So the store, the caches and each file of a build URL come from a
+# tested commit, as edge does. The workflow starts after each build of
+# main that passed ("Build and test BEAM.com"), each day, and by hand. A
+# build of main that failed starts nothing: the files stay those of the
+# commit before.
 on:
-  push:
+  workflow_run:
+    workflows: ["Build and test BEAM.com"]
+    types: [completed]
     branches: [main]
-    paths-ignore:
-      - "*.md"
-      - .github
-      - .github/**
-      - .formatter.exs
-      - .formatter.exs/**
-      - .gitignore
-      - .gitignore/**
-      - docs
-      - docs/**
-      - examples
-      - examples/**
-      - js
-      - js/**
-      - lib
-      - lib/**
-      - mix.exs
-      - mix.exs/**
-      - mix.lock
-      - mix.lock/**
-      - package.json
-      - package.json/**
-      - priv/seeds
-      - priv/seeds/**
-      - specs
-      - specs/**
-      - tests
-      - tests/**
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
@@ -74,12 +49,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The commit of the tag edge. After a build of main, only a build of a
+  # push that passed starts the other jobs. The build of a release (a tag,
+  # or workflow_dispatch) publishes no edge.
+  commit:
+    name: The newest tested commit
+    if: >-
+      github.ref == 'refs/heads/main' && (
+      github.event_name != 'workflow_run' || (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.edge.outputs.sha }}
+    steps:
+      - id: edge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/edge" --jq '"\(.object.type) \(.object.sha)"')
+          case $ref in
+            "commit "[0-9a-f]*) sha=${ref#commit } ;;
+            *) echo "The tag edge is not a commit: $ref" >&2; exit 1 ;;
+          esac
+          echo "edge is at $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   caches:
     name: Fill the parts and the caches
-    if: github.ref == 'refs/heads/main'
+    needs: commit
     uses: ./.github/workflows/custom-build-parts.yml
     with:
       save_caches: true
+      ref: ${{ needs.commit.outputs.sha }}
 
   # As in custom-build.yml: after the checks of the job caches, so a part
   # of a build that failed does not go into the store.
@@ -133,7 +136,7 @@ jobs:
   # run (each day) does the rest. They do not count in the limit of people.
   urls:
     name: New builds of the URLs
-    needs: store
+    needs: [commit, store]
     runs-on: ubuntu-26.04
     # The wait for each build of custom-build.yml.
     timeout-minutes: 330
@@ -143,14 +146,16 @@ jobs:
       # The dispatch of custom-build.yml, and the list of its runs.
       actions: write
     steps:
+      # The script of the commit: rebuild-urls reads its source with git.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.commit.outputs.sha }}
           persist-credentials: false
 
       # A mark stops the builds of a URL for the day (custom_build.py
-      # url_mark). After a push, a build that did not run can run again.
+      # url_mark). After a merge, a build that did not run can run again.
       - name: Delete the marks of the URLs
-        if: github.event_name == 'push'
+        if: github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I scripts/custom_build.py delete-marks
@@ -158,4 +163,5 @@ jobs:
       - name: Build the URLs again
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I scripts/custom_build.py rebuild-urls "$GITHUB_SHA"
+          COMMIT: ${{ needs.commit.outputs.sha }}
+        run: python3 -I scripts/custom_build.py rebuild-urls "$COMMIT"

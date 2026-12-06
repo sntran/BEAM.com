@@ -527,6 +527,7 @@ version() ->
                        || {A, _, V} <- application:loaded_applications()] ++
                       zip_apps()),
     [name(), " ", vsn(), "\n",
+     commit_line(),
      io_lib:format("  Erlang/OTP  : ~ts~n", [otp_version()]),
      case elixir_version() of
          none -> [];
@@ -559,6 +560,20 @@ version() ->
      end,
      io_lib:format("  Applications: ~ts~n",
                    [lists:join(" ", [[A, "-", V] || {A, V} <- lists:usort(Apps)])])].
+
+%% The line of the commit of the source of the build, and of its date,
+%% from the .app file (BEAM_COM_COMMIT of scripts/steps.sh). A build in a
+%% tree with no git has no commit, and no line.
+commit_line() ->
+    _ = application:load(beam_com),
+    case {application:get_env(beam_com, commit), application:get_env(beam_com, commit_date)} of
+        {{ok, Commit}, {ok, Date}} when Commit =/= "", Date =/= "" ->
+            io_lib:format("  Commit      : ~ts (~ts)~n", [Commit, Date]);
+        {{ok, Commit}, _} when Commit =/= "" ->
+            io_lib:format("  Commit      : ~ts~n", [Commit]);
+        _ ->
+            []
+    end.
 
 vsn() ->
     _ = application:load(beam_com),

@@ -133,9 +133,15 @@ jobs:
     # minutes of a runner, and it writes the caches of main. A member
     # opens the issue, or adds the label to the issue of another user
     # (only a user who can triage can label the issue of another user).
-    # workflow_dispatch needs write access: the token of beam.com.
+    # workflow_dispatch needs write access: the token of beam.com. A
+    # dispatch builds only the tag edge (the newest commit of main that
+    # passed all its tests: the FIFO, and the rebuilds of
+    # custom-build-caches.yml) or main (by hand). A dispatch on another
+    # branch builds nothing, because a build puts its new parts in the
+    # store.
     if: >-
-      github.event_name == 'workflow_dispatch' || (
+      (github.event_name == 'workflow_dispatch' && (
+        github.ref == 'refs/tags/edge' || github.ref == 'refs/heads/main')) || (
       contains(github.event.issue.labels.*.name, 'custom-build') &&
       github.event.issue.state == 'open' && (
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association) || (

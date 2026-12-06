@@ -34,7 +34,9 @@ The variables:
                                of the releases. A test gives a stub.
   BEAM_FIFO_GITHUB_API         https://api.github.com (the default): the
                                dispatch of the workflow. A test gives a stub.
-  BEAM_FIFO_GITHUB_REF         main (the default).
+  BEAM_FIFO_GITHUB_REF         edge (the default): the ref of each build that
+                               the FIFO starts. The tag edge is the newest
+                               commit of main that passed all its tests.
   BEAM_FIFO_GITHUB_TOKEN       A fine-grained token: Actions, read and write,
                                on the repository only.
   BEAM_FIFO_CF_ACCOUNT_ID      The Cloudflare account of the email sender.
@@ -65,7 +67,7 @@ DEFAULTS = {
     "GITHUB_REPO": "sntran/BEAM.com",
     "GITHUB_WEB": "https://github.com",
     "GITHUB_API": "https://api.github.com",
-    "GITHUB_REF": "main",
+    "GITHUB_REF": "edge",
 }
 PLACEHOLDER = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
 SEALED = re.compile(r"<seal:[^>]*>")
