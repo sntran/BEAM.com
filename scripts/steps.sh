@@ -2379,6 +2379,13 @@ step_test() {
         fi
         cat "$BUILD/test.out"
         grep -q ': no no_such_function$' "$BUILD/test.out"
+        # The object of scripts/rust_link.sh keeps no COMDAT group, so a
+        # static NIF of Rust with C++ code (ex_pdfium) does not take the
+        # vtables of the other static NIFs (vix). See issue 234.
+        log "Checking the groups of an object of rust_link.sh"
+        sh "$ROOT/tests/cosmo/rust_link_check.sh" "$COSMOCC" "$BUILD/rust_link"
+        "$BUILD/rust_link/rust_link_check.com" | tee "$BUILD/test.out"
+        grep -q '^rust_link_check: ok$' "$BUILD/test.out"
     fi
 }
 

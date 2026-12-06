@@ -179,6 +179,7 @@ jobs:
           sh ./vix_check.com | tee check.txt
           grep -q '^vix_check: ok$' check.txt
           grep -q '^vix_check: avif 160x120$' check.txt
+          grep -q '^vix_check: avif alpha 4 bands to 4, 2 bands to 4$' check.txt
           grep -q '^vix_check: gif 160x120$' check.txt
           grep -q '^vix_check: icc 4 bands, then 3 bands$' check.txt
           grep -q '^vix_check: svg 160x120 4 bands, svgz 160x120, file 160x120, linked file refused, ' check.txt
@@ -191,7 +192,7 @@ jobs:
         run: |
           Copy-Item vix_check.com vix_check.exe
           ./vix_check.exe | Tee-Object check.txt
-          foreach ($line in '^vix_check: ok$', '^vix_check: avif 160x120$', '^vix_check: gif 160x120$', '^vix_check: icc 4 bands, then 3 bands$', '^vix_check: svg 160x120 4 bands, svgz 160x120, file 160x120, linked file refused, ') {
+          foreach ($line in '^vix_check: ok$', '^vix_check: avif 160x120$', '^vix_check: avif alpha 4 bands to 4, 2 bands to 4$', '^vix_check: gif 160x120$', '^vix_check: icc 4 bands, then 3 bands$', '^vix_check: svg 160x120 4 bands, svgz 160x120, file 160x120, linked file refused, ') {
             if (-not (Select-String -Path check.txt -Pattern $line -Quiet)) { exit 1 }
           }
           ./vix_check.exe bench 5 | Tee-Object bench.txt

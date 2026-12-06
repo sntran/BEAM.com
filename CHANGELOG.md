@@ -5,6 +5,13 @@ notes of its release.
 
 ## Unreleased
 
+- A custom build with `vix` and `ex_pdfium` saves an AVIF of an image
+  with alpha (issue 234). Before, on x86_64, the save stopped the VM
+  with SIGSEGV at 0x70. The object of the NIF of ex_pdfium kept the
+  COMDAT groups of its C++ code. The link then gave a vtable of libheif
+  the address 0. Now `scripts/rust_link.sh` makes an object with no
+  group, and `vix_check` saves an AVIF with alpha (C77 of
+  `docs/UPSTREAM.md`). The build URLs get new files with the fix.
 - On macOS, an idle VM does not stop after 71.6 minutes (issue 232).
   Before, each thread of the VM that waited with no deadline, such as a
   dirty scheduler, got `ETIMEDOUT` after 2^32 microseconds. ERTS then
