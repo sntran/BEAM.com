@@ -228,6 +228,19 @@ jobs:
           grep -q 'Linked NIFs.* vix-' version.txt
           grep -q 'Linked NIFs.* ex_pdfium-' version.txt
 
+      # The static NIFs share one link: a name of one NIF can change the
+      # code of another. This build links vix, ex_pdfium and rusty_csv,
+      # and an AVIF save with alpha crashed in such a build (issue 234).
+      # Before the new parts go into the store.
+      - name: Check vix in the file
+        run: |
+          build/beam.com tests/programs/vix_check -o build/vix_check.com
+          build/vix_check.com | tee vix_check.txt
+          grep -q '^vix_check: ok$' vix_check.txt
+          grep -q '^vix_check: avif 160x120$' vix_check.txt
+          grep -q '^vix_check: avif alpha 4 bands to 4, 2 bands to 4$' vix_check.txt
+          grep -q '^vix_check: gif 160x120$' vix_check.txt
+
       # As in custom-build.yml: after the checks, so a part of a build
       # that failed does not go into the store.
       - name: Put the new parts in the store

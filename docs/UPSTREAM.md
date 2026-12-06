@@ -2659,6 +2659,63 @@ older build, `BEAM_COM_CRASH_REPORTS=0` turns the report off: an
 
 **Possible upstream fix.** The same change applies to master.
 
+### C77. A COMDAT group stays after `objcopy` makes its symbol local
+
+**Status:** 4.0.2 (GNU ld and objcopy 2.42 of cosmocc). The GNU
+binutils of Linux do the same.
+
+**Symptom.** A custom build with `vix` (the part avif) and `ex_pdfium`
+crashed on x86_64 in an AVIF save of an image with alpha (issue 234):
+SIGSEGV at 0x70, in libheif. libheif encodes the alpha band as a second
+image, and an error text of that encode uses a `std::stringstream`. Its
+constructor wrote the address 0x10 as the vtable of its
+`std::basic_stringbuf<char>`: the vtable had the address 0, plus 16.
+
+**Cause.**
+
+- `scripts/rust_link.sh` makes the object of a NIF of Rust with `ld -r`.
+  Then `objcopy --keep-global-symbol` makes each other name local. The
+  NIF of ex_pdfium has the C++ code of `libpdfium.a`. C++ code has a
+  COMDAT group for each template and inline function. PDFium
+  `chromium/8125` has a group for the vtable of
+  `std::basic_stringbuf<char>`, and PDFium `chromium/7881` has none.
+- objcopy makes the symbol of the group local, but the group keeps its
+  name. The link of the program keeps the first group of each name, and
+  discards each later group of the same name. `custom_build.py` sorts
+  the NIFs, so `ex_pdfium.a` comes before `vix.a`.
+- The discarded groups of libheif held the only global definitions of
+  the vtable, which are weak. A weak symbol with no definition has the
+  address 0, and the link gives no error.
+- In the aarch64 half of the same file, the vtable has its correct
+  address, and the save works. The cause of this difference is not known.
+
+The native NIF object of ex_pdfium (`scripts/nif_object.sh`) had the same
+fault: `ld -r` with `libcxx.a` kept the groups of PDFium, and the object
+had 40 undefined weak names, such as functions of
+`std::basic_stringbuf<char>`.
+
+**Reproducer.** `tests/cosmo/rust_link_check.sh`: two C++ files that use
+the vtable of one template. The first goes through `rust_link.sh`, and
+the second comes after it in an archive. With the `rust_link.sh` of
+BEAM.com 11e6314, the program crashes with SIGSEGV.
+
+**Workaround in BEAM.com.** `scripts/rust_link.sh` gives `ld -r` the
+option `--force-group-allocation`. `ld -r` keeps one copy of each group
+of the crate, and puts its members into the usual sections. The object
+then has no group, and its local copies do not change the groups of the
+other objects. The script refuses an object with a group. With this
+object, the native NIF object of ex_pdfium has 3 undefined weak names:
+`gettid`, `__cxa_pure_virtual` and `__cxa_thread_atexit_impl`.
+
+- `make test` runs the reproducer (`step_test` of `scripts/steps.sh`).
+- `custom-build-caches.yml` runs `tests/programs/vix_check` with its
+  build, which links vix, ex_pdfium and rusty_csv. The check saves an
+  AVIF with alpha.
+
+**Possible upstream fix.** objcopy could remove the group of a symbol
+that it makes local, or write a warning. The linker keeps one group of
+each name, so the fix is in the tool that makes the name local.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
