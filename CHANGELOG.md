@@ -5,6 +5,16 @@ notes of its release.
 
 ## Unreleased
 
+- The NIF files of tailwind.com (`nifs+=tailwind`) are those of
+  tailwind.com 0.6.2. Under Rosetta 2 (an x86_64 Linux container on
+  Apple silicon), a build of CSS with a large plugin, such as daisyUI,
+  stopped the VM at random with SIGSEGV: QuickJS lost bit 47 of a
+  pointer after a `realloc()` above 2^47. 0.6.2 keeps the memory of
+  QuickJS below 2^47. It also has the two fixes of the optimizer of
+  0.6.1. A project must name the new tag,
+  `{:tailwind, github: "sntran/tailwind.com", tag: "v0.6.2"}`: with
+  another tag, `beam.com` writes no NIF files for the dep, and
+  tailwind.com runs its own program.
 - The files of the build URLs of mkfifo.com/beam.com come only from a
   commit of `main` that passed all its tests: the tag `edge`, as the file
   `edge` does. Before, the new builds of the URLs started at the push of

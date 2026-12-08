@@ -711,7 +711,7 @@ defmodule BeamComMixTest do
 
     test "started/0: a git dep of an https URL goes to the client when Mix has it" do
       :ok = :beam_com_mix.started()
-      opts = [git: "https://github.com/sntran/tailwind.com.git", tag: "v0.6.0", dest: "d"]
+      opts = [git: "https://github.com/sntran/tailwind.com.git", tag: "v0.6.2", dest: "d"]
 
       if System.find_executable("git") && System.get_env("BEAM_COM_GIT") != "client" do
         assert [Mix.SCM.Git, Mix.SCM.Path] == Mix.SCM.available()
