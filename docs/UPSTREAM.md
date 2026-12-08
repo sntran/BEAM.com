@@ -357,7 +357,8 @@ That is a large change.
 `erts_poll_init(): Failed to get max number of files: einval`.
 
 **Workaround in BEAM.com.** In `erl_poll.c`, use `FD_SETSIZE` when
-`sysconf()` fails (the `select()` back-end has this limit anyway).
+`sysconf()` fails. On Windows, `select()` of Cosmopolitan has this limit
+(C78).
 
 **Possible upstream fix.** Return a fixed limit on Windows (for example
 the size of the Cosmopolitan fd table), as POSIX requires a value or -1
@@ -2716,6 +2717,63 @@ object, the native NIF object of ex_pdfium has 3 undefined weak names:
 **Possible upstream fix.** objcopy could remove the group of a symbol
 that it makes local, or write a warning. The linker keeps one group of
 each name, so the fix is in the tool that makes the name local.
+
+### C78. `select()` refuses more than 1,024 fds
+
+**Status:** 4.0.2, and upstream `master` of 2026-11-19
+(`libc/calls/pselect.c`). The branch `fix/select-nfds` of
+sntran/cosmopolitan has the fix, for the release after 4.0.2-patched.8.
+
+**Symptom.** `max_fds` of `erlang:system_info(check_io)` was 1024, also
+with a limit of 20,000 open files (`ulimit -n`). Plain OTP takes the
+limit of open files: 1,048,576 on the host of issue 240. A socket above
+fd 1023 opened, but its `driver_select()` failed with "fd=1024 is larger
+than the largest allowed fd=1023". The socket got no events, and the
+caller got no error. Each open web page holds one websocket, so a node
+served about 1,000 pages.
+
+**Cause.**
+
+- ERTS uses its `select()` back-end (C3). It limits `max_fds` to
+  `FD_SETSIZE`, because its fd sets are `fd_set`. On macOS only,
+  `_DARWIN_UNLIMITED_SELECT` makes its sets grow with the largest fd.
+- `pselect()` of Cosmopolitan refuses `nfds` above `FD_SETSIZE` with
+  `EINVAL` on each system. The kernels of Linux, the BSDs and XNU take
+  larger sets, and Cosmopolitan gives them the sets of the caller. On
+  macOS arm64, Cosmopolitan calls the kernel (`svc`), not the `select()`
+  of libSystem, which has the limit.
+- On Windows, `sys_select_nt()` clears one `fd_set` (`FD_ZERO`).
+
+**Fix in sntran/cosmopolitan.** `pselect()` takes `nfds` above
+`FD_SETSIZE`, except on Windows. The copies of the sets for `--strace`
+stay only for `nfds` of `FD_SETSIZE` or less. The check C78 of
+`tool/cosmocc/check/fixes.c` puts a socket at fd 1100 and waits on it
+with `select()` and `pselect()`.
+
+**Change in BEAM.com.** `erl_poll.c` in
+`patches/otp/0001-cosmopolitan.patch`:
+
+- `_DARWIN_UNLIMITED_SELECT` also with Cosmopolitan: the fd sets of
+  macOS, which grow with the largest fd. Cosmopolitan has no `NFDBITS`
+  and no `fd_mask`, so `ERTS_FD_SIZE` counts words of `unsigned long`. A
+  set has the size of one `fd_set` or more, because the libc copies one
+  `fd_set`, and clears one on Windows.
+- `erts_poll_init()` calls `select()` one time, with `FD_SETSIZE + 1` as
+  `nfds` and no fd in the set. When `select()` refuses it (on Windows, or
+  with a libc without this fix), `max_fds` stays `FD_SETSIZE`. Else
+  `max_fds` is the limit of open files, as in plain OTP.
+- `tests/programs/fd_limit_check.erl` opens 1,100 UDP sockets and sends
+  one datagram to the socket with the highest fd. `tests/run.sh` raises
+  the soft limit of open files to 4096 for it.
+
+`select()` reads each fd of the set at each wait, in the kernel and in
+ERTS. With tens of thousands of connections, `epoll` or `kqueue` is
+faster. Plain OTP uses `epoll` on Linux and `kqueue` on macOS and the
+BSDs.
+
+**Possible upstream fix.** The same change of `pselect()`. Windows can
+keep the limit, or `sys_select_nt()` can clear `(nfds + 63) / 64` words
+in place of one `fd_set`.
 
 ## WAMR (WebAssembly Micro Runtime)
 

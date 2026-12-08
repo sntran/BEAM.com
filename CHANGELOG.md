@@ -5,6 +5,12 @@ notes of its release.
 
 ## Unreleased
 
+- A node keeps more than 1,024 files and sockets open (issue 240). The
+  limit is the limit of open files (`ulimit -n`), as in plain OTP.
+  Before, the limit of the poll set was 1,024, and a socket above fd 1023
+  got no events, with no error for the caller. Windows keeps the limit of
+  1,024. This needs the next cosmocc of sntran/cosmopolitan (C78 of
+  `docs/UPSTREAM.md`).
 - The NIF files of tailwind.com (`nifs+=tailwind`) are those of
   tailwind.com 0.6.2. Under Rosetta 2 (an x86_64 Linux container on
   Apple silicon), a build of CSS with a large plugin, such as daisyUI,

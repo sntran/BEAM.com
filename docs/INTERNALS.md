@@ -313,7 +313,7 @@ arguments and in a header that the compiler includes in each file
 | `--enable-static-nifs`, `--with-ssl`, `--disable-dynamic-ssl-lib` | The `crypto` and `asn1` NIFs and `libcrypto` are linked into the emulator. |
 | No `ERTS_LOW_WRITE` section | The APE linker script does not know this section. It made the PE `.data` section end after the file data, and `apelink` stopped with "PE SizeOfRawData overlaps end of image". |
 | No reserve-then-commit `mmap` | On Windows, `mmap(MAP_FIXED)` in a `PROT_NONE` reservation fails, and ERTS stopped at boot. |
-| `FD_SETSIZE` when `sysconf(_SC_OPEN_MAX)` fails | It fails with `EINVAL` on Windows. |
+| fd sets that grow with the largest fd, as on macOS | The limit of open files is the limit of plain OTP, not `FD_SETSIZE` (1024). When `select()` refuses a set above `FD_SETSIZE` (Windows), or `sysconf(_SC_OPEN_MAX)` fails (Windows), the limit is `FD_SETSIZE` (C15 and C78 of [`UPSTREAM.md`](UPSTREAM.md)). |
 | Native `cmsghdr` layout in `sys_uds.c` | Cosmopolitan does not convert control messages for BSD and XNU, so no port program could start on macOS and the BSDs. |
 | No forker on Windows | Cosmopolitan cannot pass fds on Windows. The spawn driver starts each port program itself with `posix_spawn()` (C16 of [`UPSTREAM.md`](UPSTREAM.md)). |
 | [`patches/otp/0001-cosmopolitan.patch`](../patches/otp/0001-cosmopolitan.patch) | The items above that need source changes, the multi-call hooks, the `_Float16` conversion, and `gethostbyname_r` in `erl_interface`. |
