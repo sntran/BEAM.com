@@ -175,7 +175,7 @@ native half of `beam.com`: see "Phoenix in one file" in
 Change the source of the dep in `mix.exs`, and run `mix.com deps.get`:
 
 ```elixir
-{:tailwind, github: "sntran/tailwind.com", tag: "v0.6.0", runtime: Mix.env() == :dev},
+{:tailwind, github: "sntran/tailwind.com", tag: "v0.6.2", runtime: Mix.env() == :dev},
 ```
 
 tailwind.com has the same application, the same module `Tailwind` and
@@ -217,11 +217,11 @@ curl -fo beam.com 'https://mkfifo.com/beam.com?nifs+=tailwind'
 ```
 
 This URL needs no build. The answer is at once the `beam.com` of `edge`
-with the NIF files of tailwind.com 0.6.0. It is not the `edge` file, so
+with the NIF files of tailwind.com 0.6.2. It is not the `edge` file, so
 `gh attestation verify` does not accept it.
 
 The project does not change: it has the dep of tailwind.com above, with
-the tag `v0.6.0`. After each compile, `beam.com mix` writes the NIF
+the tag `v0.6.2`. After each compile, `beam.com mix` writes the NIF
 files into `_build/ENV/lib/tailwind/priv`. Thus the watcher of
 `mix phx.server`, `mix assets.deploy` and `mix release` use
 the NIF. `mix.exs`, `mix.lock` and `deps/` do not change.
