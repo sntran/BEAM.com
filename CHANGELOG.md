@@ -9,8 +9,12 @@ notes of its release.
   limit is the limit of open files (`ulimit -n`), as in plain OTP.
   Before, the limit of the poll set was 1,024, and a socket above fd 1023
   got no events, with no error for the caller. Windows keeps the limit of
-  1,024. This needs the next cosmocc of sntran/cosmopolitan (C78 of
-  `docs/UPSTREAM.md`).
+  1,024 (C78 of `docs/UPSTREAM.md`).
+
+  The build uses cosmocc 4.0.2-patched.9 of sntran/cosmopolitan. Its
+  `select()` takes more than 1,024 fds on each system except Windows.
+  It also has the fixes of `slackmap()` of 4.0.2-patched.8 (C45). The
+  workaround of BEAM.com for C45 stays.
 - The NIF files of tailwind.com (`nifs+=tailwind`) are those of
   tailwind.com 0.6.2. Under Rosetta 2 (an x86_64 Linux container on
   Apple silicon), a build of CSS with a large plugin, such as daisyUI,

@@ -25,7 +25,7 @@ An item that is not a problem now says so in a line
 **Status: obsolete** (the part that needed it is not in BEAM.com now) or
 **Status: fixed upstream**. No item has been sent upstream yet.
 
-BEAM.com uses cosmocc 4.0.2-patched.7 of
+BEAM.com uses cosmocc 4.0.2-patched.9 of
 [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
 official cosmocc 4.0.2 with one commit for each fix of its
 [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md).
@@ -1318,7 +1318,9 @@ on each system, or a warning from cosmocc for `-fstack-protector*`.
 
 ### C45. Thread stacks with `MAP_GROWSDOWN` fail under Rosetta
 
-**Status:** 4.0.2.
+**Status:** 4.0.2. sntran/cosmopolitan 4.0.2-patched.8 fixes three faults
+of `slackmap()` (C45 of its `PATCHES.md`, sntran/tailwind.com issue 49).
+BEAM.com keeps the workaround below.
 
 **Symptom.** In a Linux container of Apple `container run --arch amd64`
 (Rosetta), an x86_64 ELF file of `--target x86_64-linux` stops with
@@ -2720,9 +2722,9 @@ each name, so the fix is in the tool that makes the name local.
 
 ### C78. `select()` refuses more than 1,024 fds
 
-**Status:** 4.0.2, and upstream `master` of 2026-11-19
-(`libc/calls/pselect.c`). The branch `fix/select-nfds` of
-sntran/cosmopolitan has the fix, for the release after 4.0.2-patched.8.
+**Status:** fixed in sntran/cosmopolitan 4.0.2-patched.9. Open in 4.0.2
+and in the branch master of 2026-11-19 (`libc/calls/pselect.c`), each
+system. Issue 240.
 
 **Symptom.** `max_fds` of `erlang:system_info(check_io)` was 1024, also
 with a limit of 20,000 open files (`ulimit -n`). Plain OTP takes the
