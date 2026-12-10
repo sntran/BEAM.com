@@ -51,10 +51,8 @@ on:
 permissions:
   contents: read
 
-env:
-  COSMOCC_VERSION: "4.0.2-patched.9"
-  OPENSSL_VERSION: "4.0.3"
-  EMSDK_VERSION: "6.0.10"
+# No env of versions here: the step "The versions of the commit" takes them
+# from the commit of the build.
 
 jobs:
   parts:
@@ -66,6 +64,22 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
+
+      # The versions of cosmocc, OpenSSL and emsdk of the commit of the
+      # build, from its scripts/steps.sh. custom-build-caches.yml runs this
+      # file of main for the commit of edge: with the versions of main, a
+      # new version on main gave a wrong SHA-256 of cosmocc until edge moved.
+      - name: The versions of the commit
+        run: |
+          for v in COSMOCC_VERSION OPENSSL_VERSION EMSDK_VERSION; do
+            value=$(sed -n "s/^$v=\${$v:-\(.*\)}\$/\1/p" scripts/steps.sh)
+            if [ -z "$value" ]; then
+              echo "scripts/steps.sh has no default of $v" >&2
+              exit 1
+            fi
+            echo "$v=$value" >> "$GITHUB_ENV"
+            echo "$v=$value"
+          done
 
       # The inputs of workflow_dispatch of custom-build.yml, as the form of
       # mkfifo.com sends them, with the default NIFs and each heavy NIF.

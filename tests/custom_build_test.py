@@ -426,6 +426,26 @@ class Source(unittest.TestCase):
         with open(os.path.join(HERE, "..", "scripts", "beam-fifo.py")) as f:
             self.assertIn(f'"GITHUB_REF": "{cb.TESTED_REF}"', f.read())
 
+    def test_the_parts_take_the_versions_of_the_commit_of_the_build(self):
+        """custom-build-parts.yml reads the versions of cosmocc, OpenSSL and
+        emsdk from the scripts/steps.sh of the commit that it builds, not
+        from its own env: custom-build-caches.yml runs the file of main for
+        the commit of edge, and the SHA-256 of cosmocc comes from that
+        commit."""
+        workflows = os.path.join(HERE, "..", ".github", "workflows")
+        with open(os.path.join(workflows, "custom-build-parts.yml")) as f:
+            text = f.read()
+        with open(os.path.join(HERE, "..", "scripts", "steps.sh")) as f:
+            steps = f.read()
+        head = text.split("\njobs:\n", 1)[0]
+        names = ("COSMOCC_VERSION", "OPENSSL_VERSION", "EMSDK_VERSION")
+        for name in names:
+            self.assertNotIn(f"  {name}:", head)
+            self.assertRegex(steps, rf"(?m)^{name}=\${{{name}:-[^}}]+}}$")
+        self.assertIn(f"for v in {' '.join(names)}; do", text)
+        self.assertLess(text.index("- name: The versions of the commit"),
+                        text.index("env.COSMOCC_VERSION"))
+
 
 class Put(Saved):
     def test_a_url_replaces_its_files_and_puts_its_facts_last(self):
