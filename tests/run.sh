@@ -689,6 +689,24 @@ if [ -d examples ]; then
     # Fewer pairs with a lower limit of open files (128 on OpenBSD).
     check beam.com '^fds_check: [0-9]* pairs, one message on each: ok$@@^fds_check: idle with [0-9]* sockets, [0-9]* ms of CPU in 3 s: ok$@@^fds_check: a reset while a send waits: .*: ok$@@^fds_check: ok$' \
         tests/programs/fds_check.erl
+    # More than 1,024 open files (C78): max_fds is the limit of open files,
+    # and a socket above fd 1023 gets its events. The soft limit goes to
+    # 4096 for this check, or to the hard limit when it is lower. With a
+    # limit of 1200 or less, the check prints "skip".
+    nofile=$(ulimit -S -n)
+    want=4096
+    hard=$(ulimit -H -n)
+    if [ "$hard" != unlimited ] && [ "$hard" -lt 4096 ]; then want=$hard; fi
+    ulimit -S -n "$want" 2>/dev/null || true
+    now=$(ulimit -S -n)
+    if [ "$now" != unlimited ] && [ "$now" -le 1200 ]; then
+        check beam.com "^fd_limit_check: the limit of open files is $now: skip\$@@^fd_limit_check: skip\$" \
+            tests/programs/fd_limit_check.erl
+    else
+        check beam.com '^fd_limit_check: max_fds [0-9]*, the limit of open files [0-9]*: ok$@@^fd_limit_check: 1100 sockets, a datagram to fd [0-9]*: ok$@@^fd_limit_check: ok$' \
+            tests/programs/fd_limit_check.erl
+    fi
+    ulimit -S -n "$nofile" 2>/dev/null || true
     # The close of a written file does not wait for the disk (C64), and
     # the close of a socket with a linger ends the connection (C65).
     check beam.com '^close_check: close of a written file, median [0-9]* us: ok$@@^close_check: close with a linger, .*: ok$@@^close_check: ok$' \
