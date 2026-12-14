@@ -124,7 +124,7 @@ concurrency:
 # their commits.
 env:
   COSMOCC_VERSION: "4.0.2-patched.9"
-  OPENSSL_VERSION: "4.0.3"
+  OPENSSL_VERSION: "4.0.4"
   EMSDK_VERSION: "6.0.10"
 
 jobs:

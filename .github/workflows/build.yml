@@ -48,7 +48,7 @@ permissions:
 env:
   OTP_VERSION: "29.1.2"
   COSMOCC_VERSION: "4.0.2-patched.9"
-  OPENSSL_VERSION: "4.0.3"
+  OPENSSL_VERSION: "4.0.4"
   EMSDK_VERSION: "6.0.10"
 
 # The Linux jobs name their image (ubuntu-26.04), not ubuntu-latest: that
