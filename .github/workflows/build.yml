@@ -809,10 +809,14 @@ jobs:
     timeout-minutes: ${{ matrix.timeout || 25 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Only the artifacts of the jobs of needs. pages-app runs at the same
+      # time and uploads site-*: a download of all the artifacts found
+      # site-worker in the list, and then "No artifacts found for ID".
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           path: bin
           merge-multiple: true
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,ape-loader,examples,store_nifs}"
 
       - name: Run (Unix)
         if: runner.os != 'Windows'
@@ -894,10 +898,14 @@ jobs:
           - { name: OpenBSD 7.3 through sh, vm: openbsd, runner: sh }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Only the artifacts of the jobs of needs. pages-app runs at the same
+      # time and uploads site-*: a download of all the artifacts found
+      # site-worker in the list, and then "No artifacts found for ID".
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           path: bin
           merge-multiple: true
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,ape-loader,examples,store_nifs}"
 
       # The packages of QEMU for the VM actions, with time limits: when the
       # Ubuntu archives do not answer, the job stops before its own limit,
@@ -1008,10 +1016,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Only the artifacts of the jobs of needs. pages-app runs at the same
+      # time and uploads site-*: a download of all the artifacts found
+      # site-worker in the list, and then "No artifacts found for ID".
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           path: bin
           merge-multiple: true
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,ape-loader,examples,store_nifs}"
 
       # QEMU with time limits, as in the job test-bsd. virtme-ng 1.42 from
       # its wheel, with its SHA-256, and its two dependencies from Ubuntu.
