@@ -256,6 +256,85 @@ class CodeFlags(unittest.TestCase):
         self.assertEqual(cb.issue("")["debug_info"], False)
 
 
+
+class OpenSSLVersions(unittest.TestCase):
+    """The choice of the version of OpenSSL (OPENSSL_VERSIONS)."""
+
+    def test_the_default_is_in_the_table(self):
+        default = cb.defaults()
+        self.assertEqual(cb.OPENSSL_VERSIONS[default["OPENSSL_VERSION"]], default["OPENSSL_COMMIT"])
+        self.assertIn("3.5.10", cb.OPENSSL_VERSIONS)
+
+    def test_a_query_with_another_version(self):
+        env = inputs(["openssl_version: 3.5.10"])
+        self.assertEqual(env["INPUT_OPENSSL_VERSION"], "3.5.10")
+        settings = build_settings(["openssl_version: 3.5.10"])
+        self.assertEqual((settings["OPENSSL_VERSION"], settings["OPENSSL_COMMIT"]),
+                         ("3.5.10", cb.OPENSSL_VERSIONS["3.5.10"]))
+
+    def test_the_default_keeps_the_key(self):
+        # As VIX_PARTS: the default version is not in the settings, so the
+        # KEY of the builds of before stays the same.
+        default = cb.defaults()["OPENSSL_VERSION"]
+        for lines in (["hex: 1"], [f"openssl_version: {default}"]):
+            self.assertNotIn("OPENSSL_VERSION", build_settings(lines))
+        a = cb.key(build_settings(["hex: 1"]), "s")
+        b = cb.key(build_settings(["hex: 1", "openssl_version: 3.5.10"]), "s")
+        self.assertNotEqual(a, b)
+
+    def test_an_unknown_version_is_refused(self):
+        with self.assertRaisesRegex(SystemExit, "Not a version of OpenSSL"):
+            build_settings(["openssl_version: 3.0.1"])
+        with self.assertRaisesRegex(SystemExit, "Not a value"):
+            inputs(["openssl_version: 3.5;"])
+
+    def test_an_empty_input_is_the_default(self):
+        # A confirm link of before the choice sends no openssl_version.
+        env = dict(cb.URL_DEFAULTS, INPUT_URL="")
+        env.pop("INPUT_OPENSSL_VERSION")
+        self.assertNotIn("OPENSSL_VERSION", cb.settings(cb.dispatch(env)))
+
+    def test_an_issue_with_the_dropdown(self):
+        body = "### OpenSSL version\n\n3.5.10 (long-term support, until April 2030)\n"
+        self.assertEqual(cb.settings(cb.issue(body))["OPENSSL_VERSION"], "3.5.10")
+        self.assertNotIn("OPENSSL_VERSION", cb.settings(cb.issue("")))
+
+    def test_the_forms_and_the_envelopes_have_each_version(self):
+        root = os.path.join(HERE, "..")
+
+        def read(*path):
+            with open(os.path.join(root, *path)) as f:
+                return f.read()
+        page = read("priv", "seeds", "beam.com", "1-page.answer.eml")
+        template = read(".github", "ISSUE_TEMPLATE", "custom_build.yml")
+        default = cb.defaults()["OPENSSL_VERSION"]
+        for v in cb.OPENSSL_VERSIONS:
+            selected = " selected" if v == default else ""
+            self.assertIn(f'<option value="{v}"{selected}>{v}', page)
+            self.assertIn(f"        - {v} (", template)
+        self.assertIn(f"        - {default} (default)", template)
+        for name in ("2-request.eml", "3-confirm.eml", "4-start.eml"):
+            self.assertIn("\nopenssl_version: ^(?<openssl_version>|", read("priv", "seeds", "beam.com", name), name)
+        self.assertIn("&openssl_version=$openssl_version&", read("priv", "seeds", "beam.com", "2-request.email.eml"))
+        self.assertIn('name="openssl_version" value="$openssl_version"', read("priv", "seeds", "beam.com", "3-confirm.answer.eml"))
+        self.assertIn('"openssl_version": "$openssl_version"', read("priv", "seeds", "beam.com", "4-start.github.eml"))
+        for name in ("27-query-build.eml", "28-query.eml", "30-query-bad.eml",
+                     "32-query-refused.eml", "33-query-not-yet.eml", "34-query-page.eml"):
+            self.assertIn("|openssl_version|", read("priv", "seeds", "beam.com", name), name)
+        workflow = read(".github", "workflows", "custom-build.yml")
+        self.assertIn("INPUT_OPENSSL_VERSION: ${{ inputs.openssl_version }}", workflow)
+        self.assertNotIn("\n  OPENSSL_VERSION:", workflow.split("\njobs:\n", 1)[0])
+
+    def test_the_versions_workflow_has_each_version(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cb.main(["custom_build.py", "versions"])
+        data = cb.json.loads(out.getvalue())
+        others = [p["openssl"] for p in data["pairs"] if p["openssl"] != data["default_openssl"]]
+        self.assertEqual(sorted(others), sorted(v for v in cb.OPENSSL_VERSIONS if v != data["default_openssl"]))
+        self.assertTrue(all("openssl_commit" in p for p in data["pairs"]))
+
+
 class FormNames(unittest.TestCase):
     def test_a_get_of_the_form_gives_the_inputs_of_the_email_path(self):
         # The fields of 1-page.answer.eml, as a browser sends them, and the

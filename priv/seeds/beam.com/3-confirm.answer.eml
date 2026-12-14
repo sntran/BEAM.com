@@ -11,6 +11,7 @@ Cache-Control: no-store
 <table class="v$elixir_version">
 <tr><th>Email</th><td>$email</td></tr>
 <tr><th>Erlang/OTP</th><td>$otp_version</td></tr>
+<tr><th>OpenSSL</th><td>$openssl_version</td></tr>
 <tr><th>Default OTP applications that stay</th><td>$k_parsetools $k_asn1 $k_public_key $k_ssl $k_inets $k_ssh $k_xmerl $k_runtime_tools $k_tools $k_syntax_tools</td></tr>
 <tr><th>More OTP applications</th><td>$apps $a_mnesia $a_os_mon $a_eldap $a_ftp $a_tftp $a_diameter $a_eunit $a_common_test $a_edoc</td></tr>
 <tr><th>Elixir</th><td>$elixir_version</td></tr>
@@ -39,6 +40,7 @@ Cache-Control: no-store
 <input type="hidden" name="debug_info" value="$debug_info">
 <input type="hidden" name="otp_docs" value="$otp_docs">
 <input type="hidden" name="otp_version" value="$otp_version">
+<input type="hidden" name="openssl_version" value="$openssl_version">
 <input type="hidden" name="elixir_version" value="$elixir_version">
 <input type="hidden" name="nifs" value="$dnifs $dnif1 $dnif2 $dnif3 $nif1 $nif2 $nif3 $nif4 $nif5 $nif6 $nif7 $nif8 $nif9">
 <input type="hidden" name="code" value="$code">

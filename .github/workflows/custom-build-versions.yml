@@ -3,7 +3,8 @@ name: Versions of the custom builds
 # Each pair of an Erlang/OTP version and an Elixir version that a custom
 # build can use (OTP_VERSIONS and ELIXIR_VERSIONS of
 # scripts/custom_build.py), except the pair of the defaults, which
-# build.yml tests. Each job builds beam.com with the default choices of a
+# build.yml tests. Also each other version of OpenSSL (OPENSSL_VERSIONS),
+# with the default OTP and Elixir. Each job builds beam.com with the default choices of a
 # custom build and runs the step test. Run it when a version goes into a
 # table, or when a patch of OTP or Elixir changes.
 #
@@ -19,6 +20,7 @@ on:
       - tests/custom_build_test.py
       - patches/otp/**
       - patches/elixir/**
+      - patches/openssl/**
       - .github/workflows/custom-build-versions.yml
   pull_request:
     paths:
@@ -26,6 +28,7 @@ on:
       - tests/custom_build_test.py
       - patches/otp/**
       - patches/elixir/**
+      - patches/openssl/**
       - .github/workflows/custom-build-versions.yml
   workflow_dispatch:
 
@@ -67,13 +70,13 @@ jobs:
       # lines of an earlier patch (0006 changes lines of 0001).
       - name: The patches
         run: |
-          python3 -I -c 'import json; d = json.load(open("versions.json")); [print("otp", v, c) for v, c in d["otp"].items()]; [print("elixir", v, c) for v, c in d["elixir"].items()]' |
+          python3 -I -c 'import json; d = json.load(open("versions.json")); [print(kind, v, c) for kind in ("otp", "elixir", "openssl") for v, c in d[kind].items()]' |
           while read -r kind v c; do
-            if [ "$kind" = otp ]; then
-              url=https://github.com/erlang/otp.git tag=OTP-$v patches=patches/otp
-            else
-              url=https://github.com/elixir-lang/elixir.git tag=v$v patches=patches/elixir
-            fi
+            case $kind in
+              otp) url=https://github.com/erlang/otp.git tag=OTP-$v patches=patches/otp ;;
+              elixir) url=https://github.com/elixir-lang/elixir.git tag=v$v patches=patches/elixir ;;
+              *) url=https://github.com/openssl/openssl.git tag=openssl-$v patches=patches/openssl ;;
+            esac
             git clone -q --depth 1 --branch "$tag" "$url" "src-$tag"
             [ "$(git -C "src-$tag" rev-parse HEAD)" = "$c" ] || { echo "$tag is not the commit $c" >&2; exit 1; }
             for p in "$patches"/*.patch; do
@@ -84,7 +87,7 @@ jobs:
           done
 
   build:
-    name: OTP ${{ matrix.otp }}, Elixir ${{ matrix.elixir }}
+    name: OTP ${{ matrix.otp }}, Elixir ${{ matrix.elixir }}, OpenSSL ${{ matrix.openssl }}
     needs: pairs
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -97,6 +100,8 @@ jobs:
       OTP_COMMIT: ${{ matrix.otp_commit }}
       ELIXIR_VERSION: ${{ matrix.elixir }}
       ELIXIR_COMMIT: ${{ matrix.elixir_commit }}
+      OPENSSL_VERSION: ${{ matrix.openssl }}
+      OPENSSL_COMMIT: ${{ matrix.openssl_commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -202,6 +207,9 @@ jobs:
           build/beam.com -noshell -eval 'io:format("~s~n", [erlang:system_info(otp_release)]), halt().'
           unzip -p build/beam.com licenses/NOTICE | grep -q "^Erlang/OTP $OTP_VERSION ("
           unzip -p build/beam.com licenses/NOTICE | grep -q "^Elixir $ELIXIR_VERSION ("
+          unzip -p build/beam.com licenses/NOTICE | grep -q "^OpenSSL $OPENSSL_VERSION ("
+          build/beam.com -noshell -eval '[{_, _, V}] = crypto:info_lib(), io:format("~s~n", [V]), halt().' | tee openssl.txt
+          grep -q "^OpenSSL $OPENSSL_VERSION " openssl.txt
           build/beam.com elixir -e 'IO.puts(System.version())' | tee elixir.txt
           grep -qx "$ELIXIR_VERSION" elixir.txt
 

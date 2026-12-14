@@ -21,6 +21,15 @@ body:
       default: 0
     validations:
       required: true
+  - type: dropdown
+    id: openssl_version
+    attributes:
+      label: OpenSSL version
+      description: The OpenSSL of the crypto NIF (libcrypto; OPENSSL_VERSIONS of scripts/custom_build.py). 3.5 is the long-term support release of OpenSSL.
+      options:
+        - 4.0.4 (default)
+        - 3.5.10 (long-term support, until April 2030)
+      default: 0
   - type: checkboxes
     id: otp_omit
     attributes:
