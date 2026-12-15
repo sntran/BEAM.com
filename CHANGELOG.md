@@ -11,6 +11,9 @@ notes of its release.
   `patches/elixir/0001-mix-lock-port-file.patch` applies only to Elixir
   1.20 and earlier, because Elixir 1.21 has the same fix. A patch can now
   name the last version that needs it (`Until:` in `patches/README.md`).
+  `beam.com --version` and `--help` find the version of Elixir also when
+  it has a suffix: before, the directory `elixir-1.21.0-rc.0` gave no
+  Elixir line.
 - The module `socket` works (issue 246). Before, the build had no socket
   NIF, and `socket:open(inet, stream, tcp)` gave `{error, {invalid,
   {protocol, tcp}}}`. Thus `gen_tcp` and `gen_udp` with
