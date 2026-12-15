@@ -133,6 +133,15 @@ ELIXIR_VERSIONS = {
     "1.20.5": "4a28692668bef879029291b7ff329a84a1f933bb",
     "1.20.4": "759443e724f55bf58e71c0603644e99058918d52",
 }
+# The versions of OpenSSL (libcrypto of the crypto NIF), with the commit of
+# each tag. The patches of patches/openssl apply to each. 3.5 is the
+# long-term support release of OpenSSL (until 2030-04-08). A build with
+# the default version has no OPENSSL_VERSION in its settings, so its KEY
+# stays the same.
+OPENSSL_VERSIONS = {
+    "4.0.4": "17b1bb350226597ba99c8670164dc63576f0d715",
+    "3.5.10": "938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
+}
 # The paths of the repository that do not change the file of a build:
 # the documents, the tests, the workflows, the Mix project of the tests,
 # and the envelopes of the FIFO. A change of another path makes a new
@@ -188,7 +197,7 @@ URL_PREFIX = "beam-u."
 # NAME+=VALUE adds to the defaults and NAME-=VALUE takes from them: in a
 # query, "+" is a space, so apps+= is the field "apps ". omit is the older
 # name of apps-=.
-QUERY_SHORT = ("otp_version", "elixir_version", "apps", "apps ", "apps+", "apps-", "omit",
+QUERY_SHORT = ("otp_version", "elixir_version", "openssl_version", "apps", "apps ", "apps+", "apps-", "omit",
                "hex", "rebar3", "jit", "sqlite", "wasm", "debug_info", "otp_docs", "nifs",
                "nifs ", "nifs+", "nifs-")
 QUERY_FORM = re.compile(r"otp|dnifs|dnif[1-3]|nif[1-9]|k_[a-z0-9_]{1,64}|a_[a-z0-9_]{1,64}")
@@ -237,6 +246,8 @@ def issue(body):
         "otp_version": choice("Erlang/OTP version", "").split()[:1],
         "elixir_version": [] if choice("Elixir version", "").startswith("None")
                           else choice("Elixir version", "").split()[:1],
+        # "4.0.4 (default)": the first word.
+        "openssl_version": choice("OpenSSL version", "").split()[:1],
         "reply": "",
     }
 
@@ -248,7 +259,7 @@ URL_DEFAULTS = {
     "INPUT_ELIXIR": "1", "INPUT_JIT": "1", "INPUT_SQLITE": "1", "INPUT_WASM": "1",
     "INPUT_DEBUG_INFO": "0", "INPUT_OTP_DOCS": "0",
     "INPUT_NIFS": "", "INPUT_OTP_VERSION": "", "INPUT_ELIXIR_VERSION": "",
-    "INPUT_REPLY": "",
+    "INPUT_OPENSSL_VERSION": "", "INPUT_REPLY": "",
 }
 
 
@@ -310,6 +321,9 @@ def query_inputs(digest, query):
     otp = one("otp_version")
     if otp:
         env["INPUT_OTP_VERSION"] = otp
+    openssl = one("openssl_version")
+    if openssl:
+        env["INPUT_OPENSSL_VERSION"] = openssl
     # As in the form: an empty elixir_version (or "none") is no Elixir.
     elixir = one("elixir_version")
     if elixir is not None:
@@ -423,6 +437,8 @@ def dispatch(env):
     choices["nifs"] = [w for w in words if w != "default" and w not in DEFAULT_NIFS]
     choices["otp_version"] = env.get("INPUT_OTP_VERSION", "").split()
     choices["elixir_version"] = env.get("INPUT_ELIXIR_VERSION", "").split()
+    # Empty (also from a confirm link of before the choice): the default.
+    choices["openssl_version"] = env.get("INPUT_OPENSSL_VERSION", "").split()
     choices["reply"] = reply
     # Without Elixir, the form of mkfifo.com hides Hex and the NIFs (a rule
     # of CSS), but their fields still send their values. So the build
@@ -467,18 +483,22 @@ def needed(names):
 
 def defaults(root=None):
     """The default versions of scripts/steps.sh: {"OTP_VERSION": ...,
-    "OTP_COMMIT": ..., "ELIXIR_VERSION": ..., "ELIXIR_COMMIT": ...}. Each
-    must be in OTP_VERSIONS or ELIXIR_VERSIONS, with the same commit."""
+    "OTP_COMMIT": ..., "ELIXIR_VERSION": ..., "ELIXIR_COMMIT": ...,
+    "OPENSSL_VERSION": ..., "OPENSSL_COMMIT": ...}. Each must be in
+    OTP_VERSIONS, ELIXIR_VERSIONS or OPENSSL_VERSIONS, with the same
+    commit."""
     root = root or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
     with open(os.path.join(root, "scripts", "steps.sh")) as f:
         text = f.read()
     out = {}
-    for name in ("OTP_VERSION", "OTP_COMMIT", "ELIXIR_VERSION", "ELIXIR_COMMIT"):
+    for name in ("OTP_VERSION", "OTP_COMMIT", "ELIXIR_VERSION", "ELIXIR_COMMIT",
+                 "OPENSSL_VERSION", "OPENSSL_COMMIT"):
         found = re.search(rf"^{name}=\${{{name}:-([0-9a-f.]+)}}$", text, flags=re.M)
         if not found:
             fail(f"No default {name} in scripts/steps.sh")
         out[name] = found.group(1)
-    for kind, table in (("OTP", OTP_VERSIONS), ("ELIXIR", ELIXIR_VERSIONS)):
+    for kind, table in (("OTP", OTP_VERSIONS), ("ELIXIR", ELIXIR_VERSIONS),
+                        ("OPENSSL", OPENSSL_VERSIONS)):
         if table.get(out[f"{kind}_VERSION"]) != out[f"{kind}_COMMIT"]:
             fail(f"The default {kind}_VERSION of scripts/steps.sh is not in the table, "
                  "or has another commit")
@@ -544,6 +564,8 @@ def settings(choices, default=None):
     otp = version(choices.get("otp_version", []), OTP_VERSIONS, default["OTP_VERSION"], "OTP")
     elixir = version(choices.get("elixir_version", []), ELIXIR_VERSIONS,
                      default["ELIXIR_VERSION"], "Elixir")
+    openssl = version(choices.get("openssl_version", []), OPENSSL_VERSIONS,
+                      default["OPENSSL_VERSION"], "OpenSSL")
     # Without Elixir, the version of Elixir changes nothing (the form has
     # no script that turns off its list). The default keeps one KEY.
     if not choices["elixir"]:
@@ -564,6 +586,11 @@ def settings(choices, default=None):
         "WASM": one(choices["wasm"]),
         "EXTRA_NIFS": " ".join(nifs),
     }
+    # Only with another version than the default: the KEY of a build with
+    # the default OpenSSL stays the same.
+    if openssl != default["OPENSSL_VERSION"]:
+        env["OPENSSL_VERSION"] = openssl
+        env["OPENSSL_COMMIT"] = OPENSSL_VERSIONS[openssl]
     # Only with a part: the KEY of a build with no part stays the same.
     if parts:
         env["VIX_PARTS"] = " ".join(parts)
@@ -987,7 +1014,7 @@ def notify(status, reason=""):
         return
     run = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     names = ("OTP_VERSION", "OTP_APPS", "OTP_OMIT", "HEX", "REBAR3", "ELIXIR",
-             "ELIXIR_VERSION", "JIT", "SQLITE", "WASM", "NIFS_OMIT", "EXTRA_NIFS", "VIX_PARTS",
+             "ELIXIR_VERSION", "OPENSSL_VERSION", "JIT", "SQLITE", "WASM", "NIFS_OMIT", "EXTRA_NIFS", "VIX_PARTS",
              "FILE_NIFS", "DEBUG_INFO", "OTP_DOCS")
     body = {
         "status": status,
@@ -1028,12 +1055,21 @@ def main(argv):
         sys.exit(0 if exists() else 1)
     if command == "versions" and len(argv) == 2:
         default = defaults()
-        pairs = [{"otp": o, "otp_commit": oc, "elixir": e, "elixir_commit": ec}
+        # Each pair of OTP and Elixir with the default OpenSSL, and each
+        # other OpenSSL with the default OTP and Elixir.
+        ssl = {"openssl": default["OPENSSL_VERSION"], "openssl_commit": default["OPENSSL_COMMIT"]}
+        pairs = [dict(ssl, otp=o, otp_commit=oc, elixir=e, elixir_commit=ec)
                  for o, oc in OTP_VERSIONS.items() for e, ec in ELIXIR_VERSIONS.items()
                  if (o, e) != (default["OTP_VERSION"], default["ELIXIR_VERSION"])]
+        pairs += [{"otp": default["OTP_VERSION"], "otp_commit": default["OTP_COMMIT"],
+                   "elixir": default["ELIXIR_VERSION"], "elixir_commit": default["ELIXIR_COMMIT"],
+                   "openssl": v, "openssl_commit": c}
+                  for v, c in OPENSSL_VERSIONS.items() if v != default["OPENSSL_VERSION"]]
         print(json.dumps({"otp": OTP_VERSIONS, "elixir": ELIXIR_VERSIONS,
+                          "openssl": OPENSSL_VERSIONS,
                           "default_otp": default["OTP_VERSION"],
-                          "default_elixir": default["ELIXIR_VERSION"], "pairs": pairs}))
+                          "default_elixir": default["ELIXIR_VERSION"],
+                          "default_openssl": default["OPENSSL_VERSION"], "pairs": pairs}))
         return
     if command == "today" and len(argv) == 2:
         print(today())
@@ -1104,6 +1140,12 @@ def main(argv):
     if argv[1] == "issue":
         env = settings(choices)
     out = dict(env, KEY=key(env, source(commit)))
+    # The OpenSSL of the build, also the default: the keys of the caches of
+    # custom-build.yml use it. After the KEY, which has it only for another
+    # version.
+    default = defaults()
+    out.setdefault("OPENSSL_VERSION", default["OPENSSL_VERSION"])
+    out.setdefault("OPENSSL_COMMIT", default["OPENSSL_COMMIT"])
     if choices["reply"]:
         out["REPLY"] = choices["reply"]
     if "GITHUB_ENV" in os.environ:

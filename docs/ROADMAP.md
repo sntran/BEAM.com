@@ -106,9 +106,11 @@ WAMR 2.4.5, emsdk 6.0.10).
   Take the next cosmocc release when it comes, run the stress tests
   again (C25 in [`UPSTREAM.md`](UPSTREAM.md)), and remove the wrap of
   `memchr()`. C25 and C26 are candidates to send upstream.
-- **OpenSSL 4.1** comes in October 2026. It is a feature release with
-  short support, not a long-term support release. Stay on the 4.0
-  releases and take their security fixes.
+- **OpenSSL:** the default is 4.0, which has support until 2027-05-14. A
+  custom build can choose 3.5, the long-term support release (until
+  2030-04-08). 4.1 is a feature release with short support. The next
+  long-term support release comes in April 2027: move the default to it,
+  or to 3.5, before May 2027.
 - **OpenBSD 7.4 and later** accept system calls only from the places
   that the kernel records (`pinsyscalls`). This needs a change in
   Cosmopolitan itself (C14). CI stays on OpenBSD 7.3 until then.
