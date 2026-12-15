@@ -1056,7 +1056,13 @@ time.sleep(120)' "$claims/in/srv.sock" &
         if [ "$os" = linux ]; then
             supervisor='the supervisor checks the calls@@'
         fi
-        check sandbox_none.com "${supervisor}"'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg 127.0.0.1: error eacces@@done' \
+        # sendmsg needs the promise sendfd of pledge() on Linux, which
+        # only --allow-run gives (docs/SANDBOX.md).
+        msgerr=eacces
+        if [ "$os" = linux ]; then
+            msgerr=eperm
+        fi
+        check sandbox_none.com "${supervisor}"'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg 127.0.0.1: error '"$msgerr"'@@done' \
             connect a.test.example "$tcp" connect big.test.example "$tcp" \
             connect alias.test.example "$tcp" connect test.example "$tcp" \
             connect other.example "$tcp" connect a.test.example "$dns" \

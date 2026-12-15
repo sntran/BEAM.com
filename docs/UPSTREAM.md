@@ -2803,6 +2803,11 @@ failed. With the NIF, the compile and the boot failed:
   `msg_controllen` and `msg_flags` into the copy. The NIF always gives
   `recvmsg()` an address and a control buffer, so it read a control
   buffer that the kernel did not write.
+- On the BSDs and XNU, `recvmsg()` converts the address buffer to the BSD
+  layout as an input address, before the call. For `recvmsg()` this
+  buffer is output only. The NIF gives a buffer of zeros (`AF_UNSPEC`),
+  so each `socket:recvmsg/2` failed with `{error, epfnosupport}`, and
+  the kernel got no call.
 - On Windows, `recvmsg()` and `sendmsg()` refuse a call with a control
   buffer (`EINVAL`). Thus each `socket:recvmsg/2` failed.
 
@@ -2815,7 +2820,11 @@ failed. With the NIF, the compile and the boot failed:
   `sysconf()` fails. Its `recvmsg()` and `sendmsg()` give the BSD and
   XNU kernels a control buffer in the native layout, as `sys_uds.c` does
   (C17). `recvmsg()` reads the native entries until an entry of length
-  0, and writes them in the Linux layout. When the call has an address,
+  0, and writes them in the Linux layout. It gives the libc an address
+  buffer with the family of the socket (from `getsockname()`), and for
+  `AF_UNIX` a path of 103 bytes, the longest path of the BSD layout. The
+  libc converts that buffer, and then it writes the address of the
+  kernel back. When the call has an address,
   the flags of the message (`MSG_TRUNC`, `MSG_CTRUNC`) are lost, and
   `msg_flags` is 0. On Windows, `recvmsg()` gets no control buffer and
   gives no control message, and `sendmsg()` with a control message
@@ -2834,7 +2843,14 @@ than plain OTP on Linux, for example no `{ip, recvtos}`, `{ip, pktinfo}`,
 
 **Possible upstream fix.** `_SC_IOV_MAX` in `sysconf()`, the names
 `IPPROTO_IGMP` and `ifr_mtu`, and the change of C17, which also copies
-back `msg_controllen` and `msg_flags`.
+back `msg_controllen` and `msg_flags`. `recvmsg()` must not convert the
+address buffer before the call: it can give the kernel a buffer of
+`sizeof(union sockaddr_storage_bsd)` bytes.
+
+On Linux, the `pledge()` of Cosmopolitan puts `sendmsg` under the
+promise `sendfd` and `recvmsg` under `recvfd`. Under `--allow-net`
+without `--allow-run`, these calls of the NIF thus give `eperm`
+(`docs/SANDBOX.md`). This is not a fault.
 
 ## WAMR (WebAssembly Micro Runtime)
 

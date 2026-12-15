@@ -16,7 +16,10 @@ NIF now; before, the configure step had --disable-esock.
    messages in the layout of each system. On the BSDs and XNU, the libc
    gives the control data to the kernel in the Linux layout, and for a
    call with an address it does not give back msg_controllen and
-   msg_flags. On Windows, the libc refuses a call with a control buffer.
+   msg_flags. Its recvmsg() also converts the address buffer as an input
+   address, so a buffer of zeros fails with EPFNOSUPPORT. The NIF gives it
+   a buffer with the family of the socket. On Windows, the libc refuses a
+   call with a control buffer.
    See C17 and C79 of docs/UPSTREAM.md.
 
 diff --git a/erts/emulator/nifs/common/prim_socket_nif.c b/erts/emulator/nifs/common/prim_socket_nif.c
@@ -38,7 +41,7 @@ diff --git a/erts/emulator/nifs/common/prim_socket_nif.c b/erts/emulator/nifs/co
 diff --git a/erts/emulator/nifs/unix/unix_socket_syncio.c b/erts/emulator/nifs/unix/unix_socket_syncio.c
 --- a/erts/emulator/nifs/unix/unix_socket_syncio.c
 +++ b/erts/emulator/nifs/unix/unix_socket_syncio.c
-@@ -235,16 +235,192 @@
+@@ -235,16 +235,229 @@
  #define sock_ensure_peers(e)                                    \
      if (ctrl.sctp.getpaddrs == NULL)                            \
          return enif_raise_exception((e), MKA((e), "notsup"));
@@ -53,12 +56,16 @@ diff --git a/erts/emulator/nifs/unix/unix_socket_syncio.c b/erts/emulator/nifs/u
 + * alignment) or 16 (the BSDs, 8-byte alignment). For a call with an
 + * address, the libc gives the kernel a copy of struct msghdr and copies
 + * back only the address. Thus the kernel writes msg_controllen and
-+ * msg_flags into the copy. On Windows, the libc refuses each recvmsg()
-+ * and sendmsg() with a control buffer (EINVAL).
++ * msg_flags into the copy. Also, recvmsg() of the libc converts the
++ * address buffer as an input address: a buffer of zeros (AF_UNSPEC)
++ * gives EPFNOSUPPORT, and the call does not occur. On Windows, the libc
++ * refuses each recvmsg() and sendmsg() with a control buffer (EINVAL).
 + *
 + * On the BSDs and XNU, these functions give the kernel a control buffer
 + * in the native layout, full of zeros. recvmsg() reads its entries until
-+ * an entry of length 0, and writes them in the Linux layout. When the
++ * an entry of length 0, and writes them in the Linux layout. recvmsg()
++ * gives the libc an address buffer with the family of the socket (from
++ * getsockname()), and copies the address that it gets back. When the
 + * call has an address, the flags of the message (MSG_TRUNC, MSG_CTRUNC)
 + * are lost, and msg_flags is 0. On Windows, recvmsg() gets no control
 + * buffer and gives no control message.
@@ -77,9 +84,33 @@ diff --git a/erts/emulator/nifs/unix/unix_socket_syncio.c b/erts/emulator/nifs/u
 +    return (__hostos & ESSIO_HOSTXNU) ? 4 : 8;
 +}
 +
++/* An address buffer that the libc of the BSDs and XNU takes for recvmsg():
++ * the family of the socket FD. For AF_UNIX, a path of 103 bytes (the
++ * longest path of the BSD layout), so the kernel can write a full path.
++ * Gives the size of the buffer. */
++static socklen_t essio_cosmo_name(int fd, struct sockaddr_storage* name)
++{
++    struct sockaddr_storage self;
++    socklen_t               len = sizeof(self);
++
++    sys_memzero((char*) name, sizeof(*name));
++    if (getsockname(fd, (struct sockaddr*) &self, &len) != 0 ||
++        len < sizeof(self.ss_family))
++        self.ss_family = AF_INET6;
++    if (self.ss_family == AF_UNIX) {
++        struct sockaddr_un* un = (struct sockaddr_un*) name;
++        un->sun_family = AF_UNIX;
++        memset(un->sun_path, 'x', 103);
++        return sizeof(*un);
++    }
++    name->ss_family = self.ss_family == AF_INET ? AF_INET : AF_INET6;
++    return sizeof(*name);
++}
++
 +static ssize_t essio_cosmo_recvmsg(int fd, struct msghdr* msg, int flags)
 +{
 +    struct msghdr m = *msg;
++    struct sockaddr_storage name;
 +    size_t        size = msg->msg_controllen, natlen, out = 0;
 +    size_t        hdr = essio_cmsg_hdrlen(), align = essio_cmsg_align();
 +    char         *nat = NULL, *p;
@@ -109,6 +140,10 @@ diff --git a/erts/emulator/nifs/unix/unix_socket_syncio.c b/erts/emulator/nifs/u
 +    m.msg_control    = nat;
 +    m.msg_controllen = size;
 +    m.msg_flags      = 0;
++    if (msg->msg_name != NULL) {
++        m.msg_name    = &name;
++        m.msg_namelen = essio_cosmo_name(fd, &name);
++    }
 +    res = recvmsg(fd, &m, flags);
 +    if (res < 0) {
 +        save = errno;
@@ -116,7 +151,12 @@ diff --git a/erts/emulator/nifs/unix/unix_socket_syncio.c b/erts/emulator/nifs/u
 +        errno = save;
 +        return res;
 +    }
-+    msg->msg_namelen = m.msg_namelen;
++    if (msg->msg_name != NULL) {
++        size_t n = m.msg_namelen < msg->msg_namelen ? m.msg_namelen
++                                                    : msg->msg_namelen;
++        memcpy(msg->msg_name, &name, n);
++        msg->msg_namelen = m.msg_namelen;
++    }
 +    if (msg->msg_name == NULL) {
 +        /* The kernel wrote a 32-bit msg_controllen, and msg_flags in the
 +         * upper half of the msg_controllen of Cosmopolitan. */
@@ -231,7 +271,7 @@ diff --git a/erts/emulator/nifs/unix/unix_socket_syncio.c b/erts/emulator/nifs/u
  #ifdef HAVE_SENDMMSG
  #define sock_sendmmsg(s,mmsghdr,vlen,flag) \
      sendmmsg((s),(mmsghdr),(vlen),(flag))
-@@ -5729,7 +5905,7 @@ ERL_NIF_TERM essio_ioctl_gifconf(ErlNifEnv*       env,
+@@ -5729,7 +5942,7 @@ ERL_NIF_TERM essio_ioctl_gifconf(ErlNifEnv*       env,
  #define IOCTL_SIOCATMARK_FUNC2_DECL                             \
      IOCTL_GET_REQUEST2_DECL(siocatmark, SIOCATMARK, bvalue)
  #else
