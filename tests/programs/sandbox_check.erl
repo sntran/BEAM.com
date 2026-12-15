@@ -42,6 +42,13 @@
 %%                              address), and close the socket
 %%   sandbox_check udp HOST PORT
 %%                              send a UDP datagram
+%%   sandbox_check nifconnect HOST PORT
+%%                              as connect, with the socket NIF (the
+%%                              module socket)
+%%   sandbox_check nifudp HOST PORT
+%%                              send a UDP datagram with socket:sendto/3
+%%   sandbox_check nifmsg HOST PORT
+%%                              send a UDP datagram with socket:sendmsg/2
 %%   sandbox_check pyconnect HOST PORT
 %%                              connect to a TCP port from python3, a
 %%                              program of --allow-run (no proxy)
@@ -131,6 +138,15 @@ run(["udp", Host, Port | Rest]) ->
     {ok, S} = gen_udp:open(0),
     report("udp " ++ Host, gen_udp:send(S, Host, list_to_integer(Port), <<"x">>)),
     gen_udp:close(S),
+    run(Rest);
+run(["nifconnect", Host, Port | Rest]) ->
+    report("nifconnect " ++ Host, nif_send(connect, Host, list_to_integer(Port))),
+    run(Rest);
+run(["nifudp", Host, Port | Rest]) ->
+    report("nifudp " ++ Host, nif_send(sendto, Host, list_to_integer(Port))),
+    run(Rest);
+run(["nifmsg", Host, Port | Rest]) ->
+    report("nifmsg " ++ Host, nif_send(sendmsg, Host, list_to_integer(Port))),
     run(Rest);
 run(["pyconnect", Host, Port | Rest]) ->
     io:format("pyconnect ~s: ~s~n", [Host, pyconnect(Host, Port)]),
@@ -235,6 +251,28 @@ connect(Host, Port) ->
     case gen_tcp:connect(Host, Port, [], 10000) of
         {ok, S} -> gen_tcp:close(S);
         Error -> Error
+    end.
+
+%% A connect or a datagram of the socket NIF. The wraps of connect(),
+%% sendto() and sendmsg() (c_src/cosmo/beam_com_net.c) also check the
+%% calls of the NIF.
+nif_send(How, Host, Port) ->
+    case inet:getaddr(Host, inet) of
+        {ok, Addr} ->
+            To = #{family => inet, addr => Addr, port => Port},
+            {ok, S} = case How of
+                          connect -> socket:open(inet, stream, tcp);
+                          _ -> socket:open(inet, dgram, udp)
+                      end,
+            Result = case How of
+                         connect -> socket:connect(S, To, 10000);
+                         sendto -> socket:sendto(S, <<"x">>, To, 10000);
+                         sendmsg -> socket:sendmsg(S, #{addr => To, iov => [<<"x">>]}, 10000)
+                     end,
+            socket:close(S),
+            Result;
+        Error ->
+            Error
     end.
 
 %% "ok", or the name of the exception of Python.

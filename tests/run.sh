@@ -714,6 +714,10 @@ if [ -d examples ]; then
     # reuseaddr and reuseport: two UDP sockets on one port (C66).
     check beam.com '^reuse_check: two UDP sockets on one port: ok$@@^reuse_check: a second TCP listener .*: ok$@@^reuse_check: ok$' \
         tests/programs/reuse_check.erl
+    # The socket NIF (C79, O31): TCP, UDP, the select messages, options,
+    # and gen_tcp and gen_udp with {inet_backend, socket}.
+    check beam.com '^socket_check: open and close: ok$@@^socket_check: tcp: connect, send and recv: ok$@@^socket_check: nowait: the select messages of accept and recv: ok$@@^socket_check: udp: sendto and recvfrom: ok$@@^socket_check: msg: sendmsg and recvmsg: ok$@@^socket_check: msg: the control message of recvttl: ok$@@^socket_check: msg: sendmsg with a control message, .*: ok$@@^socket_check: options: each value reads back: ok$@@^socket_check: options: type: ok$@@^socket_check: gen_tcp with inet_backend socket: ok$@@^socket_check: gen_udp with inet_backend socket: ok$@@^socket_check: ok$' \
+        tests/programs/socket_check.erl
     # Short timers (C67). No limit here: OpenBSD and NetBSD have a timer
     # of 10 ms. tests/run.ps1 gives a limit on Windows.
     check beam.com '^timer_check: ok$' tests/programs/timer_check.erl
@@ -1052,18 +1056,27 @@ time.sleep(120)' "$claims/in/srv.sock" &
         if [ "$os" = linux ]; then
             supervisor='the supervisor checks the calls@@'
         fi
-        check sandbox_none.com "${supervisor}"'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@done' \
+        # sendmsg needs the promise sendfd of pledge() on Linux, which
+        # only --allow-run gives (docs/SANDBOX.md).
+        msgerr=eacces
+        if [ "$os" = linux ]; then
+            msgerr=eperm
+        fi
+        check sandbox_none.com "${supervisor}"'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg 127.0.0.1: error '"$msgerr"'@@done' \
             connect a.test.example "$tcp" connect big.test.example "$tcp" \
             connect alias.test.example "$tcp" connect test.example "$tcp" \
             connect other.example "$tcp" connect a.test.example "$dns" \
-            connect 127.0.0.2 "$tcp" udp 127.0.0.1 "$dns"
+            connect 127.0.0.2 "$tcp" udp 127.0.0.1 "$dns" \
+            nifconnect a.test.example "$tcp" nifconnect 127.0.0.2 "$tcp" \
+            nifudp 127.0.0.1 "$dns" nifmsg 127.0.0.1 "$dns"
         # On Linux, without the supervisor of the calls: the wraps of the
         # libc (as on the other systems).
         if [ "$os" = linux ]; then
             BEAM_COM_NET_NO_SUPERVISOR=1
             export BEAM_COM_NET_NO_SUPERVISOR
-            check sandbox_none.com 'no supervisor@@connect a.test.example: ok@@connect other.example: error nxdomain@@connect 127.0.0.2: error eacces@@done' \
-                connect a.test.example "$tcp" connect other.example "$tcp" connect 127.0.0.2 "$tcp"
+            check sandbox_none.com 'no supervisor@@connect a.test.example: ok@@connect other.example: error nxdomain@@connect 127.0.0.2: error eacces@@nifconnect 127.0.0.2: error eacces@@done' \
+                connect a.test.example "$tcp" connect other.example "$tcp" connect 127.0.0.2 "$tcp" \
+                nifconnect 127.0.0.2 "$tcp"
             unset BEAM_COM_NET_NO_SUPERVISOR
             # A program of --allow-run (python3) gets the host list from
             # the supervisor, with the address that the VM resolved.

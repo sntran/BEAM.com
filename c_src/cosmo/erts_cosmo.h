@@ -45,6 +45,19 @@ static inline int beam_com_is_windows(void)
 #define IPPROTO_SCTP 132
 #endif
 
+/* The socket NIF (prim_socket_nif.c) names IPPROTO_IGMP. Cosmopolitan does
+ * not define it. The value is 2 on each system. */
+#ifndef IPPROTO_IGMP
+#define IPPROTO_IGMP 2
+#endif
+
+/* struct ifreq of Cosmopolitan has no ifr_mtu. The MTU is an int at the
+ * start of the union ifr_ifru on Linux, the BSDs and XNU, as ifru_ivalue
+ * (the ioctl SIOCGIFMTU of the socket NIF). */
+#ifndef ifr_mtu
+#define ifr_mtu ifr_ifru.ifru_ivalue
+#endif
+
 /* gethostid() is declared, but not defined. erl_interface only uses it
  * as one input for a random challenge. */
 static inline long beam_com_gethostid(void) { return 0; }

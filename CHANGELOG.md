@@ -5,6 +5,16 @@ notes of its release.
 
 ## Unreleased
 
+- The module `socket` works (issue 246). Before, the build had no socket
+  NIF, and `socket:open(inet, stream, tcp)` gave `{error, {invalid,
+  {protocol, tcp}}}`. Thus `gen_tcp` and `gen_udp` with
+  `{inet_backend, socket}` failed too. The NIF has only the options and
+  control messages whose names Cosmopolitan defines. On Windows,
+  `socket:recvmsg/2` gives no control message (C79 of
+  `docs/UPSTREAM.md`). `--allow-net` also checks the calls of the NIF.
+  On Linux, `socket:sendmsg/2` and `socket:recvmsg/2` need `--allow-run`
+  in the sandbox (`docs/SANDBOX.md`).
+  `gen_tcp` and `gen_udp` still use `inet_drv` by default.
 - A custom build can choose the version of OpenSSL of the `crypto` NIF:
   4.0.4 (the default) or 3.5.10, the long-term support release of OpenSSL
   (until April 2030). The form of mkfifo.com/beam.com has the list
