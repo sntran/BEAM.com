@@ -573,6 +573,22 @@ check_openssl_asm() (
     done
 )
 
+# patch_applies FILE VERSION: 0 when the patch FILE applies to VERSION.
+# A patch can name the last minor version that it applies to, with a line
+# "Until: MAJOR.MINOR" in its text before the diff, when a later version
+# has the change. A version with a suffix (1.21.0-rc.0) counts as its
+# minor version (1.21).
+patch_applies() {
+    pa_until=$(sed -n -e '/^diff /q' -e '/^--- /q' -e 's/^Until: \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' "$1")
+    [ -n "$pa_until" ] || return 0
+    pa_v=${2%%-*}
+    pa_major=${pa_v%%.*}
+    pa_rest=${pa_v#*.}
+    pa_minor=${pa_rest%%.*}
+    [ "$pa_major" -lt "${pa_until%%.*}" ] ||
+        { [ "$pa_major" -eq "${pa_until%%.*}" ] && [ "$pa_minor" -le "${pa_until#*.}" ]; }
+}
+
 step_otp() {
     # A built tree with the key of this build, from the store. All its
     # files get the same time, so a file that a later step writes (the
@@ -601,6 +617,7 @@ step_otp() {
     if [ ! -f "$ERL_TOP/.beam_com_patched" ]; then
         log "Applying patches"
         for p in "$ROOT"/patches/otp/*.patch; do
+            patch_applies "$p" "$OTP_VERSION" || continue
             echo "  $p"
             git -C "$ERL_TOP" apply "$p"
         done
@@ -1932,6 +1949,7 @@ step_elixir() {
     if [ ! -f "$src/.beam_com_patched" ]; then
         log "Applying the patches of Elixir"
         for p in "$ROOT"/patches/elixir/*.patch; do
+            patch_applies "$p" "$ELIXIR_VERSION" || continue
             echo "  $p"
             git -C "$src" apply "$p"
         done
@@ -2429,6 +2447,11 @@ case $1 in
         shift
         write_keys "$@"
         exit 0 ;;
+    applies)
+        # "applies FILE VERSION": exit 0 when the patch FILE applies to
+        # VERSION (patch_applies).
+        patch_applies "$2" "$3"
+        exit $? ;;
     key)
         shift
         for s in "$@"; do

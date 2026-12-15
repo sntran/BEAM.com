@@ -124,12 +124,15 @@ VIX_PARTS = {"vix-icc": "icc", "vix-gif": "gif", "vix-avif": "avif", "vix-svg": 
 # builds and tests each pair. The default versions are the versions of
 # scripts/steps.sh (defaults()), and they must be in these tables.
 OTP_VERSIONS = {
+    "29.2": "4a11817e5a5d17296c59884a4639e6e81ea56da3",
+    "29.1.3": "7b8fb15471dbd48099aef8ab676d0784cf6d9291",
     "29.1.2": "d199a49a01a2079afb6f2c5c9ae047cd4555e68d",
     "29.1.1": "ad05823719d77c8faee87348ea39513d4e2f99c5",
     "29.0.6": "e07fd07837e5aa845657f5fa340637121e451d47",
 }
-# Elixir 1.19 does not support OTP 29.
+# Elixir 1.19 does not support OTP 29. 1.21.0-rc.0 is a release candidate.
 ELIXIR_VERSIONS = {
+    "1.21.0-rc.0": "81a9e093662e21d5b8a7addf4f7a2764a5baaa90",
     "1.20.5": "4a28692668bef879029291b7ff329a84a1f933bb",
     "1.20.4": "759443e724f55bf58e71c0603644e99058918d52",
 }

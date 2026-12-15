@@ -226,7 +226,8 @@ or rebar3. A custom build can have more, or less:
   versions of the forms, with their commits. The workflow
   [`custom-build-versions.yml`](../.github/workflows/custom-build-versions.yml)
   builds and tests each pair of these versions. Add a version to a table
-  only after that workflow passes.
+  only after that workflow passes. A release candidate (for example
+  Elixir 1.21.0-rc.0) can be in a table; the forms name it as one.
 
 - `OPENSSL_VERSION=3.5.10 OPENSSL_COMMIT=...`: another version of OpenSSL
   for the `crypto` NIF. 3.5 is the long-term support release of OpenSSL
