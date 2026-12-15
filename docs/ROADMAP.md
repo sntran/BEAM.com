@@ -20,7 +20,7 @@ systems.
   See [`ELIXIR.md`](ELIXIR.md).
 - Port programs on each system, also on Windows (`posix_spawn()`, C16
   of [`UPSTREAM.md`](UPSTREAM.md)).
-- Static NIFs: `crypto` and `asn1` (OpenSSL 4.0.3), SQLite 3.54.1
+- Static NIFs: `crypto` and `asn1` (OpenSSL 4.0.4), SQLite 3.54.1
   (esqlite and exqlite), WebAssembly (WAMR 2.4.5), bcrypt_elixir and
   argon2_elixir. See [`LIBRARIES.md`](LIBRARIES.md).
 - A sandbox with the permission flags of Deno (Linux, OpenBSD, macOS arm64 and Windows). See
@@ -114,7 +114,7 @@ WAMR 2.4.5, emsdk 6.0.10).
   Cosmopolitan itself (C14). CI stays on OpenBSD 7.3 until then.
 - **The TLS of OTP 29** uses the hybrid post-quantum group
   `x25519mlkem768` by default. Next: a check that a TLS 1.3 connection
-  uses it with the static OpenSSL 4.0.3.
+  uses it with the static OpenSSL 4.0.4.
 - **Elixir 1.20** can evaluate module bodies in place of a compile
   (`module_definition: :interpreted`). A probe: read `mix.exs` that way,
   for a faster build of a Mix project.

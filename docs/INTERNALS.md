@@ -134,7 +134,7 @@ Windows (`cmd.exe`, `git.exe`) starts as it is.
 ## Crypto and TLS
 
 The step `openssl` (`scripts/steps.sh`) builds a static `libcrypto` of
-OpenSSL 4.0.3 two times: for x86_64 and for aarch64, each with the
+OpenSSL 4.0.4 two times: for x86_64 and for aarch64, each with the
 assembly code of its CPU. The aarch64 archive goes to `lib/.aarch64/`,
 where the fat linker of cosmocc finds it. One compile of the crypto NIF
 makes the two halves, so a header that differs between the two builds

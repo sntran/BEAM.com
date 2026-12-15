@@ -35,7 +35,7 @@ changes of cosmocc 4.0.2-patched.9 of sntran/cosmopolitan
   https://github.com/jart/cosmopolitan
   https://github.com/sntran/cosmopolitan
 
-OpenSSL 4.0.3 (libcrypto, for the crypto NIF)
+OpenSSL 4.0.4 (libcrypto, for the crypto NIF)
   Copyright The OpenSSL Project Authors.
   Apache License 2.0 (LICENSE).
   https://github.com/openssl/openssl
@@ -91,7 +91,7 @@ the warning of --allow-net=*.DOMAIN; only beam.com contains it)
 
 The WebAssembly runtime (beam.wasm and beam.mjs in the zip, for
 --target wasm32)
-  Erlang/OTP 29.1.2 and OpenSSL 4.0.3, as above, compiled with
+  Erlang/OTP 29.1.2 and OpenSSL 4.0.4, as above, compiled with
   Emscripten. The runtime contains the system libraries of Emscripten:
   - Emscripten: MIT License and University of Illinois/NCSA Open Source
     License (licenses/emscripten.txt). https://github.com/emscripten-core/emscripten

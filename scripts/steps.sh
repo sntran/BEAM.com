@@ -31,7 +31,7 @@
 #                    the cosmocc of github.com/sntran/cosmopolitan, with
 #                    the changes of its PATCHES.md). For another release,
 #                    give COSMOCC_URL and COSMOCC_SHA256 too
-#   OPENSSL_VERSION  OpenSSL git tag without "openssl-" (default 4.0.3)
+#   OPENSSL_VERSION  OpenSSL git tag without "openssl-" (default 4.0.4)
 #   SQLITE           0: leave out SQLite (the esqlite NIF, linked into
 #                    beam.com, and the esqlite application in the zip;
 #                    default 1)
@@ -132,7 +132,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OTP_VERSION=${OTP_VERSION:-29.1.2}
 COSMOCC_VERSION=${COSMOCC_VERSION:-4.0.2-patched.9}
-OPENSSL_VERSION=${OPENSSL_VERSION:-4.0.3}
+OPENSSL_VERSION=${OPENSSL_VERSION:-4.0.4}
 EMSDK_VERSION=${EMSDK_VERSION:-6.0.10}
 # The pins of the sources of the default versions: the commit of each
 # git tag (a tag can move), and the SHA-256 of each download (a release
@@ -140,7 +140,7 @@ EMSDK_VERSION=${EMSDK_VERSION:-6.0.10}
 OTP_COMMIT=${OTP_COMMIT:-d199a49a01a2079afb6f2c5c9ae047cd4555e68d}
 COSMOCC_SHA256=${COSMOCC_SHA256:-5f0085245cf28d0623d2a72b0440b625607bc4e9e0e5e69b57e3f8ab5e0192f2}
 COSMOCC_URL=${COSMOCC_URL:-https://github.com/sntran/cosmopolitan/releases/download/$COSMOCC_VERSION/cosmocc-$COSMOCC_VERSION.zip}
-OPENSSL_COMMIT=${OPENSSL_COMMIT:-af1775b60dfa141a4ad762585052cabeb9f37e9e}
+OPENSSL_COMMIT=${OPENSSL_COMMIT:-17b1bb350226597ba99c8670164dc63576f0d715}
 EMSDK_COMMIT=${EMSDK_COMMIT:-a2b92777574c2feda07994cd4f1079a3dfc151f8}
 SQLITE=${SQLITE:-1}
 # esqlite (Apache-2.0), with the SQLite amalgamation (public domain) of

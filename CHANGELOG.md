@@ -5,6 +5,13 @@ notes of its release.
 
 ## Unreleased
 
+- The build uses OpenSSL 4.0.4, with the security fixes of 1 December
+  2026. Most of them are in `libssl` (ECH, QUIC, DANE), which BEAM.com
+  does not use: the `ssl` application of OTP has its own TLS, and the
+  `crypto` NIF uses `libcrypto` only. The fixes in `libcrypto` are in
+  the re-encoding of DER items from buffers above 4 GiB (CVE-2026-120667),
+  AES-SIV and AES-GCM-SIV, `CMS_encrypt()` and
+  `PEM_X509_INFO_read_bio_ex()`. None of the fixes is about RSA.
 - A node keeps more than 1,024 files and sockets open (issue 240). The
   limit is the limit of open files (`ulimit -n`), as in plain OTP.
   Before, the limit of the poll set was 1,024, and a socket above fd 1023
