@@ -5,6 +5,19 @@ notes of its release.
 
 ## Unreleased
 
+- beam.com uses Erlang/OTP 29.2 (ERTS 17.1.3), the newest release of
+  OTP. Before, the default was OTP 29.1.2. The default Elixir stays
+  1.20.5.
+- A custom build can use the newest releases: Erlang/OTP 29.2 (the
+  default) and 29.1.3, and Elixir 1.21.0-rc.0, a release candidate. Each
+  earlier version stays a choice: OTP 29.1.2, 29.1.1 and 29.0.6, and
+  Elixir 1.20.5 and 1.20.4. The patch
+  `patches/elixir/0001-mix-lock-port-file.patch` applies only to Elixir
+  1.20 and earlier, because Elixir 1.21 has the same fix. A patch can now
+  name the last version that needs it (`Until:` in `patches/README.md`).
+  `beam.com --version` and `--help` find the version of Elixir also when
+  it has a suffix: before, the directory `elixir-1.21.0-rc.0` gave no
+  Elixir line.
 - The module `socket` works (issue 246). Before, the build had no socket
   NIF, and `socket:open(inet, stream, tcp)` gave `{error, {invalid,
   {protocol, tcp}}}`. Thus `gen_tcp` and `gen_udp` with

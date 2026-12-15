@@ -26,7 +26,7 @@ The build downloads:
   [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md),
   the Windows layer of the aarch64 libc, and the loader
   `bin/ape-arm64.exe` of Windows on ARM64;
-- the source of Erlang/OTP 29.1.2, OpenSSL 4.0.4, SQLite 3.54.1,
+- the source of Erlang/OTP 29.2, OpenSSL 4.0.4, SQLite 3.54.1,
   esqlite, WAMR 2.4.5 and Elixir 1.20.5;
 - the hex.pm packages whose NIFs it links (exqlite, bcrypt_elixir and
   argon2_elixir), with a check of their SHA-256;
@@ -226,7 +226,8 @@ or rebar3. A custom build can have more, or less:
   versions of the forms, with their commits. The workflow
   [`custom-build-versions.yml`](../.github/workflows/custom-build-versions.yml)
   builds and tests each pair of these versions. Add a version to a table
-  only after that workflow passes.
+  only after that workflow passes. A release candidate (for example
+  Elixir 1.21.0-rc.0) can be in a table; the forms name it as one.
 
 - `OPENSSL_VERSION=3.5.10 OPENSSL_COMMIT=...`: another version of OpenSSL
   for the `crypto` NIF. 3.5 is the long-term support release of OpenSSL

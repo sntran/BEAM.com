@@ -67,7 +67,9 @@ jobs:
 
       # The patches of beam.com apply to each version, in order, as
       # step_otp of scripts/steps.sh applies them: a patch can change the
-      # lines of an earlier patch (0006 changes lines of 0001).
+      # lines of an earlier patch (0006 changes lines of 0001). A patch
+      # with a line "Until: MAJOR.MINOR" applies only up to that version
+      # (patch_applies of scripts/steps.sh).
       - name: The patches
         run: |
           python3 -I -c 'import json; d = json.load(open("versions.json")); [print(kind, v, c) for kind in ("otp", "elixir", "openssl") for v, c in d[kind].items()]' |
@@ -80,6 +82,7 @@ jobs:
             git clone -q --depth 1 --branch "$tag" "$url" "src-$tag"
             [ "$(git -C "src-$tag" rev-parse HEAD)" = "$c" ] || { echo "$tag is not the commit $c" >&2; exit 1; }
             for p in "$patches"/*.patch; do
+              sh scripts/steps.sh applies "$p" "$v" || continue
               git -C "src-$tag" apply "$GITHUB_WORKSPACE/$p" || { echo "$p does not apply to $tag" >&2; exit 1; }
             done
             echo "$tag: the commit and the patches are correct"

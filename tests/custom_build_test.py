@@ -7,6 +7,7 @@ import hashlib
 import io
 import importlib.util
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -333,6 +334,82 @@ class OpenSSLVersions(unittest.TestCase):
         others = [p["openssl"] for p in data["pairs"] if p["openssl"] != data["default_openssl"]]
         self.assertEqual(sorted(others), sorted(v for v in cb.OPENSSL_VERSIONS if v != data["default_openssl"]))
         self.assertTrue(all("openssl_commit" in p for p in data["pairs"]))
+
+
+class OtpElixirVersions(unittest.TestCase):
+    """The choice of the versions of Erlang/OTP and Elixir (OTP_VERSIONS and
+    ELIXIR_VERSIONS)."""
+
+    def read(self, *path):
+        with open(os.path.join(HERE, "..", *path)) as f:
+            return f.read()
+
+    def rule(self, name):
+        # The rule of a field of the ingress envelope 2-request.eml, as a
+        # Python regular expression.
+        line = [l for l in self.read("priv", "seeds", "beam.com", "2-request.eml").splitlines()
+                if l.startswith(name + ": ")][0]
+        return re.compile(line.split(": ", 1)[1].replace("(?<", "(?P<"))
+
+    def test_the_newest_versions_are_in_the_tables(self):
+        self.assertIn("29.2", cb.OTP_VERSIONS)
+        self.assertIn("29.1.3", cb.OTP_VERSIONS)
+        self.assertIn("1.21.0-rc.0", cb.ELIXIR_VERSIONS)
+
+    def test_a_query_and_an_issue_with_the_newest_versions(self):
+        settings = build_settings(["otp_version: 29.2", "elixir_version: 1.21.0-rc.0"])
+        self.assertEqual((settings["OTP_VERSION"], settings["OTP_COMMIT"]),
+                         ("29.2", cb.OTP_VERSIONS["29.2"]))
+        self.assertEqual((settings["ELIXIR_VERSION"], settings["ELIXIR_COMMIT"]),
+                         ("1.21.0-rc.0", cb.ELIXIR_VERSIONS["1.21.0-rc.0"]))
+        body = ("### Erlang/OTP version\n\n29.1.3\n\n"
+                "### Elixir version\n\n1.21.0-rc.0 (release candidate)\n")
+        settings = cb.settings(cb.issue(body))
+        self.assertEqual((settings["OTP_VERSION"], settings["ELIXIR_VERSION"]), ("29.1.3", "1.21.0-rc.0"))
+
+    def test_another_release_candidate_is_refused(self):
+        with self.assertRaisesRegex(SystemExit, "Not a version of Elixir"):
+            build_settings(["elixir_version: 1.21.0-rc.9"])
+
+    def test_the_rules_of_the_envelopes_take_each_version(self):
+        otp, elixir = self.rule("otp_version"), self.rule("elixir_version")
+        for v in cb.OTP_VERSIONS:
+            self.assertTrue(otp.fullmatch(v), v)
+        for v in cb.ELIXIR_VERSIONS:
+            self.assertTrue(elixir.fullmatch(v), v)
+        for v in ("1.21.0-rc", "1.21.0-beta.1", "1.21.0-rc.0;", "1.21.0-rc.100"):
+            self.assertFalse(elixir.fullmatch(v), v)
+        rules = [l for l in self.read("priv", "seeds", "beam.com", "2-request.eml").splitlines()
+                 if l.startswith("elixir_version: ")]
+        for name in ("3-confirm.eml", "4-start.eml"):
+            self.assertIn(rules[0], self.read("priv", "seeds", "beam.com", name), name)
+
+    def test_the_forms_have_each_version(self):
+        page = self.read("priv", "seeds", "beam.com", "1-page.answer.eml")
+        template = self.read(".github", "ISSUE_TEMPLATE", "custom_build.yml")
+        default = cb.defaults()
+        for table, name in ((cb.OTP_VERSIONS, "OTP_VERSION"), (cb.ELIXIR_VERSIONS, "ELIXIR_VERSION")):
+            for v in table:
+                selected = " selected" if v == default[name] else ""
+                self.assertIn(f'<option value="{v}"{selected}>{v}', page)
+                self.assertIn(f"        - {v}", template)
+            self.assertIn(f"        - {default[name]} (default)", template)
+
+    def test_a_patch_until_a_version(self):
+        # patch_applies of scripts/steps.sh: a line "Until: 1.20" in the
+        # text of a patch.
+        root = os.path.join(HERE, "..")
+
+        def applies(patch, version):
+            return subprocess.run(["sh", os.path.join(root, "scripts", "steps.sh"), "applies",
+                                   os.path.join(root, patch), version]).returncode == 0
+        lock = os.path.join("patches", "elixir", "0001-mix-lock-port-file.patch")
+        self.assertTrue(applies(lock, "1.20.5"))
+        self.assertTrue(applies(lock, "1.20.4"))
+        self.assertFalse(applies(lock, "1.21.0-rc.0"))
+        self.assertFalse(applies(lock, "2.0.0"))
+        for v in cb.OTP_VERSIONS:
+            self.assertTrue(applies(os.path.join("patches", "otp", "0001-cosmopolitan.patch"), v))
 
 
 class FormNames(unittest.TestCase):

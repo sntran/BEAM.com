@@ -26,7 +26,7 @@
 #   scripts/steps.sh part_keys      the keys of the parts of this build
 #
 # Environment:
-#   OTP_VERSION      OTP git tag without "OTP-" (default 29.1.2)
+#   OTP_VERSION      OTP git tag without "OTP-" (default 29.2)
 #   COSMOCC_VERSION  cosmocc release to download (default 4.0.2-patched.9:
 #                    the cosmocc of github.com/sntran/cosmopolitan, with
 #                    the changes of its PATCHES.md). For another release,
@@ -130,14 +130,14 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-OTP_VERSION=${OTP_VERSION:-29.1.2}
+OTP_VERSION=${OTP_VERSION:-29.2}
 COSMOCC_VERSION=${COSMOCC_VERSION:-4.0.2-patched.9}
 OPENSSL_VERSION=${OPENSSL_VERSION:-4.0.4}
 EMSDK_VERSION=${EMSDK_VERSION:-6.0.10}
 # The pins of the sources of the default versions: the commit of each
 # git tag (a tag can move), and the SHA-256 of each download (a release
 # asset can change). For another version, give its pin too.
-OTP_COMMIT=${OTP_COMMIT:-d199a49a01a2079afb6f2c5c9ae047cd4555e68d}
+OTP_COMMIT=${OTP_COMMIT:-4a11817e5a5d17296c59884a4639e6e81ea56da3}
 COSMOCC_SHA256=${COSMOCC_SHA256:-5f0085245cf28d0623d2a72b0440b625607bc4e9e0e5e69b57e3f8ab5e0192f2}
 COSMOCC_URL=${COSMOCC_URL:-https://github.com/sntran/cosmopolitan/releases/download/$COSMOCC_VERSION/cosmocc-$COSMOCC_VERSION.zip}
 OPENSSL_COMMIT=${OPENSSL_COMMIT:-17b1bb350226597ba99c8670164dc63576f0d715}
@@ -573,6 +573,22 @@ check_openssl_asm() (
     done
 )
 
+# patch_applies FILE VERSION: 0 when the patch FILE applies to VERSION.
+# A patch can name the last minor version that it applies to, with a line
+# "Until: MAJOR.MINOR" in its text before the diff, when a later version
+# has the change. A version with a suffix (1.21.0-rc.0) counts as its
+# minor version (1.21).
+patch_applies() {
+    pa_until=$(sed -n -e '/^diff /q' -e '/^--- /q' -e 's/^Until: \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' "$1")
+    [ -n "$pa_until" ] || return 0
+    pa_v=${2%%-*}
+    pa_major=${pa_v%%.*}
+    pa_rest=${pa_v#*.}
+    pa_minor=${pa_rest%%.*}
+    [ "$pa_major" -lt "${pa_until%%.*}" ] ||
+        { [ "$pa_major" -eq "${pa_until%%.*}" ] && [ "$pa_minor" -le "${pa_until#*.}" ]; }
+}
+
 step_otp() {
     # A built tree with the key of this build, from the store. All its
     # files get the same time, so a file that a later step writes (the
@@ -601,6 +617,7 @@ step_otp() {
     if [ ! -f "$ERL_TOP/.beam_com_patched" ]; then
         log "Applying patches"
         for p in "$ROOT"/patches/otp/*.patch; do
+            patch_applies "$p" "$OTP_VERSION" || continue
             echo "  $p"
             git -C "$ERL_TOP" apply "$p"
         done
@@ -1932,6 +1949,7 @@ step_elixir() {
     if [ ! -f "$src/.beam_com_patched" ]; then
         log "Applying the patches of Elixir"
         for p in "$ROOT"/patches/elixir/*.patch; do
+            patch_applies "$p" "$ELIXIR_VERSION" || continue
             echo "  $p"
             git -C "$src" apply "$p"
         done
@@ -2429,6 +2447,11 @@ case $1 in
         shift
         write_keys "$@"
         exit 0 ;;
+    applies)
+        # "applies FILE VERSION": exit 0 when the patch FILE applies to
+        # VERSION (patch_applies).
+        patch_applies "$2" "$3"
+        exit $? ;;
     key)
         shift
         for s in "$@"; do

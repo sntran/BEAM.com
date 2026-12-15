@@ -4346,6 +4346,11 @@ live process uses the old file. The environment variable
 **Possible upstream fix.** The same change in `try_lock/4`, or a write
 of the port file to a new name and a rename.
 
+**Status upstream.** Elixir 1.21.0-rc.0 has the fix: `try_lock/4`
+removes the port file before the write (`file_rm_if_exists!/1`). The
+patch has the line `Until: 1.20`, so the build applies it only to
+Elixir 1.20 and earlier.
+
 ### EX2. Mix does not consolidate the protocols of Elixir in the lib directory of OTP
 
 **Symptom.** A project of `mix.com` gets `:missing_chunk` errors, or its

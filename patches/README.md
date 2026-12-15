@@ -11,6 +11,10 @@ When you add or change a patch:
 2. Add or change its row here, with the ids of its items.
 3. Keep one purpose in each patch file, and start the file with a short
    text that tells what it does (`git apply` skips that text).
+4. When a new version upstream has the change, add the line
+   `Until: MAJOR.MINOR` to that text: the last minor version that needs
+   the patch. `patch_applies` of `scripts/steps.sh` then skips the patch
+   for later versions (`sh scripts/steps.sh applies PATCH VERSION`).
 
 ## Erlang/OTP (`patches/otp/`)
 
@@ -63,7 +67,7 @@ The step `elixir` of the build applies them.
 
 | Patch | File | What it does | Items |
 |---|---|---|---|
-| `0001-mix-lock-port-file.patch` | `lib/mix/lib/mix/sync/lock.ex` | The build lock of Mix does not wait for its own process. | EX1 |
+| `0001-mix-lock-port-file.patch` | `lib/mix/lib/mix/sync/lock.ex` | The build lock of Mix does not wait for its own process. Until 1.20: Elixir 1.21 has the fix. | EX1 |
 | `0002-mix-consolidate-elixir-protocols-in-otp-lib.patch` | `lib/mix/lib/mix/compilers/protocol.ex` | Mix consolidates the protocols of Elixir when Elixir is in the lib directory of OTP. | EX2 |
 | `0003-mix-keep-elixir-code-paths.patch` | `lib/mix/lib/mix/tasks/compile.all.ex` | The compile keeps the code paths of the applications of Elixir, also for a project with `language: :erlang`. | EX3 |
 | `0004-mix-beam-com-hook-after-compile.patch` | `lib/mix/lib/mix/tasks/compile.all.ex` | After a compile with no error, Mix calls `:beam_com_mix.compiled/0` when `beam.com` loaded it: the NIF files of `beam.com` go into the priv directories of the deps (`docs/NIFS.md`, "The NIF files of beam.com"). A usual Elixir has no such module. | - |

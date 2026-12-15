@@ -582,7 +582,7 @@ vsn() ->
         undefined -> "(unknown version)"
     end.
 
-%% The full OTP version (29.1.2), which the build (scripts/steps.sh)
+%% The full OTP version (29.2), which the build (scripts/steps.sh)
 %% writes into the .app
 %% file. erlang:system_info(otp_release) gives only the major version.
 otp_version() ->
@@ -592,10 +592,13 @@ otp_version() ->
         _ -> erlang:system_info(otp_release)
     end.
 
-%% The applications in the lib directory ("name-vsn"), also the ones that
-%% are not loaded.
+%% The applications in the lib directory ("NAME-VSN"), also the ones that
+%% are not loaded, as {"NAME", "VSN"}. The version starts at
+%% the first "-" before a digit (beam_com_build:split_dir/1): thus
+%% "elixir-1.21.0-rc.0" is Elixir 1.21.0-rc.0, not "elixir-1.21.0".
 zip_apps() ->
     Lib = code:lib_dir(),
-    [list_to_tuple(string:split(D, "-", trailing))
+    [{atom_to_list(Name), Vsn}
      || D <- filelib:wildcard("*-*", Lib),
-        filelib:is_dir(filename:join(Lib, D))].
+        filelib:is_dir(filename:join(Lib, D)),
+        {Name, Vsn} <- [beam_com_build:split_dir(D)], Vsn =/= none].
