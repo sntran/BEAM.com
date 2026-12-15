@@ -41,6 +41,8 @@ order, with `git apply`.
 | `0007-windows-wakeup.patch` | `erts/emulator/sys/common/erl_poll.c` | On Windows, the wake-up of the poll thread is a pair of loopback TCP sockets (`beam_com_wakeup_pair()` of `c_src/cosmo/beam_com_net.c`) in place of a pipe, so a change of the set of the poll thread does not wait up to 10 ms. | C59 |
 | `0008-linger-close.patch` | `erts/emulator/drivers/common/inet_drv.c` | Before the close of a socket, `inet_stop_select()` turns off a linger with a time above 0, so `close()` does not wait for the peer in the poll thread or in a scheduler. A linger with the time 0 does not change. | O29 |
 | `0009-windows-reuse.patch` | `erts/emulator/drivers/common/inet_drv.c` | On Windows, `reuseaddr` and `reuseport` as in Erlang/OTP for Windows: `SO_REUSEADDR` of Winsock only for both options together, and `inet:getopts/2` from that state. The field `bsd_compat` starts at 0. | C66, O30 |
+| `0010-socket-nif.patch` | `erts/emulator/nifs/common/prim_socket_nif.c` | The socket NIF uses `IOV_MAX` when `sysconf(_SC_IOV_MAX)` fails. | C79 |
+| | `erts/emulator/nifs/unix/unix_socket_syncio.c` | The name of the `#else` branch of `SIOCATMARK`. `recvmsg()` and `sendmsg()` give the control messages in the layout of each system. | O31, C17, C79 |
 
 ## OpenSSL (`patches/openssl/`)
 

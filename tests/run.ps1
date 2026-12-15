@@ -404,6 +404,9 @@ if (Test-Path "examples") {
     Check "beam.com" '(?m)^close_check: close of a written file, median [0-9]+ us: ok@@(?m)^close_check: close with a linger, .*: ok@@(?m)^close_check: ok' @("tests/programs/close_check.erl", "--", $Dir)
     # reuseaddr and reuseport as in Erlang/OTP for Windows (C66).
     Check "beam.com" '(?m)^reuse_check: two UDP sockets on one port: ok@@(?m)^reuse_check: a second TCP listener .*: ok@@(?m)^reuse_check: ok' @("tests/programs/reuse_check.erl")
+    # The socket NIF (C79, O31): TCP, UDP, the select messages, options,
+    # and gen_tcp and gen_udp with {inet_backend, socket}.
+    Check "beam.com" '(?m)^socket_check: open and close: ok@@(?m)^socket_check: tcp: connect, send and recv: ok@@(?m)^socket_check: nowait: the select messages of accept and recv: ok@@(?m)^socket_check: udp: sendto and recvfrom: ok@@(?m)^socket_check: msg: sendmsg and recvmsg: ok@@(?m)^socket_check: msg: the control message of recvttl: ok@@(?m)^socket_check: msg: sendmsg with a control message, .*: ok@@(?m)^socket_check: options: each value reads back: ok@@(?m)^socket_check: options: type: ok@@(?m)^socket_check: gen_tcp with inet_backend socket: ok@@(?m)^socket_check: gen_udp with inet_backend socket: ok@@(?m)^socket_check: ok' @("tests/programs/socket_check.erl")
     # 100 timers of 1 ms take less than 800 ms, not 1.5 s (C67).
     Check "beam.com" '(?m)^timer_check: 100 calls of timer:sleep\(1\) in [0-9]+ ms: ok@@(?m)^timer_check: 100 waits of receive after 1 in [0-9]+ ms: ok@@(?m)^timer_check: ok' @("tests/programs/timer_check.erl", "--", "800")
     # The removal of a directory with a file fails at once (C68).
@@ -471,11 +474,13 @@ if (Test-Path "examples") {
             $tcp = $ports[2].Value
             $env:BEAM_COM_ALLOW = "net=*.test.example:$tcp"
             $env:BEAM_COM_DNS_UPSTREAM = "127.0.0.1:$dns"
-            Check "sandbox_none.com" 'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@done' `
+            Check "sandbox_none.com" 'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg 127.0.0.1: error eacces@@done' `
                 @("connect", "a.test.example", $tcp, "connect", "big.test.example", $tcp,
                   "connect", "alias.test.example", $tcp, "connect", "test.example", $tcp,
                   "connect", "other.example", $tcp, "connect", "a.test.example", $dns,
-                  "connect", "127.0.0.2", $tcp, "udp", "127.0.0.1", $dns)
+                  "connect", "127.0.0.2", $tcp, "udp", "127.0.0.1", $dns,
+                  "nifconnect", "a.test.example", $tcp, "nifconnect", "127.0.0.2", $tcp,
+                  "nifudp", "127.0.0.1", $dns, "nifmsg", "127.0.0.1", $dns)
             Remove-Item Env:BEAM_COM_ALLOW, Env:BEAM_COM_DNS_UPSTREAM
         }
         Stop-Process -Id $fake.Id -Force -ErrorAction SilentlyContinue

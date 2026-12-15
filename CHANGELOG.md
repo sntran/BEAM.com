@@ -5,6 +5,14 @@ notes of its release.
 
 ## Unreleased
 
+- The module `socket` works (issue 246). Before, the build had no socket
+  NIF, and `socket:open(inet, stream, tcp)` gave `{error, {invalid,
+  {protocol, tcp}}}`. Thus `gen_tcp` and `gen_udp` with
+  `{inet_backend, socket}` failed too. The NIF has only the options and
+  control messages whose names Cosmopolitan defines. On Windows,
+  `socket:recvmsg/2` gives no control message (C79 of
+  `docs/UPSTREAM.md`). `--allow-net` also checks the calls of the NIF.
+  `gen_tcp` and `gen_udp` still use `inet_drv` by default.
 - The build uses OpenSSL 4.0.4, with the security fixes of 1 December
   2026. Most of them are in `libssl` (ECH, QUIC, DANE), which BEAM.com
   does not use: the `ssl` application of OTP has its own TLS, and the

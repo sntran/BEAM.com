@@ -180,7 +180,8 @@ and there is no `net/if_dl.h`.
 addresses (ERTS `inet_drv.c`, the `socket` NIF) does not compile.
 
 **Workaround in BEAM.com.** `#undef AF_LINK` in
-[`c_src/cosmo/erts_cosmo.h`](../c_src/cosmo/erts_cosmo.h), and `--disable-esock`.
+[`c_src/cosmo/erts_cosmo.h`](../c_src/cosmo/erts_cosmo.h). Thus
+`net:getifaddrs/0` gives no entry of the family `packet` or `link`.
 
 **Possible upstream fix.** Add `<net/if_dl.h>` with `struct sockaddr_dl`
 (BSD/XNU layout), or do not define `AF_LINK`.
@@ -2777,6 +2778,64 @@ BSDs.
 keep the limit, or `sys_select_nt()` can clear `(nfds + 63) / 64` words
 in place of one `fd_set`.
 
+### C79. The socket NIF: names and calls that are not there
+
+**Status:** 4.0.2-patched.9 (`libc/runtime/sysconf.c`,
+`libc/sysv/consts.sh`, `libc/sock/recvmsg.c`, `libc/sock/sendmsg.c`),
+each system. Issue 246.
+
+**Symptom.** The build had `--disable-esock`, and
+`socket:open(inet, stream, tcp)` gave `{error, {invalid, {protocol,
+tcp}}}`. Thus `gen_tcp` and `gen_udp` with `{inet_backend, socket}`
+failed. With the NIF, the compile and the boot failed:
+
+- `prim_socket_nif.c` names `IPPROTO_IGMP`, and
+  `unix_socket_syncio.c` names the field `ifr_mtu` of `struct ifreq`.
+  Cosmopolitan has neither.
+- `on_load()` of the NIF asserts that `sysconf(_SC_IOV_MAX)` is above 0.
+  `sysconf()` of Cosmopolitan does not know `_SC_IOV_MAX` and gives -1,
+  so the VM stopped at boot. The constant `IOV_MAX` is 1024, or 16 on
+  Windows.
+- On the BSDs and XNU, the libc gives the control data of `recvmsg()`
+  and `sendmsg()` to the kernel in the Linux layout (C17). For a call
+  with an address, the libc gives the kernel a copy of `struct msghdr`,
+  and copies back only the address. The kernel thus writes
+  `msg_controllen` and `msg_flags` into the copy. The NIF always gives
+  `recvmsg()` an address and a control buffer, so it read a control
+  buffer that the kernel did not write.
+- On Windows, `recvmsg()` and `sendmsg()` refuse a call with a control
+  buffer (`EINVAL`). Thus each `socket:recvmsg/2` failed.
+
+**Workaround in BEAM.com.**
+
+- `erts_cosmo.h` defines `IPPROTO_IGMP` as 2, and `ifr_mtu` as
+  `ifr_ifru.ifru_ivalue`, the `int` at the start of the union on Linux,
+  the BSDs and XNU.
+- `patches/otp/0010-socket-nif.patch`: the NIF uses `IOV_MAX` when
+  `sysconf()` fails. Its `recvmsg()` and `sendmsg()` give the BSD and
+  XNU kernels a control buffer in the native layout, as `sys_uds.c` does
+  (C17). `recvmsg()` reads the native entries until an entry of length
+  0, and writes them in the Linux layout. When the call has an address,
+  the flags of the message (`MSG_TRUNC`, `MSG_CTRUNC`) are lost, and
+  `msg_flags` is 0. On Windows, `recvmsg()` gets no control buffer and
+  gives no control message, and `sendmsg()` with a control message
+  fails with `einval`.
+- `tests/programs/socket_check.erl` checks TCP, UDP, the select messages
+  of `nowait`, `sendmsg` and `recvmsg` with the control message of
+  `{ip, recvttl}`, the options, and `gen_tcp` and `gen_udp` with
+  `{inet_backend, socket}`.
+
+The NIF supports only the options and the control messages whose names
+Cosmopolitan defines. `socket:supports(options)` thus has fewer options
+than plain OTP on Linux, for example no `{ip, recvtos}`, `{ip, pktinfo}`,
+`{socket, bindtodevice}`, `{socket, protocol}` or `{socket, domain}`.
+`net:if_names/0` gives `{error, enotsup}`, because Cosmopolitan has no
+`if_nameindex()`.
+
+**Possible upstream fix.** `_SC_IOV_MAX` in `sysconf()`, the names
+`IPPROTO_IGMP` and `ifr_mtu`, and the change of C17, which also copies
+back `msg_controllen` and `msg_flags`.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
@@ -3627,6 +3686,23 @@ the field to 0 in `inet_start()`. The code of BEAM.com for Windows gives
 the tag `reuseport`.
 
 **Possible upstream fix.** The same, and the tag `am_reuseport`.
+
+### O31. unix_socket_syncio.c: the `#else` branch of `SIOCATMARK`
+
+**Status:** OTP 29.1.2
+(`erts/emulator/nifs/unix/unix_socket_syncio.c`). Seen with
+Cosmopolitan, which has no `SIOCATMARK`.
+
+**Cause.** When `SIOCATMARK` is not defined, the `#else` branch defines
+`IOCTL_FIONSPACE_FUNC2_DECL` in place of `IOCTL_SIOCATMARK_FUNC2_DECL`.
+The name `IOCTL_SIOCATMARK_FUNC2_DECL` then stays in the source, and the
+compile fails with "expected ';' before 'static'". The compile then
+gives one warning: `encode_ioctl_bvalue` is not used.
+
+**Workaround in BEAM.com.** `patches/otp/0010-socket-nif.patch` corrects
+the name.
+
+**Possible upstream fix.** The same.
 
 ## Emscripten
 

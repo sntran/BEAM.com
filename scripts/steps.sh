@@ -677,7 +677,6 @@ step_configure() {
         erl_cv_clock_gettime_monotonic_high_resolution=CLOCK_MONOTONIC \
         $jit \
         --disable-kernel-poll \
-        --disable-esock \
         --disable-security-hardening-flags \
         --disable-pie \
         --disable-parallel-configure \

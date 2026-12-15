@@ -1,0 +1,242 @@
+The socket NIF (prim_socket_nif.c) with Cosmopolitan. BEAM.com builds the
+NIF now; before, the configure step had --disable-esock.
+
+1. on_load() asserts that iov_max is above 0. sysconf(_SC_IOV_MAX) of
+   Cosmopolitan gives -1, and the VM then stopped at boot. With
+   Cosmopolitan, the NIF uses IOV_MAX: 1024, or 16 on Windows. See C79 of
+   docs/UPSTREAM.md.
+
+2. unix_socket_syncio.c: when SIOCATMARK is not defined, the #else branch
+   defines IOCTL_FIONSPACE_FUNC2_DECL in place of
+   IOCTL_SIOCATMARK_FUNC2_DECL. The name then stays in the source and the
+   compile fails. Cosmopolitan has no SIOCATMARK. See O31 of
+   docs/UPSTREAM.md.
+
+3. unix_socket_syncio.c: recvmsg() and sendmsg() give the control
+   messages in the layout of each system. On the BSDs and XNU, the libc
+   gives the control data to the kernel in the Linux layout, and for a
+   call with an address it does not give back msg_controllen and
+   msg_flags. On Windows, the libc refuses a call with a control buffer.
+   See C17 and C79 of docs/UPSTREAM.md.
+
+diff --git a/erts/emulator/nifs/common/prim_socket_nif.c b/erts/emulator/nifs/common/prim_socket_nif.c
+--- a/erts/emulator/nifs/common/prim_socket_nif.c
++++ b/erts/emulator/nifs/common/prim_socket_nif.c
+@@ -18989,6 +18989,12 @@ int on_load(ErlNifEnv* env, void** priv_data, ERL_NIF_TERM load_info)
+         sysconf(_SC_IOV_MAX)
+ #endif
+         ;
++#if defined(__COSMOPOLITAN__)
++    /* BEAM.com: sysconf() of Cosmopolitan does not know _SC_IOV_MAX. Its
++     * IOV_MAX is 1024, or 16 on Windows. */
++    if (data.iov_max <= 0)
++        data.iov_max = IOV_MAX > 0 ? IOV_MAX : 16;
++#endif
+     ESOCK_ASSERT( data.iov_max > 0 );
+ 
+ 
+diff --git a/erts/emulator/nifs/unix/unix_socket_syncio.c b/erts/emulator/nifs/unix/unix_socket_syncio.c
+--- a/erts/emulator/nifs/unix/unix_socket_syncio.c
++++ b/erts/emulator/nifs/unix/unix_socket_syncio.c
+@@ -235,16 +235,192 @@
+ #define sock_ensure_peers(e)                                    \
+     if (ctrl.sctp.getpaddrs == NULL)                            \
+         return enif_raise_exception((e), MKA((e), "notsup"));
++#if defined(__COSMOPOLITAN__)
++/*
++ * BEAM.com: the control messages of recvmsg() and sendmsg() in the layout
++ * of each system (C17 and C79 of docs/UPSTREAM.md).
++ *
++ * The struct cmsghdr of Cosmopolitan has the Linux layout. The libc gives
++ * the control data to the BSD and XNU kernels unchanged. These kernels
++ * use a 32-bit cmsg_len, with the data at offset 12 (XNU, 4-byte
++ * alignment) or 16 (the BSDs, 8-byte alignment). For a call with an
++ * address, the libc gives the kernel a copy of struct msghdr and copies
++ * back only the address. Thus the kernel writes msg_controllen and
++ * msg_flags into the copy. On Windows, the libc refuses each recvmsg()
++ * and sendmsg() with a control buffer (EINVAL).
++ *
++ * On the BSDs and XNU, these functions give the kernel a control buffer
++ * in the native layout, full of zeros. recvmsg() reads its entries until
++ * an entry of length 0, and writes them in the Linux layout. When the
++ * call has an address, the flags of the message (MSG_TRUNC, MSG_CTRUNC)
++ * are lost, and msg_flags is 0. On Windows, recvmsg() gets no control
++ * buffer and gives no control message.
++ */
++#define ESSIO_HOSTXNU 8
++#define ESSIO_HOSTBSD (8 | 16 | 32 | 64) /* XNU, OpenBSD, FreeBSD, NetBSD */
++#define ESSIO_ALIGN(N, A) (((N) + (A) - 1) & ~((size_t) (A) - 1))
++
++static size_t essio_cmsg_hdrlen(void)
++{
++    return (__hostos & ESSIO_HOSTXNU) ? 12 : 16;
++}
++
++static size_t essio_cmsg_align(void)
++{
++    return (__hostos & ESSIO_HOSTXNU) ? 4 : 8;
++}
++
++static ssize_t essio_cosmo_recvmsg(int fd, struct msghdr* msg, int flags)
++{
++    struct msghdr m = *msg;
++    size_t        size = msg->msg_controllen, natlen, out = 0;
++    size_t        hdr = essio_cmsg_hdrlen(), align = essio_cmsg_align();
++    char         *nat = NULL, *p;
++    ssize_t       res;
++    int           save;
++
++    if (beam_com_is_windows() && msg->msg_control != NULL) {
++        m.msg_control    = NULL;
++        m.msg_controllen = 0;
++        res = recvmsg(fd, &m, flags);
++        msg->msg_namelen    = m.msg_namelen;
++        msg->msg_controllen = 0;
++        msg->msg_flags      = 0;
++        return res;
++    }
++    if (!(__hostos & ESSIO_HOSTBSD))
++        return recvmsg(fd, msg, flags);
++
++    if (msg->msg_control != NULL && size > 0) {
++        if ((nat = calloc(1, size)) == NULL) {
++            errno = ENOMEM;
++            return -1;
++        }
++    } else {
++        size = 0;
++    }
++    m.msg_control    = nat;
++    m.msg_controllen = size;
++    m.msg_flags      = 0;
++    res = recvmsg(fd, &m, flags);
++    if (res < 0) {
++        save = errno;
++        free(nat);
++        errno = save;
++        return res;
++    }
++    msg->msg_namelen = m.msg_namelen;
++    if (msg->msg_name == NULL) {
++        /* The kernel wrote a 32-bit msg_controllen, and msg_flags in the
++         * upper half of the msg_controllen of Cosmopolitan. */
++        natlen = (uint32_t) m.msg_controllen;
++        if (natlen > size)
++            natlen = size;
++        msg->msg_flags = (int) (m.msg_controllen >> 32);
++    } else {
++        natlen = size;
++        msg->msg_flags = 0;
++    }
++    for (p = nat; nat != NULL && p + hdr <= nat + natlen; ) {
++        uint32_t        len;
++        int             level, type;
++        size_t          dlen;
++        struct cmsghdr* cmsg;
++
++        memcpy(&len, p, sizeof(len));
++        memcpy(&level, p + 4, sizeof(level));
++        memcpy(&type, p + 8, sizeof(type));
++        if (len < hdr || len > (size_t) (nat + natlen - p))
++            break;
++        dlen = len - hdr;
++        if (out + CMSG_LEN(dlen) > size) {
++            msg->msg_flags |= MSG_CTRUNC;
++            break;
++        }
++        cmsg = (struct cmsghdr*) ((char*) msg->msg_control + out);
++        cmsg->cmsg_len   = CMSG_LEN(dlen);
++        cmsg->cmsg_level = level;
++        cmsg->cmsg_type  = type;
++        memcpy(CMSG_DATA(cmsg), p + hdr, dlen);
++        out += CMSG_SPACE(dlen);
++        if (out > size)
++            out = size;
++        p += ESSIO_ALIGN(len, align);
++    }
++    msg->msg_controllen = out;
++    free(nat);
++    return res;
++}
++
++static ssize_t essio_cosmo_sendmsg(int fd, const struct msghdr* msg, int flags)
++{
++    struct msghdr   m = *msg;
++    size_t          hdr = essio_cmsg_hdrlen(), align = essio_cmsg_align();
++    size_t          out = 0;
++    char           *nat, *end;
++    struct cmsghdr* cmsg;
++    ssize_t         res;
++    int             save;
++
++    if (!(__hostos & ESSIO_HOSTBSD) ||
++        msg->msg_control == NULL || msg->msg_controllen == 0)
++        return sendmsg(fd, msg, flags);
++
++    /* An entry in the native layout is not longer than in the Linux
++     * layout. */
++    if ((nat = calloc(1, msg->msg_controllen)) == NULL) {
++        errno = ENOMEM;
++        return -1;
++    }
++    end = (char*) msg->msg_control + msg->msg_controllen;
++    for (cmsg = CMSG_FIRSTHDR(&m); cmsg != NULL;
++         cmsg = CMSG_NXTHDR(&m, cmsg)) {
++        uint32_t len;
++        size_t   dlen;
++
++        if (cmsg->cmsg_len < CMSG_LEN(0) ||
++            cmsg->cmsg_len > (size_t) (end - (char*) cmsg))
++            break;
++        dlen = cmsg->cmsg_len - CMSG_LEN(0);
++        len  = (uint32_t) (hdr + dlen);
++        if (out + len > msg->msg_controllen)
++            break;
++        memcpy(nat + out, &len, sizeof(len));
++        memcpy(nat + out + 4, &cmsg->cmsg_level, sizeof(int));
++        memcpy(nat + out + 8, &cmsg->cmsg_type, sizeof(int));
++        memcpy(nat + out + hdr, CMSG_DATA(cmsg), dlen);
++        out += ESSIO_ALIGN(len, align);
++        if (out > msg->msg_controllen)
++            out = msg->msg_controllen;
++    }
++    m.msg_control    = nat;
++    m.msg_controllen = out;
++    res = sendmsg(fd, &m, flags);
++    save = errno;
++    free(nat);
++    errno = save;
++    return res;
++}
++#endif
++
+ #define sock_recv(s,buf,len,flag)       recv((s),(buf),(len),(flag))
+ #define sock_recvfrom(s,buf,blen,flag,addr,alen) \
+     recvfrom((s),(buf),(blen),(flag),(addr),(alen))
++#if defined(__COSMOPOLITAN__)
++#define sock_recvmsg(s,msghdr,flag)     essio_cosmo_recvmsg((s),(msghdr),(flag))
++#else
+ #define sock_recvmsg(s,msghdr,flag)     recvmsg((s),(msghdr),(flag))
++#endif
+ #ifdef HAVE_RECVMMSG
+ #define sock_recvmmsg(s,mmsghdr,vlen,flag,timeout) \
+     recvmmsg((s),(mmsghdr),(vlen),(flag),(timeout))
+ #endif
+ #define sock_send(s,buf,len,flag)       send((s), (buf), (len), (flag))
++#if defined(__COSMOPOLITAN__)
++#define sock_sendmsg(s,msghdr,flag)     essio_cosmo_sendmsg((s),(msghdr),(flag))
++#else
+ #define sock_sendmsg(s,msghdr,flag)     sendmsg((s),(msghdr),(flag))
++#endif
+ #ifdef HAVE_SENDMMSG
+ #define sock_sendmmsg(s,mmsghdr,vlen,flag) \
+     sendmmsg((s),(mmsghdr),(vlen),(flag))
+@@ -5729,7 +5905,7 @@ ERL_NIF_TERM essio_ioctl_gifconf(ErlNifEnv*       env,
+ #define IOCTL_SIOCATMARK_FUNC2_DECL                             \
+     IOCTL_GET_REQUEST2_DECL(siocatmark, SIOCATMARK, bvalue)
+ #else
+-#define IOCTL_FIONSPACE_FUNC2_DECL
++#define IOCTL_SIOCATMARK_FUNC2_DECL
+ #endif
+ 
+ #define IOCTL_GET_FUNCS2                        \
