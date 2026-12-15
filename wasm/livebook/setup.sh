@@ -55,8 +55,8 @@ cd "$DIR"
 # of beam.com. The patch turns off its port programs.
 OTP=$("$BEAM_COM" --version | sed -n 's/^ *Erlang\/OTP *: *//p')
 # The files of the commit of the tag, not of the tag (a tag can move).
-if [ -z "${OTP_COMMIT:-}" ] && [ "$OTP" = 29.1.2 ]; then
-    OTP_COMMIT=d199a49a01a2079afb6f2c5c9ae047cd4555e68d
+if [ -z "${OTP_COMMIT:-}" ] && [ "$OTP" = 29.2 ]; then
+    OTP_COMMIT=4a11817e5a5d17296c59884a4639e6e81ea56da3
 fi
 : "${OTP_COMMIT:?set OTP_COMMIT, the commit of the tag OTP-$OTP}"
 OS_MON=https://raw.githubusercontent.com/erlang/otp/$OTP_COMMIT/lib/os_mon

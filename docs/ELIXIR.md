@@ -6,7 +6,7 @@ also an Elixir installation in one file: `mix`, `iex`, `elixir`,
 
 ## Elixir programs
 
-Elixir is compiled with the Erlang/OTP 29.1.2 of `beam.com`, and its beam
+Elixir is compiled with the Erlang/OTP 29.2 of `beam.com`, and its beam
 files have no debug information: 2.8 MB in the zip, with the docs for
 `h/1` in `iex`. So `beam.com INPUT -o OUTPUT` compiles Elixir code
 without an Elixir installation:
