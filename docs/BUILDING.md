@@ -228,6 +228,14 @@ or rebar3. A custom build can have more, or less:
   builds and tests each pair of these versions. Add a version to a table
   only after that workflow passes.
 
+- `OPENSSL_VERSION=3.5.10 OPENSSL_COMMIT=...`: another version of OpenSSL
+  for the `crypto` NIF. 3.5 is the long-term support release of OpenSSL
+  (until 2030-04-08), and the default is the newest 4.0 release. The
+  patches of `patches/openssl` apply to both. `OPENSSL_VERSIONS` of
+  [`scripts/custom_build.py`](../scripts/custom_build.py) gives the
+  versions of the forms, and `custom-build-versions.yml` builds and tests
+  each one that is not the default.
+
 With `HEX=1 REBAR3=1`, a clone of a project, `mix.com deps.get` and
 `iex.com -S mix phx.server` work as with a normal Elixir installation.
 
@@ -356,6 +364,7 @@ curl -fo beam.com 'https://mkfifo.com/beam.com?otp_version=29.1.2&apps+=mnesia&a
   | Field | Value |
   |---|---|
   | `otp_version` | A version of Erlang/OTP of `OTP_VERSIONS` of `scripts/custom_build.py`. |
+  | `openssl_version` | A version of OpenSSL of `OPENSSL_VERSIONS` of `scripts/custom_build.py`: `3.5.10` is the long-term support release. |
   | `elixir_version` | A version of Elixir of `ELIXIR_VERSIONS`. Empty, or `none`: no Elixir. |
   | `apps+` | More OTP applications, with commas (also `apps`). |
   | `apps-` | The default OTP applications to leave out, with commas: parsetools, asn1, public_key, ssl, inets, ssh, xmerl, runtime_tools, tools and syntax_tools (also `omit`, the older name). |

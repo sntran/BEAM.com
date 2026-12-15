@@ -70,6 +70,10 @@ on:
         description: The version of Elixir (ELIXIR_VERSIONS of scripts/custom_build.py). Empty for the default, or for no Elixir when the input elixir is empty.
         type: string
         default: ""
+      openssl_version:
+        description: The version of OpenSSL of the crypto NIF (OPENSSL_VERSIONS of scripts/custom_build.py). Empty for the default.
+        type: string
+        default: ""
       reply:
         description: The encrypted address of the requester (from the FIFO beam.com of mkfifo.com)
         type: string
@@ -120,11 +124,11 @@ concurrency:
   group: custom-build-${{ github.event.issue.number || (inputs.url != '' && format('url-{0}', inputs.url)) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ inputs.url == '' }}
 
-# The step "Read the choices" sets OTP_VERSION and ELIXIR_VERSION, with
-# their commits.
+# The step "Read the choices" sets OTP_VERSION, ELIXIR_VERSION and
+# OPENSSL_VERSION, with their commits. So the env here has no version of
+# OpenSSL: the keys of its caches come from the choice.
 env:
   COSMOCC_VERSION: "4.0.2-patched.9"
-  OPENSSL_VERSION: "4.0.4"
   EMSDK_VERSION: "6.0.10"
 
 jobs:
@@ -177,6 +181,7 @@ jobs:
           INPUT_NIFS: ${{ inputs.nifs }}
           INPUT_OTP_VERSION: ${{ inputs.otp_version }}
           INPUT_ELIXIR_VERSION: ${{ inputs.elixir_version }}
+          INPUT_OPENSSL_VERSION: ${{ inputs.openssl_version }}
           INPUT_REPLY: ${{ inputs.reply }}
           INPUT_URL: ${{ inputs.url }}
           INPUT_QUERY: ${{ inputs.query }}
@@ -494,7 +499,7 @@ jobs:
           {
             echo "The build is ready: [$OUT_NAME]($URL) (a zip with the file; the download needs a GitHub account, for 90 days)."
             echo
-            echo "Erlang/OTP $OTP_VERSION. Elixir: $ELIXIR (version $ELIXIR_VERSION)."
+            echo "Erlang/OTP $OTP_VERSION. Elixir: $ELIXIR (version $ELIXIR_VERSION). OpenSSL $OPENSSL_VERSION."
             echo
             echo "OTP applications added: ${OTP_APPS:-none}. Hex: $HEX. rebar3: $REBAR3. More NIFs: ${EXTRA_NIFS:-none}. Elixir: $ELIXIR. JIT: $JIT. SQLite: $SQLITE. WebAssembly: $WASM."
             echo

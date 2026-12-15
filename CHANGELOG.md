@@ -5,6 +5,13 @@ notes of its release.
 
 ## Unreleased
 
+- A custom build can choose the version of OpenSSL of the `crypto` NIF:
+  4.0.4 (the default) or 3.5.10, the long-term support release of OpenSSL
+  (until April 2030). The form of mkfifo.com/beam.com has the list
+  "OpenSSL", a query has the field `openssl_version`, and an issue has
+  the list "OpenSSL version". A build with the default version keeps its
+  key, so the files of the URLs stay. `custom-build-versions.yml` builds
+  and tests a build with 3.5.10.
 - The build uses OpenSSL 4.0.4, with the security fixes of 1 December
   2026. Most of them are in `libssl` (ECH, QUIC, DANE), which BEAM.com
   does not use: the `ssl` application of OTP has its own TLS, and the
