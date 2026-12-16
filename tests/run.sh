@@ -718,12 +718,18 @@ if [ -d examples ]; then
     # and gen_tcp and gen_udp with {inet_backend, socket}.
     check beam.com '^socket_check: open and close: ok$@@^socket_check: tcp: connect, send and recv: ok$@@^socket_check: nowait: the select messages of accept and recv: ok$@@^socket_check: udp: sendto and recvfrom: ok$@@^socket_check: msg: sendmsg and recvmsg: ok$@@^socket_check: msg: the control message of recvttl: ok$@@^socket_check: msg: sendmsg with a control message, .*: ok$@@^socket_check: options: each value reads back: ok$@@^socket_check: options: type: ok$@@^socket_check: gen_tcp with inet_backend socket: ok$@@^socket_check: gen_udp with inet_backend socket: ok$@@^socket_check: ok$' \
         tests/programs/socket_check.erl
-    # A precompiled NIF library of Linux from Hex (beam_com_nif_so.c): the
-    # builds of rusty_csv 0.5.0 for musl and glibc, on x86_64 on each
-    # system, and on aarch64 on Linux. The program gets each file from the
-    # release, with its checksum.
-    case $os-$(uname -m) in *-amd64|*-x86_64|linux-aarch64|linux-arm64) so_run=1 ;; *) so_run= ;; esac
-    for abi in musl gnu; do
+    # A precompiled NIF library from Hex: the builds of rusty_csv 0.5.0
+    # for musl and glibc (beam_com_nif_so.c), on x86_64 on each system and
+    # on aarch64 on Linux, and the build for macOS on Apple silicon
+    # (beam_com_nif_macho.c). The program gets each file from the release,
+    # with its checksum.
+    for abi in musl gnu darwin; do
+        case $abi:$os-$(uname -m) in
+        musl:*-amd64|musl:*-x86_64|gnu:*-amd64|gnu:*-x86_64) so_run=1 ;;
+        musl:linux-aarch64|musl:linux-arm64|gnu:linux-aarch64|gnu:linux-arm64) so_run=1 ;;
+        darwin:darwin-arm64) so_run=1 ;;
+        *) so_run= ;;
+        esac
         if [ -n "$so_run" ]; then
             net_check beam.com '^so_check: compile and load in [0-9]* ms: ok$@@^so_check: parse_string: ok$@@^so_check: parse_string_parallel, 200000 rows: ok$@@^so_check: the streaming parser: ok$@@^so_check: 50 processes at a time: ok$@@^so_check: a bad argument gives badarg: ok$@@^so_check: ok$' \
                 tests/programs/so_check.erl -- "$abi" "$dir/so-$abi"

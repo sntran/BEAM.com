@@ -634,7 +634,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_fs.h "$ROOT"/c_src/cosmo/beam_com_seatbelt.c \
        "$ROOT"/c_src/cosmo/beam_com_seatbelt.h "$ROOT"/c_src/cosmo/beam_com_nif.c \
        "$ROOT"/c_src/cosmo/beam_com_nif.h "$ROOT"/c_src/cosmo/beam_com_nif_syms.c \
-       "$ROOT"/c_src/cosmo/beam_com_nif_so.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_so.c "$ROOT"/c_src/cosmo/beam_com_nif_macho.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_libc.h "$ROOT"/c_src/cosmo/beam_com_nif_cxx.h \
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
@@ -2427,10 +2427,10 @@ step_test() {
         fi
         cat "$BUILD/test.out"
         grep -q ': no no_such_function$' "$BUILD/test.out"
-        # The check of the precompiled NIF libraries of Linux
+        # The check of the precompiled NIF libraries of Linux and macOS
         # (tests/cosmo/nif_so_check.c) builds: tests/run.sh loads such a
         # library in beam.com (tests/programs/so_check.erl).
-        log "Building the check of the precompiled NIF libraries of Linux"
+        log "Building the check of the precompiled NIF libraries"
         cosmocc -O2 -Wall -Wno-unused-function -I"$ERL_TOP/erts/emulator/beam" \
             -c "$ROOT/tests/cosmo/nif_so_check.c" -o "$BUILD/nif_so_check.o"
         cosmocc -O2 -I"$ERL_TOP/erts/emulator/beam" \

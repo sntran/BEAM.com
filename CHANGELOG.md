@@ -13,6 +13,12 @@ notes of its release.
   The precompiled builds of rusty_csv 0.5.0 pass a test of parses,
   threads, a resource and 50 processes at a time. See "Precompiled NIF
   libraries of Linux" in `docs/NIFS.md`.
+- On macOS on Apple silicon, `erlang:load_nif/2` loads the precompiled
+  NIF library of macOS: the Mach-O dylib that a package on Hex gives for
+  `aarch64-apple-darwin`, the file that rustler_precompiled gets there.
+  Shims give the dylib the structures and numbers of macOS, and a panic
+  of Rust stops at the guard of Rustler. See "Precompiled NIF libraries
+  of macOS" in `docs/NIFS.md`.
 - beam.com uses Erlang/OTP 29.2 (ERTS 17.1.3), the newest release of
   OTP. Before, the default was OTP 29.1.2. The default Elixir stays
   1.20.5.

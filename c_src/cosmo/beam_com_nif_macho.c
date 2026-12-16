@@ -1,0 +1,1695 @@
+/*
+ * BEAM.com: precompiled NIF libraries of macOS on Apple silicon
+ * (docs/NIFS.md, "Precompiled NIF libraries of macOS"). beam_com_nif.c
+ * includes this file after beam_com_nif_so.c: it uses the stubs and the
+ * trampoline of that file (bcn_so_tramp), and the static TLS area.
+ *
+ * On macOS on Apple silicon, rustler_precompiled and elixir_make get the
+ * NIF of the package for aarch64-apple-darwin: a Mach-O dylib. The code of
+ * Linux for aarch64 cannot run there, because macOS reserves x18. The
+ * code of macOS never uses x18, and it reaches the system only through
+ * its imports. bcn_load_macho() loads such a dylib as dyld does:
+ *
+ *   - The segments go into one mapping, at an address of the system. The
+ *     rebase opcodes (LC_DYLD_INFO) add the address of the mapping, and
+ *     the bind and lazy bind opcodes give each import its address at the
+ *     load. Chained fixups (LC_DYLD_CHAINED_FIXUPS) are not supported yet.
+ *   - Each import comes from the shims below (the structures and the
+ *     numbers of macOS that differ from Cosmopolitan: struct stat, struct
+ *     dirent, stack_t, the keys of sysconf(), the mutex types, the static
+ *     initializers of pthread, the variadic open(), libdispatch
+ *     semaphores), else from the table of the program. A call goes
+ *     through a stub and bcn_so_tramp, which give x28 the thread pointer
+ *     of the program from its copy (the TSD slot of libSystem).
+ *   - The thread-local variables (__thread_vars) get bcm_tlv_get as their
+ *     thunk, and their data a part of the static TLS area.
+ *   - The DWARF unwind table (__eh_frame) goes to libunwind, with an FDE
+ *     for each function that has only a compact entry of the mode FRAME
+ *     in __unwind_info. A panic of Rust thus reaches the catch of
+ *     Rustler. The other compact entries are for leaf functions.
+ *   - The initializers (__mod_init_func, __init_offsets) run.
+ *
+ * The values of errno and the flags of open() and mmap() of macOS are the
+ * values of Cosmopolitan on macOS, so they need no shims.
+ */
+
+#if defined(__aarch64__)
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <libc/calls/calls.h>
+#include <libc/stdio/rand.h>
+
+extern char __etext[]; /* the end of the text of the program */
+
+#define BCM_MH_MAGIC_64 0xfeedfacfu
+#define BCM_CPU_TYPE_ARM64 0x0100000cu
+#define BCM_MH_DYLIB 6
+#define BCM_LC_SEGMENT_64 0x19u
+#define BCM_LC_SYMTAB 0x2u
+#define BCM_LC_DYLD_INFO 0x22u
+#define BCM_LC_DYLD_INFO_ONLY 0x80000022u
+#define BCM_LC_LOAD_DYLIB 0xcu
+#define BCM_LC_LOAD_WEAK_DYLIB 0x80000018u
+#define BCM_LC_REEXPORT_DYLIB 0x8000001fu
+#define BCM_LC_LOAD_UPWARD_DYLIB 0x80000023u
+#define BCM_LC_DYLD_CHAINED_FIXUPS 0x80000034u
+
+#define BCM_S_TYPE 0xffu
+#define BCM_S_MOD_INIT_FUNC_POINTERS 0x9u
+#define BCM_S_THREAD_LOCAL_REGULAR 0x11u
+#define BCM_S_THREAD_LOCAL_ZEROFILL 0x12u
+#define BCM_S_THREAD_LOCAL_VARIABLES 0x13u
+#define BCM_S_INIT_FUNC_OFFSETS 0x16u
+
+#define BCM_VM_PROT_READ 1
+#define BCM_VM_PROT_WRITE 2
+#define BCM_VM_PROT_EXECUTE 4
+
+#define BCM_MAX_SEGS 16
+#define BCM_MAX_DYLIBS 32
+#define BCM_MAX_STUBS 2048
+
+typedef struct {
+    uint32_t magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved;
+} bcm_header;
+
+typedef struct {
+    uint32_t cmd, cmdsize;
+} bcm_lc;
+
+typedef struct {
+    uint32_t cmd, cmdsize;
+    char segname[16];
+    uint64_t vmaddr, vmsize, fileoff, filesize;
+    uint32_t maxprot, initprot, nsects, flags;
+} bcm_seg;
+
+typedef struct {
+    char sectname[16], segname[16];
+    uint64_t addr, size;
+    uint32_t offset, align, reloff, nreloc, flags, reserved1, reserved2, reserved3;
+} bcm_sect;
+
+typedef struct {
+    uint32_t cmd, cmdsize, rebase_off, rebase_size, bind_off, bind_size, weak_bind_off,
+        weak_bind_size, lazy_bind_off, lazy_bind_size, export_off, export_size;
+} bcm_dyld_info;
+
+typedef struct {
+    uint32_t cmd, cmdsize, symoff, nsyms, stroff, strsize;
+} bcm_symtab;
+
+typedef struct {
+    uint32_t n_strx;
+    uint8_t n_type, n_sect;
+    uint16_t n_desc;
+    uint64_t n_value;
+} bcm_nlist;
+
+_Static_assert(sizeof(bcm_header) == 32, "mach_header_64");
+_Static_assert(sizeof(bcm_seg) == 72, "segment_command_64");
+_Static_assert(sizeof(bcm_sect) == 80, "section_64");
+_Static_assert(sizeof(bcm_nlist) == 16, "nlist_64");
+
+#ifdef BEAM_COM_NIF_TEST
+/* tests/cosmo/nif_so_check.c: load a dylib also on Linux (under
+ * qemu-aarch64), to check the loader. */
+static int bcm_any_system;
+#else
+#define bcm_any_system 0
+#endif
+
+/* The thunk of the thread-local variables of macOS. The code calls it
+ * with x0: the descriptor {thunk, key, offset}, and it may change only
+ * x0, x16 and x17. The loader puts the offset from the thread pointer of
+ * the program in the descriptor. */
+void bcm_tlv_get(void);
+__asm__(".text\n"
+        ".balign 16\n"
+        ".globl bcm_tlv_get\n"
+        ".hidden bcm_tlv_get\n"
+        ".type bcm_tlv_get,@function\n"
+        "bcm_tlv_get:\n"
+        "\tadrp x16, bcn_so_tp_kind\n"
+        "\tldr w16, [x16, #:lo12:bcn_so_tp_kind]\n"
+        "\tcbnz w16, 1f\n"
+        "\tmrs x16, tpidr_el0\n"
+        "\thint #0x7f\n" /* fixupobj keeps this mrs */
+        "\tb 2f\n"
+        "1:\tadrp x16, __tls_copy_key\n"
+        "\tldr x16, [x16, #:lo12:__tls_copy_key]\n"
+        "\tmrs x17, tpidrro_el0\n"
+        "\tand x17, x17, #-8\n"
+        "\tldr x16, [x17, x16, lsl #3]\n"
+        "2:\tldr x17, [x0, #16]\n"
+        "\tadd x0, x16, x17\n"
+        "\tret\n"
+        ".size bcm_tlv_get, .-bcm_tlv_get\n");
+
+/* open() of macOS: a variadic function, and the code of macOS gives the
+ * variadic arguments on the stack. The mode is the first one. */
+int bcm_open(const char *path, int flags, ...);
+__asm__(".text\n"
+        ".balign 16\n"
+        ".globl bcm_open\n"
+        ".hidden bcm_open\n"
+        ".type bcm_open,@function\n"
+        "bcm_open:\n"
+        "\tldr w2, [sp]\n"
+        "\tb open\n"
+        ".size bcm_open, .-bcm_open\n");
+
+/* struct stat of macOS (64-bit inodes). */
+struct bcm_stat {
+    int32_t st_dev;
+    uint16_t st_mode, st_nlink;
+    uint64_t st_ino;
+    uint32_t st_uid, st_gid;
+    int32_t st_rdev, pad;
+    struct timespec st_atim, st_mtim, st_ctim, st_birthtim;
+    int64_t st_size, st_blocks;
+    int32_t st_blksize;
+    uint32_t st_flags, st_gen;
+    int32_t st_lspare;
+    int64_t st_qspare[2];
+};
+_Static_assert(sizeof(struct bcm_stat) == 144, "the struct stat of macOS");
+
+static int bcm_stat_out(int r, const struct stat *h, struct bcm_stat *d)
+{
+    if (r)
+        return r;
+    memset(d, 0, sizeof(*d));
+    d->st_dev = (int32_t)h->st_dev;
+    d->st_mode = (uint16_t)h->st_mode;
+    d->st_nlink = (uint16_t)h->st_nlink;
+    d->st_ino = h->st_ino;
+    d->st_uid = h->st_uid;
+    d->st_gid = h->st_gid;
+    d->st_rdev = (int32_t)h->st_rdev;
+    d->st_atim = h->st_atim;
+    d->st_mtim = h->st_mtim;
+    d->st_ctim = h->st_ctim;
+    d->st_birthtim = h->st_birthtim;
+    d->st_size = h->st_size;
+    d->st_blocks = h->st_blocks;
+    d->st_blksize = (int32_t)h->st_blksize;
+    d->st_flags = h->st_flags;
+    d->st_gen = (uint32_t)h->st_gen;
+    return 0;
+}
+
+static int bcm_fstat(int fd, struct bcm_stat *d)
+{
+    struct stat h;
+    return bcm_stat_out(fstat(fd, &h), &h, d);
+}
+
+static int bcm_stat(const char *path, struct bcm_stat *d)
+{
+    struct stat h;
+    return bcm_stat_out(stat(path, &h), &h, d);
+}
+
+static int bcm_lstat(const char *path, struct bcm_stat *d)
+{
+    struct stat h;
+    return bcm_stat_out(lstat(path, &h), &h, d);
+}
+
+/* fstatat(): AT_FDCWD is -2 on macOS. */
+static int bcm_fstatat(int dir, const char *path, struct bcm_stat *d, int flags)
+{
+    struct stat h;
+    return bcm_stat_out(fstatat(dir == -2 ? AT_FDCWD : dir, path, &h, flags), &h, d);
+}
+
+/* struct dirent of macOS (64-bit inodes). */
+struct bcm_dirent {
+    uint64_t d_ino, d_seekoff;
+    uint16_t d_reclen, d_namlen;
+    uint8_t d_type;
+    char d_name[1024];
+};
+
+static void bcm_dirent_out(const struct dirent *h, struct bcm_dirent *d)
+{
+    size_t n = strlen(h->d_name);
+    if (n > sizeof(d->d_name) - 1)
+        n = sizeof(d->d_name) - 1;
+    d->d_ino = h->d_ino;
+    d->d_seekoff = 0;
+    d->d_reclen = (uint16_t)sizeof(*d);
+    d->d_namlen = (uint16_t)n;
+    d->d_type = h->d_type;
+    memcpy(d->d_name, h->d_name, n);
+    d->d_name[n] = '\0';
+}
+
+static int bcm_readdir_r(DIR *dir, struct bcm_dirent *e, struct bcm_dirent **res)
+{
+    struct dirent *h;
+    int save = errno;
+    errno = 0;
+    h = readdir(dir);
+    if (!h) {
+        int e2 = errno;
+        errno = save;
+        *res = NULL;
+        return e2;
+    }
+    bcm_dirent_out(h, e);
+    *res = e;
+    errno = save;
+    return 0;
+}
+
+/* readdir(): one entry for each open directory, until closedir(). */
+struct bcm_dir {
+    struct bcm_dir *next;
+    DIR *dir;
+    struct bcm_dirent e;
+};
+static struct bcm_dir *bcm_dirs;
+static pthread_mutex_t bcm_dirs_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct bcm_dirent *bcm_readdir(DIR *dir)
+{
+    struct dirent *h = readdir(dir);
+    struct bcm_dir *d;
+    if (!h)
+        return NULL;
+    pthread_mutex_lock(&bcm_dirs_lock);
+    for (d = bcm_dirs; d && d->dir != dir; d = d->next)
+        ;
+    if (!d && (d = calloc(1, sizeof(*d)))) {
+        d->dir = dir;
+        d->next = bcm_dirs;
+        bcm_dirs = d;
+    }
+    pthread_mutex_unlock(&bcm_dirs_lock);
+    if (!d) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    bcm_dirent_out(h, &d->e);
+    return &d->e;
+}
+
+static int bcm_closedir(DIR *dir)
+{
+    struct bcm_dir **p, *d;
+    pthread_mutex_lock(&bcm_dirs_lock);
+    for (p = &bcm_dirs; *p && (*p)->dir != dir; p = &(*p)->next)
+        ;
+    if ((d = *p))
+        *p = d->next;
+    pthread_mutex_unlock(&bcm_dirs_lock);
+    free(d);
+    return closedir(dir);
+}
+
+/* stack_t of macOS: {ss_sp, ss_size, ss_flags}. */
+struct bcm_stack {
+    void *ss_sp;
+    size_t ss_size;
+    int ss_flags;
+};
+
+static int bcm_sigaltstack(const struct bcm_stack *ss, struct bcm_stack *old)
+{
+    stack_t h, ho;
+    if (ss) {
+        memset(&h, 0, sizeof(h));
+        h.ss_sp = ss->ss_sp;
+        h.ss_size = ss->ss_size;
+        h.ss_flags = ss->ss_flags;
+    }
+    if (sigaltstack(ss ? &h : NULL, old ? &ho : NULL))
+        return -1;
+    if (old) {
+        old->ss_sp = ho.ss_sp;
+        old->ss_size = ho.ss_size;
+        old->ss_flags = ho.ss_flags;
+    }
+    return 0;
+}
+
+/* sysconf(): the keys of macOS. */
+static long bcm_sysconf(int name)
+{
+    switch (name) {
+    case 3: return sysconf(_SC_CLK_TCK);
+    case 5: return sysconf(_SC_OPEN_MAX);
+    case 29: return sysconf(_SC_PAGESIZE);
+    case 57: return sysconf(_SC_NPROCESSORS_CONF);
+    case 58: return sysconf(_SC_NPROCESSORS_ONLN);
+    case 70: return sysconf(_SC_GETGR_R_SIZE_MAX);
+    case 71: return sysconf(_SC_GETPW_R_SIZE_MAX);
+    case 200: return sysconf(_SC_PHYS_PAGES);
+    default:
+        errno = EINVAL;
+        return -1;
+    }
+}
+
+/* pthread: the static initializers of macOS have a signature in their
+ * first 8 bytes. Those of Cosmopolitan are zeros. The first use of such an
+ * object makes it an object of Cosmopolitan (64 bytes for a mutex, 48 for
+ * a condition variable on macOS, more than Cosmopolitan needs). */
+static pthread_mutex_t bcm_fix_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void bcm_mutex_fix(pthread_mutex_t *m)
+{
+    uint64_t sig;
+    int type = -1;
+    memcpy(&sig, m, sizeof(sig));
+    if ((sig & ~(uint64_t)0xf) != 0x32AAABA0u)
+        return;
+    pthread_mutex_lock(&bcm_fix_lock);
+    memcpy(&sig, m, sizeof(sig));
+    switch (sig) {
+    case 0x32AAABA7u: /* PTHREAD_MUTEX_INITIALIZER */
+    case 0x32AAABA3u: /* the first-fit initializer */
+        type = PTHREAD_MUTEX_DEFAULT;
+        break;
+    case 0x32AAABA1u:
+        type = PTHREAD_MUTEX_ERRORCHECK;
+        break;
+    case 0x32AAABA2u:
+        type = PTHREAD_MUTEX_RECURSIVE;
+        break;
+    }
+    if (type >= 0) {
+        memset(m, 0, 64);
+        if (type != PTHREAD_MUTEX_DEFAULT) {
+            pthread_mutexattr_t a;
+            pthread_mutexattr_init(&a);
+            pthread_mutexattr_settype(&a, type);
+            pthread_mutex_init(m, &a);
+            pthread_mutexattr_destroy(&a);
+        }
+    }
+    pthread_mutex_unlock(&bcm_fix_lock);
+}
+
+static void bcm_cond_fix(pthread_cond_t *c)
+{
+    uint64_t sig;
+    memcpy(&sig, c, sizeof(sig));
+    if (sig != 0x3CB0B1BBu)
+        return;
+    pthread_mutex_lock(&bcm_fix_lock);
+    memcpy(&sig, c, sizeof(sig));
+    if (sig == 0x3CB0B1BBu)
+        memset(c, 0, 48);
+    pthread_mutex_unlock(&bcm_fix_lock);
+}
+
+static int bcm_mutex_lock(pthread_mutex_t *m)
+{
+    bcm_mutex_fix(m);
+    return pthread_mutex_lock(m);
+}
+
+static int bcm_mutex_trylock(pthread_mutex_t *m)
+{
+    bcm_mutex_fix(m);
+    return pthread_mutex_trylock(m);
+}
+
+static int bcm_mutex_unlock(pthread_mutex_t *m)
+{
+    bcm_mutex_fix(m);
+    return pthread_mutex_unlock(m);
+}
+
+static int bcm_mutex_destroy(pthread_mutex_t *m)
+{
+    bcm_mutex_fix(m);
+    return pthread_mutex_destroy(m);
+}
+
+/* The mutex types of macOS: NORMAL 0, ERRORCHECK 1, RECURSIVE 2. */
+static int bcm_mutexattr_settype(pthread_mutexattr_t *a, int type)
+{
+    switch (type) {
+    case 0: return pthread_mutexattr_settype(a, PTHREAD_MUTEX_NORMAL);
+    case 1: return pthread_mutexattr_settype(a, PTHREAD_MUTEX_ERRORCHECK);
+    case 2: return pthread_mutexattr_settype(a, PTHREAD_MUTEX_RECURSIVE);
+    default: return EINVAL;
+    }
+}
+
+static int bcm_cond_wait(pthread_cond_t *c, pthread_mutex_t *m)
+{
+    bcm_cond_fix(c);
+    bcm_mutex_fix(m);
+    return pthread_cond_wait(c, m);
+}
+
+static int bcm_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *t)
+{
+    bcm_cond_fix(c);
+    bcm_mutex_fix(m);
+    return pthread_cond_timedwait(c, m, t);
+}
+
+static int bcm_cond_signal(pthread_cond_t *c)
+{
+    bcm_cond_fix(c);
+    return pthread_cond_signal(c);
+}
+
+static int bcm_cond_broadcast(pthread_cond_t *c)
+{
+    bcm_cond_fix(c);
+    return pthread_cond_broadcast(c);
+}
+
+static int bcm_cond_destroy(pthread_cond_t *c)
+{
+    bcm_cond_fix(c);
+    return pthread_cond_destroy(c);
+}
+
+/* pthread_setname_np() of macOS names the thread that calls it. */
+static int bcm_setname(const char *name)
+{
+    return pthread_setname_np(pthread_self(), name);
+}
+
+static int bcm_threadid(pthread_t t, uint64_t *id)
+{
+    pthread_id_np_t k;
+    if (!id)
+        return EINVAL;
+    if (pthread_getunique_np(t ? t : pthread_self(), &k))
+        return ESRCH;
+    *id = (uint64_t)k;
+    return 0;
+}
+
+/* The top of the stack of the thread, and its size. */
+static int bcm_stack_of(pthread_t t, uintptr_t *top, size_t *size)
+{
+    pthread_attr_t a;
+    void *addr;
+    if (pthread_getattr_np(t, &a))
+        return -1;
+    if (pthread_attr_getstack(&a, &addr, size)) {
+        pthread_attr_destroy(&a);
+        return -1;
+    }
+    pthread_attr_destroy(&a);
+    *top = (uintptr_t)addr + *size;
+    return 0;
+}
+
+static void *bcm_stackaddr(pthread_t t)
+{
+    uintptr_t top;
+    size_t size;
+    return bcm_stack_of(t, &top, &size) ? NULL : (void *)top;
+}
+
+static size_t bcm_stacksize(pthread_t t)
+{
+    uintptr_t top;
+    size_t size;
+    return bcm_stack_of(t, &top, &size) ? 0 : size;
+}
+
+/* CCRandomGenerateBytes() of CommonCrypto: 0 is kCCSuccess. */
+static int bcm_random(void *p, size_t n)
+{
+    uint8_t *b = p;
+    while (n) {
+        ssize_t r = getrandom(b, n, 0);
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            return -4300; /* kCCRNGFailure */
+        }
+        b += r;
+        n -= (size_t)r;
+    }
+    return 0;
+}
+
+/* The semaphores of libdispatch. A wait takes DISPATCH_TIME_FOREVER or
+ * DISPATCH_TIME_NOW: an import of dispatch_time() (another timeout) stops
+ * the load. */
+struct bcm_sem {
+    pthread_mutex_t m;
+    pthread_cond_t c;
+    long value;
+};
+
+static void *bcm_sem_create(long value)
+{
+    struct bcm_sem *s;
+    if (value < 0 || !(s = calloc(1, sizeof(*s))))
+        return NULL;
+    pthread_mutex_init(&s->m, NULL);
+    pthread_cond_init(&s->c, NULL);
+    s->value = value;
+    return s;
+}
+
+static long bcm_sem_signal(void *p)
+{
+    struct bcm_sem *s = p;
+    pthread_mutex_lock(&s->m);
+    s->value++;
+    pthread_cond_signal(&s->c);
+    pthread_mutex_unlock(&s->m);
+    return 0;
+}
+
+static long bcm_sem_wait(void *p, uint64_t timeout)
+{
+    struct bcm_sem *s = p;
+    long r = 0;
+    pthread_mutex_lock(&s->m);
+    if (timeout == 0) {
+        if (s->value > 0)
+            s->value--;
+        else
+            r = 1;
+    } else {
+        while (s->value <= 0)
+            pthread_cond_wait(&s->c, &s->m);
+        s->value--;
+    }
+    pthread_mutex_unlock(&s->m);
+    return r;
+}
+
+static void bcm_release(void *p)
+{
+    struct bcm_sem *s = p;
+    if (!s)
+        return;
+    pthread_cond_destroy(&s->c);
+    pthread_mutex_destroy(&s->m);
+    free(s);
+}
+
+/* The destructors of the thread-local variables: the module stays, and a
+ * thread of a NIF ends with the program. */
+static void bcm_tlv_atexit(void (*f)(void *), void *obj)
+{
+    (void)f, (void)obj;
+}
+
+/* The images of dyld: none, for the backtraces of Rust. */
+static uint32_t bcm_image_count(void)
+{
+    return 0;
+}
+
+static void *bcm_image_null(uint32_t i)
+{
+    (void)i;
+    return NULL;
+}
+
+static intptr_t bcm_image_slide(uint32_t i)
+{
+    (void)i;
+    return 0;
+}
+
+static void bcm_bzero(void *p, size_t n)
+{
+    memset(p, 0, n);
+}
+
+/* dlsym(): the handles of macOS RTLD_DEFAULT (-2), RTLD_SELF (-3) and
+ * RTLD_MAIN_ONLY (-5) are the program. */
+static void *bcm_dlsym(void *h, const char *name)
+{
+    intptr_t k = (intptr_t)h;
+    return bcn_so_dlsym(k == -2 || k == -3 || k == -5 ? NULL : h, name);
+}
+
+/* The lazy binder of dyld: the loader binds each import at the load. */
+static void bcm_stub_binder(void)
+{
+    abort();
+}
+
+/* The shims, by the name of macOS without its "_". */
+static const struct {
+    const char *name;
+    void *addr;
+} bcm_shims[] = {
+    { "CCRandomGenerateBytes", (void *)bcm_random },
+    { "__error", (void *)__errno_location },
+    { "_dyld_get_image_header", (void *)bcm_image_null },
+    { "_dyld_get_image_name", (void *)bcm_image_null },
+    { "_dyld_get_image_vmaddr_slide", (void *)bcm_image_slide },
+    { "_dyld_image_count", (void *)bcm_image_count },
+    { "_tlv_atexit", (void *)bcm_tlv_atexit },
+    { "bzero", (void *)bcm_bzero },
+    { "closedir", (void *)bcm_closedir },
+    { "dispatch_release", (void *)bcm_release },
+    { "dispatch_semaphore_create", (void *)bcm_sem_create },
+    { "dispatch_semaphore_signal", (void *)bcm_sem_signal },
+    { "dispatch_semaphore_wait", (void *)bcm_sem_wait },
+    { "dlclose", (void *)bcn_so_dlclose },
+    { "dlerror", (void *)bcn_so_dlerror },
+    { "dlopen", (void *)bcn_so_dlopen },
+    { "dlsym", (void *)bcm_dlsym },
+    { "dyld_stub_binder", (void *)bcm_stub_binder },
+    { "fstat", (void *)bcm_fstat },
+    { "fstatat", (void *)bcm_fstatat },
+    { "lstat", (void *)bcm_lstat },
+    { "open", (void *)bcm_open },
+    { "pthread_cond_broadcast", (void *)bcm_cond_broadcast },
+    { "pthread_cond_destroy", (void *)bcm_cond_destroy },
+    { "pthread_cond_signal", (void *)bcm_cond_signal },
+    { "pthread_cond_timedwait", (void *)bcm_cond_timedwait },
+    { "pthread_cond_wait", (void *)bcm_cond_wait },
+    { "pthread_get_stackaddr_np", (void *)bcm_stackaddr },
+    { "pthread_get_stacksize_np", (void *)bcm_stacksize },
+    { "pthread_mutex_destroy", (void *)bcm_mutex_destroy },
+    { "pthread_mutex_lock", (void *)bcm_mutex_lock },
+    { "pthread_mutex_trylock", (void *)bcm_mutex_trylock },
+    { "pthread_mutex_unlock", (void *)bcm_mutex_unlock },
+    { "pthread_mutexattr_settype", (void *)bcm_mutexattr_settype },
+    { "pthread_setname_np", (void *)bcm_setname },
+    { "pthread_threadid_np", (void *)bcm_threadid },
+    { "readdir", (void *)bcm_readdir },
+    { "readdir_r", (void *)bcm_readdir_r },
+    { "sigaltstack", (void *)bcm_sigaltstack },
+    { "stat", (void *)bcm_stat },
+    { "sysconf", (void *)bcm_sysconf },
+};
+
+/* The functions with variadic arguments or a va_list: the code of macOS
+ * gives them in another form. A dylib that needs one of them does not
+ * load. open() has a shim. */
+static const char *const bcm_variadic[] = {
+    "asprintf", "dprintf", "execl", "execle", "execlp", "fcntl", "fprintf", "fscanf", "ioctl",
+    "openat", "printf", "scanf", "snprintf", "sprintf", "sscanf", "syslog", "vasprintf",
+    "vdprintf", "vfprintf", "vfscanf", "vprintf", "vscanf", "vsnprintf", "vsprintf", "vsscanf",
+    "vsyslog",
+};
+
+/* The libraries that a dylib can need: their imports are in the shims
+ * and in the table of the program. */
+static int bcm_dylib_ok(const char *name)
+{
+    return !strcmp(name, "/usr/lib/libSystem.B.dylib") || !strcmp(name, "/usr/lib/libiconv.2.dylib");
+}
+
+/* The state of one load of a dylib. */
+typedef struct {
+    bcn_load_t l;          /* fail(), the TLS fields and the threads */
+    const uint8_t *bytes;
+    size_t size;
+    uint8_t *base;         /* the address of vmaddr 0 */
+    uint64_t lo, hi;       /* the range of the vmaddrs of the segments */
+    const bcm_seg *seg[BCM_MAX_SEGS];
+    unsigned nseg;
+    unsigned ndylib;
+    uint8_t *stubs;
+    size_t nstubs;
+    uintptr_t stub_target[BCM_MAX_STUBS];
+    uint64_t tls_start;    /* the vmaddr of the TLS template */
+    uint64_t hdr;          /* the vmaddr of the Mach-O header */
+} bcm_t;
+
+static int bcm_in(bcm_t *s, uint64_t v, uint64_t n)
+{
+    return v >= s->lo && v <= s->hi && n <= s->hi - v;
+}
+
+/* The stub of the function A: one for each function. */
+static uintptr_t bcm_stub(bcm_t *s, uintptr_t a)
+{
+    size_t k;
+    for (k = 0; k < s->nstubs; k++)
+        if (s->stub_target[k] == a)
+            return (uintptr_t)(s->stubs + k * BCN_SO_STUB);
+    if (s->nstubs >= BCM_MAX_STUBS)
+        return 0;
+    so_stub_write(s->stubs + s->nstubs * BCN_SO_STUB, a);
+    s->stub_target[s->nstubs] = a;
+    return (uintptr_t)(s->stubs + s->nstubs++ * BCN_SO_STUB);
+}
+
+/* The address of the import NAME (with its "_"). WEAK: a missing name is
+ * 0. */
+static int bcm_import(bcm_t *s, const char *name, int weak, uintptr_t *out)
+{
+    const char *c = name[0] == '_' ? name + 1 : name;
+    size_t k;
+    void *a = NULL;
+    if (!strcmp(c, "_tlv_bootstrap")) {
+        *out = (uintptr_t)bcm_tlv_get;
+        return 1;
+    }
+    for (k = 0; k < sizeof(bcm_shims) / sizeof(bcm_shims[0]); k++)
+        if (!strcmp(c, bcm_shims[k].name)) {
+            a = bcm_shims[k].addr;
+            break;
+        }
+    for (k = 0; !a && k < sizeof(bcm_variadic) / sizeof(bcm_variadic[0]); k++)
+        if (!strcmp(c, bcm_variadic[k]))
+            return fail(&s->l, "the dylib needs %.100s, a function with variadic arguments, which the loader does not support", c);
+    if (!a)
+        a = s->l.lookup(c);
+#ifdef BEAM_COM_NIF_TEST
+    if (!a && !weak && bcn_missing) {
+        bcn_missing(c);
+        a = (void *)bcn_missing;
+    }
+#endif
+    if (!a) {
+        if (weak) {
+            *out = 0;
+            return 1;
+        }
+        return fail(&s->l, "the dylib needs %.100s, which the program does not have", c);
+    }
+    /* A function of the program (in its text) gets a stub. A variable
+     * gets its address. */
+    if ((uintptr_t)a < (uintptr_t)__executable_start || (uintptr_t)a >= (uintptr_t)__etext) {
+        *out = (uintptr_t)a;
+        return 1;
+    }
+    if (!(*out = bcm_stub(s, (uintptr_t)a)))
+        return fail(&s->l, "the dylib has more than %d imports", BCM_MAX_STUBS);
+    return 1;
+}
+
+static int bcm_uleb(const uint8_t **p, const uint8_t *end, uint64_t *v)
+{
+    uint64_t r = 0;
+    unsigned shift = 0;
+    while (*p < end) {
+        uint8_t b = *(*p)++;
+        if (shift < 64)
+            r |= (uint64_t)(b & 0x7f) << shift;
+        shift += 7;
+        if (!(b & 0x80)) {
+            *v = r;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int bcm_sleb(const uint8_t **p, const uint8_t *end, int64_t *v)
+{
+    int64_t r = 0;
+    unsigned shift = 0;
+    uint8_t b = 0;
+    while (*p < end) {
+        b = *(*p)++;
+        if (shift < 64)
+            r |= (int64_t)(b & 0x7f) << shift;
+        shift += 7;
+        if (!(b & 0x80)) {
+            if (shift < 64 && (b & 0x40))
+                r |= -((int64_t)1 << shift);
+            *v = r;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The vmaddr of offset OFF in the segment SEG, and a check of 8 bytes. */
+static int bcm_at(bcm_t *s, uint64_t seg, uint64_t off, uint8_t **p)
+{
+    uint64_t v;
+    if (seg >= s->nseg || off > s->seg[seg]->vmsize || s->seg[seg]->vmsize - off < 8)
+        return fail(&s->l, "a fixup is outside its segment");
+    v = s->seg[seg]->vmaddr + off;
+    if (!bcm_in(s, v, 8))
+        return fail(&s->l, "a fixup is outside the dylib");
+    *p = s->base + v;
+    return 1;
+}
+
+/* The rebase opcodes. */
+static int bcm_rebase(bcm_t *s, const uint8_t *p, const uint8_t *end)
+{
+    uint64_t seg = 0, off = 0, n, skip;
+    uint8_t *at;
+    while (p < end) {
+        uint8_t b = *p++, op = b & 0xf0, imm = b & 0x0f;
+        switch (op) {
+        case 0x00: /* DONE */
+            return 1;
+        case 0x10: /* SET_TYPE_IMM */
+            if (imm != 1)
+                return fail(&s->l, "a rebase of type %u is not supported", imm);
+            break;
+        case 0x20: /* SET_SEGMENT_AND_OFFSET_ULEB */
+            seg = imm;
+            if (!bcm_uleb(&p, end, &off))
+                return fail(&s->l, "the rebase opcodes are broken");
+            break;
+        case 0x30: /* ADD_ADDR_ULEB */
+            if (!bcm_uleb(&p, end, &n))
+                return fail(&s->l, "the rebase opcodes are broken");
+            off += n;
+            break;
+        case 0x40: /* ADD_ADDR_IMM_SCALED */
+            off += (uint64_t)imm * 8;
+            break;
+        case 0x50: /* DO_REBASE_IMM_TIMES */
+        case 0x60: /* DO_REBASE_ULEB_TIMES */
+        case 0x70: /* DO_REBASE_ADD_ADDR_ULEB */
+        case 0x80: /* DO_REBASE_ULEB_TIMES_SKIPPING_ULEB */
+            n = imm;
+            skip = 0;
+            if (op == 0x60 || op == 0x80) {
+                if (!bcm_uleb(&p, end, &n))
+                    return fail(&s->l, "the rebase opcodes are broken");
+            }
+            if (op == 0x70) {
+                n = 1;
+                if (!bcm_uleb(&p, end, &skip))
+                    return fail(&s->l, "the rebase opcodes are broken");
+            }
+            if (op == 0x80 && !bcm_uleb(&p, end, &skip))
+                return fail(&s->l, "the rebase opcodes are broken");
+            while (n--) {
+                uint64_t v;
+                if (!bcm_at(s, seg, off, &at))
+                    return 0;
+                memcpy(&v, at, 8);
+                v += (uint64_t)(uintptr_t)s->base;
+                memcpy(at, &v, 8);
+                off += 8 + skip;
+            }
+            break;
+        default:
+            return fail(&s->l, "the rebase opcode %#x is not supported", op);
+        }
+    }
+    return 1;
+}
+
+/* The bind opcodes. LAZY: the opcodes of the lazy binds, where DONE ends
+ * one entry, not the list. */
+static int bcm_bind(bcm_t *s, const uint8_t *p, const uint8_t *end, int lazy)
+{
+    uint64_t seg = 0, off = 0, n, skip;
+    int64_t addend = 0, ordinal = 0;
+    const char *name = NULL;
+    int weak = 0;
+    uint8_t *at;
+    uintptr_t a;
+
+    while (p < end) {
+        uint8_t b = *p++, op = b & 0xf0, imm = b & 0x0f;
+        switch (op) {
+        case 0x00: /* DONE */
+            if (!lazy)
+                return 1;
+            break;
+        case 0x10: /* SET_DYLIB_ORDINAL_IMM */
+            ordinal = imm;
+            break;
+        case 0x20: /* SET_DYLIB_ORDINAL_ULEB */
+            if (!bcm_uleb(&p, end, &n))
+                return fail(&s->l, "the bind opcodes are broken");
+            ordinal = (int64_t)n;
+            break;
+        case 0x30: /* SET_DYLIB_SPECIAL_IMM */
+            ordinal = imm ? (int64_t)(int8_t)(0xf0 | imm) : 0;
+            break;
+        case 0x40: /* SET_SYMBOL_TRAILING_FLAGS_IMM */
+            name = (const char *)p;
+            while (p < end && *p)
+                p++;
+            if (p >= end)
+                return fail(&s->l, "the bind opcodes are broken");
+            p++;
+            weak = (imm & 1) != 0; /* BIND_SYMBOL_FLAGS_WEAK_IMPORT */
+            break;
+        case 0x50: /* SET_TYPE_IMM */
+            if (imm != 1)
+                return fail(&s->l, "a bind of type %u is not supported", imm);
+            break;
+        case 0x60: /* SET_ADDEND_SLEB */
+            if (!bcm_sleb(&p, end, &addend))
+                return fail(&s->l, "the bind opcodes are broken");
+            break;
+        case 0x70: /* SET_SEGMENT_AND_OFFSET_ULEB */
+            seg = imm;
+            if (!bcm_uleb(&p, end, &off))
+                return fail(&s->l, "the bind opcodes are broken");
+            break;
+        case 0x80: /* ADD_ADDR_ULEB */
+            if (!bcm_uleb(&p, end, &n))
+                return fail(&s->l, "the bind opcodes are broken");
+            off += n;
+            break;
+        case 0x90: /* DO_BIND */
+        case 0xa0: /* DO_BIND_ADD_ADDR_ULEB */
+        case 0xb0: /* DO_BIND_ADD_ADDR_IMM_SCALED */
+        case 0xc0: /* DO_BIND_ULEB_TIMES_SKIPPING_ULEB */
+            n = 1;
+            skip = 0;
+            if (op == 0xc0 && (!bcm_uleb(&p, end, &n) || !bcm_uleb(&p, end, &skip)))
+                return fail(&s->l, "the bind opcodes are broken");
+            if (!name)
+                return fail(&s->l, "a bind has no symbol");
+            if (ordinal > (int64_t)s->ndylib)
+                return fail(&s->l, "a bind names the library %lld, and the dylib has %u",
+                            (long long)ordinal, s->ndylib);
+            if (!bcm_import(s, name, weak, &a))
+                return 0;
+            while (n--) {
+                uint64_t v = a ? (uint64_t)a + (uint64_t)addend : 0;
+                if (!bcm_at(s, seg, off, &at))
+                    return 0;
+                memcpy(at, &v, 8);
+                off += 8 + skip;
+            }
+            if (op == 0xa0) {
+                if (!bcm_uleb(&p, end, &n))
+                    return fail(&s->l, "the bind opcodes are broken");
+                off += n;
+            } else if (op == 0xb0) {
+                off += (uint64_t)imm * 8;
+            }
+            break;
+        default:
+            return fail(&s->l, "the bind opcode %#x is not supported", op);
+        }
+    }
+    return 1;
+}
+
+/* The section SECT of the segment SEG, or NULL. */
+static const bcm_sect *bcm_section(bcm_t *s, const char *seg, const char *sect)
+{
+    unsigned i, k;
+    for (i = 0; i < s->nseg; i++) {
+        const bcm_sect *sc = (const bcm_sect *)(s->seg[i] + 1);
+        for (k = 0; k < s->seg[i]->nsects; k++)
+            if (!strncmp(sc[k].segname, seg, 16) && !strncmp(sc[k].sectname, sect, 16))
+                return &sc[k];
+    }
+    return NULL;
+}
+
+/* The compact unwind table of arm64 (__unwind_info). */
+#define BCM_UNWIND_MODE_MASK 0x0f000000u
+#define BCM_UNWIND_MODE_FRAME 0x04000000u
+#define BCM_UNWIND_HAS_LSDA 0x40000000u
+
+typedef struct {
+    uint32_t func, enc;
+} bcm_cu;
+
+/* A writer that only counts when P is NULL. */
+typedef struct {
+    uint8_t *p;
+    size_t n;
+} bcm_w;
+
+static void bcm_put(bcm_w *w, const void *v, size_t n)
+{
+    if (w->p)
+        memcpy(w->p + w->n, v, n);
+    w->n += n;
+}
+
+static void bcm_byte(bcm_w *w, uint8_t b)
+{
+    bcm_put(w, &b, 1);
+}
+
+static void bcm_u32(bcm_w *w, uint32_t v)
+{
+    bcm_put(w, &v, 4);
+}
+
+static void bcm_u64(bcm_w *w, uint64_t v)
+{
+    bcm_put(w, &v, 8);
+}
+
+/* The entries of the table, sorted by function, and an entry for its
+ * end: *CU (malloc) and *N. */
+static int bcm_cu_read(bcm_t *s, const uint8_t *u, uint64_t size, bcm_cu **cu, size_t *n)
+{
+    uint32_t h[7], i, j;
+    size_t cap = 256;
+    bcm_cu *a = malloc(cap * sizeof(*a)), *t;
+
+    *cu = NULL;
+    *n = 0;
+    if (!a)
+        return fail(&s->l, "no memory");
+    if (size < sizeof(h))
+        goto broken;
+    memcpy(h, u, sizeof(h));
+    /* h: version, common encodings (offset, count), personalities
+     * (offset, count), index (offset, count). */
+    if (h[0] != 1 || h[1] > size || h[2] > (size - h[1]) / 4 || h[3] > size || h[4] > (size - h[3]) / 4 ||
+        h[5] > size || h[6] < 1 || h[6] > (size - h[5]) / 12)
+        goto broken;
+    for (i = 0; i + 1 < h[6]; i++) {
+        uint32_t fl[3], kind;
+        uint16_t ph[4];
+        memcpy(fl, u + h[5] + 12 * i, 12);
+        if (!fl[1])
+            continue;
+        if (fl[1] > size || size - fl[1] < 12)
+            goto broken;
+        memcpy(&kind, u + fl[1], 4);
+        memcpy(ph, u + fl[1] + 4, 8);
+        /* ph: the offset and the count of the entries, and (compressed
+         * pages) the offset and the count of the encodings of the page. */
+        for (j = 0; j < ph[1]; j++) {
+            bcm_cu e;
+            if (kind == 2) {
+                if ((uint64_t)fl[1] + ph[0] + 8 * (j + 1) > size)
+                    goto broken;
+                memcpy(&e, u + fl[1] + ph[0] + 8 * j, 8);
+            } else if (kind == 3) {
+                uint32_t w, k;
+                if ((uint64_t)fl[1] + ph[0] + 4 * (j + 1) > size)
+                    goto broken;
+                memcpy(&w, u + fl[1] + ph[0] + 4 * j, 4);
+                e.func = fl[0] + (w & 0xffffff);
+                k = w >> 24;
+                if (k < h[2]) {
+                    memcpy(&e.enc, u + h[1] + 4 * k, 4);
+                } else if (k - h[2] < ph[3] && (uint64_t)fl[1] + ph[2] + 4 * (k - h[2] + 1) <= size) {
+                    memcpy(&e.enc, u + fl[1] + ph[2] + 4 * (k - h[2]), 4);
+                } else {
+                    goto broken;
+                }
+            } else {
+                goto broken;
+            }
+            if (*n + 2 > cap) {
+                if (!(t = realloc(a, 2 * cap * sizeof(*a)))) {
+                    free(a);
+                    return fail(&s->l, "no memory");
+                }
+                a = t;
+                cap *= 2;
+            }
+            a[(*n)++] = e;
+        }
+    }
+    memcpy(&a[*n].func, u + h[5] + 12 * (h[6] - 1), 4);
+    a[(*n)++].enc = 0;
+    *cu = a;
+    return 1;
+broken:
+    free(a);
+    return fail(&s->l, "the compact unwind table (__unwind_info) is broken");
+}
+
+/* The LSDA of the function FUNC, as an offset from the header, or 0. */
+static uint32_t bcm_lsda(const uint8_t *u, uint64_t size, uint32_t func)
+{
+    uint32_t h[7], first, last, lo, hi;
+    memcpy(h, u, sizeof(h));
+    memcpy(&first, u + h[5] + 8, 4);
+    memcpy(&last, u + h[5] + 12 * (h[6] - 1) + 8, 4);
+    if (last < first || last > size)
+        return 0;
+    lo = 0;
+    hi = (last - first) / 8;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2, e[2];
+        memcpy(e, u + first + 8 * mid, 8);
+        if (e[0] == func)
+            return e[1];
+        if (e[0] < func)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return 0;
+}
+
+/* The FDEs of the functions of the mode FRAME of the compact table U
+ * (SIZE bytes), with their CIEs: into W, and to libunwind into M when
+ * W->p is not NULL. */
+static int bcm_compact(bcm_t *s, struct bcn_module *m, const uint8_t *u, uint64_t size, bcm_w *w)
+{
+    static const uint8_t pairs[9][2] = {
+        { 19, 20 }, { 21, 22 }, { 23, 24 }, { 25, 26 }, { 27, 28 },
+        { 72, 73 }, { 74, 75 }, { 76, 77 }, { 78, 79 },
+    };
+    static const uint32_t bits[9] = { 0x1, 0x2, 0x4, 0x8, 0x10, 0x100, 0x200, 0x400, 0x800 };
+    uint32_t h[7], p;
+    size_t n, j, cie[4], nfde = 0;
+    uintptr_t *fdes;
+    bcm_cu *cu;
+
+    if (!bcm_cu_read(s, u, size, &cu, &n))
+        return 0;
+    memcpy(h, u, sizeof(h));
+    if (h[4] > 3) {
+        free(cu);
+        return fail(&s->l, "the compact unwind table (__unwind_info) has %u personalities", h[4]);
+    }
+    for (j = 0; j + 1 < n; j++)
+        if ((cu[j].enc & BCM_UNWIND_MODE_MASK) == BCM_UNWIND_MODE_FRAME && cu[j + 1].func > cu[j].func)
+            nfde++;
+    if (w->p && nfde) {
+        if (!(fdes = realloc(m->fdes, (m->nfdes + nfde + 1) * sizeof(*fdes)))) {
+            free(cu);
+            return fail(&s->l, "no memory");
+        }
+        m->fdes = fdes;
+    }
+    /* The CIEs: one with no personality ("zR"), and one for each
+     * personality ("zPLR"). The pointers are absolute (DW_EH_PE_absptr). */
+    for (p = 0; p <= h[4]; p++) {
+        size_t start = w->n;
+        uint64_t pers = 0;
+        if (p) {
+            uint32_t off;
+            memcpy(&off, u + h[3] + 4 * (p - 1), 4);
+            if (!bcm_in(s, s->hdr + off, 8)) {
+                free(cu);
+                return fail(&s->l, "a personality of __unwind_info is outside the dylib");
+            }
+            memcpy(&pers, s->base + s->hdr + off, 8);
+        }
+        bcm_u32(w, 0); /* the length, below */
+        bcm_u32(w, 0); /* the id of a CIE */
+        bcm_byte(w, 1);
+        bcm_put(w, p ? "zPLR" : "zR", p ? 5 : 3);
+        bcm_byte(w, 1);    /* the code alignment */
+        bcm_byte(w, 0x78); /* the data alignment: -8 */
+        bcm_byte(w, 30);   /* the return address: x30 */
+        bcm_byte(w, p ? 11 : 1);
+        if (p) {
+            bcm_byte(w, 0);
+            bcm_u64(w, pers);
+            bcm_byte(w, 0);
+        }
+        bcm_byte(w, 0);
+        while ((w->n - start) % 8)
+            bcm_byte(w, 0); /* DW_CFA_nop */
+        if (w->p)
+            put32(w->p + start, (uint32_t)(w->n - start - 4));
+        cie[p] = start;
+    }
+    for (j = 0; j + 1 < n; j++) {
+        uint32_t e = cu[j].enc, k, reg = 3;
+        size_t start = w->n;
+        if ((e & BCM_UNWIND_MODE_MASK) != BCM_UNWIND_MODE_FRAME || cu[j + 1].func <= cu[j].func)
+            continue;
+        p = (e >> 28) & 3;
+        if (p > h[4]) {
+            free(cu);
+            return fail(&s->l, "a function of __unwind_info has an unknown personality");
+        }
+        bcm_u32(w, 0);
+        bcm_u32(w, (uint32_t)(start + 4 - cie[p]));
+        bcm_u64(w, (uint64_t)(uintptr_t)(s->base + s->hdr + cu[j].func));
+        bcm_u64(w, cu[j + 1].func - cu[j].func);
+        if (p) {
+            uint32_t lsda = (e & BCM_UNWIND_HAS_LSDA) ? bcm_lsda(u, size, cu[j].func) : 0;
+            bcm_byte(w, 8);
+            bcm_u64(w, lsda ? (uint64_t)(uintptr_t)(s->base + s->hdr + lsda) : 0);
+        } else {
+            bcm_byte(w, 0);
+        }
+        /* CFA = x29 + 16; x29 at CFA - 16, x30 at CFA - 8, and the pairs
+         * below them, as libunwind reads a compact entry. */
+        bcm_byte(w, 0x0c);
+        bcm_byte(w, 29);
+        bcm_byte(w, 16);
+        bcm_byte(w, 0x80 | 29);
+        bcm_byte(w, 2);
+        bcm_byte(w, 0x80 | 30);
+        bcm_byte(w, 1);
+        for (k = 0; k < 9; k++)
+            if (e & bits[k]) {
+                unsigned r;
+                for (r = 0; r < 2; r++) {
+                    if (pairs[k][r] < 64) {
+                        bcm_byte(w, (uint8_t)(0x80 | pairs[k][r]));
+                    } else {
+                        bcm_byte(w, 0x05); /* DW_CFA_offset_extended */
+                        bcm_byte(w, pairs[k][r]);
+                    }
+                    bcm_byte(w, (uint8_t)reg++);
+                }
+            }
+        while ((w->n - start) % 8)
+            bcm_byte(w, 0);
+        if (w->p) {
+            put32(w->p + start, (uint32_t)(w->n - start - 4));
+            __unw_add_dynamic_fde((uintptr_t)(w->p + start));
+            m->fdes[m->nfdes++] = (uintptr_t)(w->p + start);
+        }
+    }
+    free(cu);
+    return 1;
+}
+
+/* 1 when BYTES is a dylib of macOS for aarch64, on macOS. */
+static int bcm_is_macho(const uint8_t *bytes, size_t size)
+{
+    const bcm_header *h = (const bcm_header *)bytes;
+    return (IsXnu() || bcm_any_system) && size >= sizeof(*h) && h->magic == BCM_MH_MAGIC_64 &&
+           h->cputype == BCM_CPU_TYPE_ARM64 && h->filetype == BCM_MH_DYLIB;
+}
+
+typedef void (*bcm_init_fn)(int, char **, char **, char **, void *);
+
+struct bcn_module *bcn_load_macho(const uint8_t *bytes, size_t size, bcn_lookup_fn lookup,
+                                  char *error, size_t errsize)
+{
+    bcm_t *s = calloc(1, sizeof(bcm_t));
+    struct bcn_module *m = calloc(1, sizeof(*m));
+    const bcm_header *h = (const bcm_header *)bytes;
+    const bcm_dyld_info *di = NULL;
+    const bcm_symtab *st = NULL;
+    const bcm_sect *ui = NULL;
+    bcm_w eh = { NULL, 0 };
+    const uint8_t *lc, *lcend;
+    uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE), total, tls_end = 0;
+    unsigned i, k;
+    void *map;
+    int ok = 0;
+
+    if (!s || !m) {
+        snprintf(error, errsize, "no memory");
+        free(s);
+        free(m);
+        return NULL;
+    }
+    s->l.lookup = lookup;
+    s->l.error = error;
+    s->l.errsize = errsize;
+    s->bytes = bytes;
+    s->size = size;
+    error[0] = '\0';
+    if (!bcm_is_macho(bytes, size) || h->sizeofcmds > size - sizeof(*h)) {
+        fail(&s->l, "not a dylib of macOS for aarch64");
+        goto out;
+    }
+
+    /* The load commands. */
+    lc = bytes + sizeof(*h);
+    lcend = lc + h->sizeofcmds;
+    s->lo = UINT64_MAX;
+    for (i = 0; i < h->ncmds; i++) {
+        const bcm_lc *c = (const bcm_lc *)lc;
+        if ((size_t)(lcend - lc) < sizeof(*c) || c->cmdsize < sizeof(*c) || c->cmdsize > (size_t)(lcend - lc)) {
+            fail(&s->l, "the load commands are broken");
+            goto out;
+        }
+        switch (c->cmd) {
+        case BCM_LC_SEGMENT_64: {
+            const bcm_seg *g = (const bcm_seg *)lc;
+            if (c->cmdsize < sizeof(*g) ||
+                (uint64_t)g->nsects * sizeof(bcm_sect) > c->cmdsize - sizeof(*g) ||
+                s->nseg >= BCM_MAX_SEGS || g->fileoff > size || g->filesize > size - g->fileoff ||
+                g->filesize > g->vmsize) {
+                fail(&s->l, "a segment is broken");
+                goto out;
+            }
+            s->seg[s->nseg++] = g;
+            if (!g->fileoff && g->filesize)
+                s->hdr = g->vmaddr;
+            if (strncmp(g->segname, "__LINKEDIT", 16) && g->vmsize) {
+                if ((g->vmaddr & ~(page - 1)) < s->lo)
+                    s->lo = g->vmaddr & ~(page - 1);
+                if (g->vmaddr + g->vmsize > s->hi)
+                    s->hi = g->vmaddr + g->vmsize;
+            }
+            break;
+        }
+        case BCM_LC_DYLD_INFO:
+        case BCM_LC_DYLD_INFO_ONLY:
+            if (c->cmdsize < sizeof(bcm_dyld_info)) {
+                fail(&s->l, "the dyld info is broken");
+                goto out;
+            }
+            di = (const bcm_dyld_info *)lc;
+            break;
+        case BCM_LC_SYMTAB:
+            if (c->cmdsize < sizeof(bcm_symtab)) {
+                fail(&s->l, "the symbol table is broken");
+                goto out;
+            }
+            st = (const bcm_symtab *)lc;
+            break;
+        case BCM_LC_LOAD_DYLIB:
+        case BCM_LC_LOAD_WEAK_DYLIB:
+        case BCM_LC_REEXPORT_DYLIB:
+        case BCM_LC_LOAD_UPWARD_DYLIB: {
+            uint32_t noff;
+            const char *name;
+            if (c->cmdsize < 24) {
+                fail(&s->l, "a dylib command is broken");
+                goto out;
+            }
+            memcpy(&noff, lc + 8, 4);
+            if (noff >= c->cmdsize || !memchr(lc + noff, 0, c->cmdsize - noff)) {
+                fail(&s->l, "a dylib command is broken");
+                goto out;
+            }
+            name = (const char *)lc + noff;
+            if (!bcm_dylib_ok(name)) {
+                fail(&s->l, "the dylib needs %.200s, which beam.com does not have", name);
+                goto out;
+            }
+            s->ndylib++;
+            break;
+        }
+        case BCM_LC_DYLD_CHAINED_FIXUPS:
+            fail(&s->l, "the dylib has chained fixups, which the loader does not support yet");
+            goto out;
+        }
+        lc += c->cmdsize;
+    }
+    if (s->lo == UINT64_MAX || !di || !st || s->hi - s->lo > ((uint64_t)1 << 32)) {
+        fail(&s->l, "the dylib has no segments, no dyld info, or no symbol table");
+        goto out;
+    }
+
+    /* The mapping: each segment but __LINKEDIT. */
+    s->hi = (s->hi + page - 1) & ~(page - 1);
+    total = s->hi - s->lo;
+    map = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED) {
+        fail(&s->l, "no memory for %llu bytes: %s", (unsigned long long)total, strerror(errno));
+        goto out;
+    }
+    m->code = map;
+    m->code_size = total;
+    s->base = (uint8_t *)map - s->lo;
+    for (i = 0; i < s->nseg; i++)
+        if (strncmp(s->seg[i]->segname, "__LINKEDIT", 16) && s->seg[i]->filesize)
+            memcpy(s->base + s->seg[i]->vmaddr, bytes + s->seg[i]->fileoff, s->seg[i]->filesize);
+
+    /* The size of the FDEs of the compact unwind table. */
+    if (bcn_unwind && (ui = bcm_section(s, "__TEXT", "__unwind_info")) && ui->size) {
+        if (!bcm_in(s, ui->addr, ui->size)) {
+            fail(&s->l, "the compact unwind table (__unwind_info) is outside the dylib");
+            goto out;
+        }
+        if (!bcm_compact(s, m, s->base + ui->addr, ui->size, &eh))
+            goto out;
+    }
+
+    /* The stubs of the imports, and the FDEs after them. */
+    bcn_so_tp_kind = IsXnu() ? 1 : 0;
+    m->data_size = (size_t)((BCM_MAX_STUBS * BCN_SO_STUB + eh.n + page - 1) & ~(page - 1));
+    m->data = mmap(NULL, m->data_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m->data == MAP_FAILED) {
+        m->data = NULL;
+        fail(&s->l, "no memory for the stubs: %s", strerror(errno));
+        goto out;
+    }
+    s->stubs = m->data;
+
+    /* The fixups. */
+    if ((uint64_t)di->rebase_off + di->rebase_size > size || (uint64_t)di->bind_off + di->bind_size > size ||
+        (uint64_t)di->lazy_bind_off + di->lazy_bind_size > size) {
+        fail(&s->l, "the dyld info is outside the file");
+        goto out;
+    }
+    bcn_so_lookup = lookup;
+    if (!bcm_rebase(s, bytes + di->rebase_off, bytes + di->rebase_off + di->rebase_size) ||
+        !bcm_bind(s, bytes + di->bind_off, bytes + di->bind_off + di->bind_size, 0) ||
+        !bcm_bind(s, bytes + di->lazy_bind_off, bytes + di->lazy_bind_off + di->lazy_bind_size, 1))
+        goto out;
+
+    /* The thread-local data: the template is __thread_data and
+     * __thread_bss. */
+    s->tls_start = UINT64_MAX;
+    for (i = 0; i < s->nseg; i++) {
+        const bcm_sect *sc = (const bcm_sect *)(s->seg[i] + 1);
+        for (k = 0; k < s->seg[i]->nsects; k++) {
+            uint32_t t = sc[k].flags & BCM_S_TYPE;
+            if (t == BCM_S_THREAD_LOCAL_REGULAR || t == BCM_S_THREAD_LOCAL_ZEROFILL) {
+                size_t a = (size_t)1 << (sc[k].align < 12 ? sc[k].align : 12);
+                if (sc[k].addr < s->tls_start)
+                    s->tls_start = sc[k].addr;
+                if (sc[k].addr + sc[k].size > tls_end)
+                    tls_end = sc[k].addr + sc[k].size;
+                if (a > s->l.tls_align)
+                    s->l.tls_align = a;
+            }
+        }
+    }
+    if (tls_end > s->tls_start) {
+        if (!tls_ready()) {
+            fail(&s->l, "thread-local data: %s", bcn_tls_why);
+            goto out;
+        }
+        s->l.tls_size = (size_t)(tls_end - s->tls_start);
+        if (s->l.tls_size > BEAM_COM_NIF_TLS_SIZE || s->l.tls_align > BCN_TLS_ALIGN ||
+            !(s->l.tls_image = calloc(1, s->l.tls_size))) {
+            fail(&s->l, "the thread-local data of the dylib is larger than %d bytes", BEAM_COM_NIF_TLS_SIZE);
+            goto out;
+        }
+        for (i = 0; i < s->nseg; i++) {
+            const bcm_sect *sc = (const bcm_sect *)(s->seg[i] + 1);
+            for (k = 0; k < s->seg[i]->nsects; k++)
+                if ((sc[k].flags & BCM_S_TYPE) == BCM_S_THREAD_LOCAL_REGULAR) {
+                    if (sc[k].offset > size || sc[k].size > size - sc[k].offset) {
+                        fail(&s->l, "the thread-local data of the dylib is broken");
+                        goto out;
+                    }
+                    memcpy(s->l.tls_image + (sc[k].addr - s->tls_start), bytes + sc[k].offset,
+                           (size_t)sc[k].size);
+                }
+        }
+        pthread_mutex_lock(&bcn_tls_lock);
+        s->l.tls_off = align_up(bcn_tls_used, s->l.tls_align);
+        if (s->l.tls_off + s->l.tls_size <= BEAM_COM_NIF_TLS_SIZE)
+            bcn_tls_used = s->l.tls_off + s->l.tls_size;
+        pthread_mutex_unlock(&bcn_tls_lock);
+        if (s->l.tls_off + s->l.tls_size > BEAM_COM_NIF_TLS_SIZE) {
+            fail(&s->l, "the thread-local data of the NIF objects is larger than %d bytes in all",
+                 BEAM_COM_NIF_TLS_SIZE);
+            goto out;
+        }
+    }
+    /* Each descriptor: bcm_tlv_get, and the offset from the thread pointer. */
+    for (i = 0; i < s->nseg; i++) {
+        const bcm_sect *sc = (const bcm_sect *)(s->seg[i] + 1);
+        for (k = 0; k < s->seg[i]->nsects; k++) {
+            uint64_t j;
+            if ((sc[k].flags & BCM_S_TYPE) != BCM_S_THREAD_LOCAL_VARIABLES)
+                continue;
+            if (!bcm_in(s, sc[k].addr, sc[k].size) || sc[k].size % 24 || !s->l.tls_size) {
+                fail(&s->l, "the thread-local variables of the dylib are broken");
+                goto out;
+            }
+            for (j = 0; j < sc[k].size; j += 24) {
+                uint8_t *d = s->base + sc[k].addr + j;
+                uint64_t off;
+                memcpy(&off, d + 16, 8);
+                if (off >= s->l.tls_size) {
+                    fail(&s->l, "a thread-local variable of the dylib is outside its data");
+                    goto out;
+                }
+                put64(d, (uint64_t)(uintptr_t)bcm_tlv_get);
+                put64(d + 16, (uint64_t)(bcn_tls_tpoff + (intptr_t)s->l.tls_off) + off);
+            }
+        }
+    }
+
+    /* The globals, for bcn_symbol(): the external symbols of a section. */
+    {
+        const bcm_nlist *nl;
+        const char *str;
+        size_t n = 0, chars = 0, j;
+        char *p;
+        if ((uint64_t)st->symoff + (uint64_t)st->nsyms * sizeof(bcm_nlist) > size ||
+            (uint64_t)st->stroff + st->strsize > size) {
+            fail(&s->l, "the symbol table is outside the file");
+            goto out;
+        }
+        nl = (const bcm_nlist *)(bytes + st->symoff);
+        str = (const char *)bytes + st->stroff;
+        for (j = 0; j < st->nsyms; j++)
+            if ((nl[j].n_type & 0xee) == 0x0e && (nl[j].n_type & 1) && nl[j].n_strx < st->strsize &&
+                memchr(str + nl[j].n_strx, 0, st->strsize - nl[j].n_strx)) {
+                n++;
+                chars += strlen(str + nl[j].n_strx) + 1;
+            }
+        m->globals = calloc(n ? n : 1, sizeof(*m->globals));
+        m->names = malloc(chars ? chars : 1);
+        if (!m->globals || !m->names) {
+            fail(&s->l, "no memory");
+            goto out;
+        }
+        p = m->names;
+        for (j = 0; j < st->nsyms; j++) {
+            const char *name;
+            size_t len;
+            if (!((nl[j].n_type & 0xee) == 0x0e && (nl[j].n_type & 1) && nl[j].n_strx < st->strsize &&
+                  memchr(str + nl[j].n_strx, 0, st->strsize - nl[j].n_strx)))
+                continue;
+            name = str + nl[j].n_strx;
+            len = strlen(name) + 1;
+            memcpy(p, name, len);
+            /* The C name: without the "_" of macOS. */
+            m->globals[m->nglobals].name = p[0] == '_' ? p + 1 : p;
+            m->globals[m->nglobals].addr = (uintptr_t)(s->base + nl[j].n_value);
+            m->nglobals++;
+            p += len;
+        }
+        qsort(m->globals, m->nglobals, sizeof(*m->globals), cmp_global);
+    }
+
+    /* The FDEs of the compact unwind table (the personalities are bound). */
+    if (eh.n) {
+        eh.p = m->data + BCM_MAX_STUBS * BCN_SO_STUB;
+        eh.n = 0;
+        if (!bcm_compact(s, m, s->base + ui->addr, ui->size, &eh))
+            goto out;
+    }
+
+    /* The protection of each segment, and the stubs. */
+    __builtin___clear_cache((char *)map, (char *)map + total);
+    for (i = 0; i < s->nseg; i++) {
+        const bcm_seg *g = s->seg[i];
+        uint64_t a, b;
+        int prot = 0;
+        if (!strncmp(g->segname, "__LINKEDIT", 16) || !g->vmsize)
+            continue;
+        if (g->initprot & BCM_VM_PROT_READ)
+            prot |= PROT_READ;
+        if (g->initprot & BCM_VM_PROT_WRITE)
+            prot |= PROT_WRITE;
+        if (g->initprot & BCM_VM_PROT_EXECUTE)
+            prot |= PROT_EXEC;
+        a = g->vmaddr & ~(page - 1);
+        b = (g->vmaddr + g->vmsize + page - 1) & ~(page - 1);
+        if (mprotect(s->base + a, (size_t)(b - a), prot)) {
+            fail(&s->l, "the segment %.16s cannot get its protection: %s", g->segname, strerror(errno));
+            goto out;
+        }
+    }
+    __builtin___clear_cache((char *)m->data, (char *)m->data + m->data_size);
+    if (mprotect(m->data, m->data_size, PROT_READ | PROT_EXEC)) {
+        fail(&s->l, "the stubs cannot be executable: %s", strerror(errno));
+        goto out;
+    }
+
+    /* The DWARF unwind table (__eh_frame). */
+    for (i = 0; i < s->nseg && bcn_unwind; i++) {
+        const bcm_sect *sc = (const bcm_sect *)(s->seg[i] + 1);
+        for (k = 0; k < s->seg[i]->nsects; k++) {
+            const uint8_t *ef;
+            size_t n, j;
+            uintptr_t *fdes;
+            if (strncmp(sc[k].sectname, "__eh_frame", 16) || !sc[k].size)
+                continue;
+            if (!bcm_in(s, sc[k].addr, sc[k].size)) {
+                fail(&s->l, "the unwind table (__eh_frame) is outside the dylib");
+                goto out;
+            }
+            ef = s->base + sc[k].addr;
+            if (!eh_frame_walk(ef, (size_t)sc[k].size, NULL, &n)) {
+                fail(&s->l, "the unwind table (__eh_frame) is broken");
+                goto out;
+            }
+            if (!(fdes = realloc(m->fdes, (m->nfdes + n + 1) * sizeof(*fdes)))) {
+                fail(&s->l, "no memory");
+                goto out;
+            }
+            m->fdes = fdes;
+            eh_frame_walk(ef, (size_t)sc[k].size, fdes + m->nfdes, &n);
+            for (j = 0; j < n; j++) {
+                fdes[m->nfdes] += (uintptr_t)ef;
+                __unw_add_dynamic_fde(fdes[m->nfdes]);
+                m->nfdes++;
+            }
+        }
+    }
+
+    if (s->l.tls_size && !tls_install(&s->l))
+        goto out;
+
+    /* The copy of x28 of this thread (C73): the stubs read it. */
+    if (IsXnu())
+        __set_tls_copy(tls_pointer(__get_tls()));
+
+    /* The initializers. */
+    if (bcn_constructors) {
+        static char *argv[] = { NULL }, *apple[] = { NULL };
+        for (i = 0; i < s->nseg; i++) {
+            const bcm_sect *sc = (const bcm_sect *)(s->seg[i] + 1);
+            for (k = 0; k < s->seg[i]->nsects; k++) {
+                uint32_t t = sc[k].flags & BCM_S_TYPE;
+                uint64_t j;
+                if (t != BCM_S_MOD_INIT_FUNC_POINTERS && t != BCM_S_INIT_FUNC_OFFSETS)
+                    continue;
+                if (!bcm_in(s, sc[k].addr, sc[k].size)) {
+                    fail(&s->l, "the initializers are outside the dylib");
+                    goto out;
+                }
+                for (j = 0; j < sc[k].size; j += t == BCM_S_MOD_INIT_FUNC_POINTERS ? 8 : 4) {
+                    uintptr_t f;
+                    if (t == BCM_S_MOD_INIT_FUNC_POINTERS) {
+                        uint64_t v;
+                        memcpy(&v, s->base + sc[k].addr + j, 8);
+                        f = (uintptr_t)v;
+                    } else {
+                        uint32_t v;
+                        memcpy(&v, s->base + sc[k].addr + j, 4);
+                        f = (uintptr_t)(s->base + v);
+                    }
+                    if (f < (uintptr_t)map || f >= (uintptr_t)map + total) {
+                        fail(&s->l, "an initializer is outside the dylib");
+                        goto out;
+                    }
+                    ((bcm_init_fn)f)(0, argv, environ, apple, NULL);
+                }
+            }
+        }
+    }
+    if (s->l.tls_size)
+        tls_write_threads(&s->l, 1);
+    ok = 1;
+out:
+    free(s->l.tls_image);
+    free(s->l.seen);
+    free(s);
+    if (!ok) {
+        free_module(m);
+        return NULL;
+    }
+    return m;
+}
+
+#else /* not aarch64 */
+
+static int bcm_is_macho(const uint8_t *bytes, size_t size)
+{
+    (void)bytes, (void)size;
+    return 0;
+}
+
+struct bcn_module *bcn_load_macho(const uint8_t *bytes, size_t size, bcn_lookup_fn lookup,
+                                  char *error, size_t errsize)
+{
+    (void)bytes, (void)size, (void)lookup;
+    snprintf(error, errsize, "a dylib of macOS loads only on aarch64");
+    return NULL;
+}
+
+#endif

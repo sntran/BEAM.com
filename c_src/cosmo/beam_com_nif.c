@@ -2253,6 +2253,10 @@ void bcn_range(struct bcn_module *m, uintptr_t *lo, uintptr_t *hi)
 /* The precompiled NIF libraries of Linux: bcn_load_so(). */
 #include "beam_com_nif_so.c"
 
+/* The precompiled NIF libraries of macOS on Apple silicon:
+ * bcn_load_macho(). */
+#include "beam_com_nif_macho.c"
+
 #ifndef BEAM_COM_NIF_TEST
 /* ERTS: patches/otp/0003-wasm-nif.patch. load_nif/2 calls the hook
  * when the module has no static NIF. */
@@ -2347,9 +2351,10 @@ static int read_whole(const char *path, uint8_t **bytes, size_t *size)
 }
 
 /* PATH.ARCH.o, else PATH.so when it is a shared object of Linux for this
- * CPU (beam_com_nif_so.c), else the loader of WebAssembly. A PATH.so of
- * another system (a precompiled NIF of macOS) goes to the loader of
- * WebAssembly. The entry of a native
+ * CPU (beam_com_nif_so.c) or, on macOS on Apple silicon, a dylib of macOS
+ * for aarch64 (beam_com_nif_macho.c), else the loader of WebAssembly. A
+ * PATH.so of another system goes to the loader of WebAssembly. The entry
+ * of a native
  * object is the function LIB_nif_init of a static NIF
  * (STATIC_ERLANG_NIF_LIBNAME, LIB: the name of the file), else
  * nif_init, else the one global function NAME_nif_init: Rustler loads
@@ -2363,7 +2368,7 @@ static ErlNifEntry *native_open(const char *path, char *error, size_t size)
     uint8_t *bytes = NULL;
     size_t n = 0;
     void *fn;
-    int r, so = 0;
+    int r, kind = 0; /* 0: object, 1: shared object, 2: dylib */
 
     error[0] = '\0';
     if ((native && !strcmp(native, "0")) ||
@@ -2371,11 +2376,13 @@ static ErlNifEntry *native_open(const char *path, char *error, size_t size)
         goto next;
     r = read_whole(file, &bytes, &n);
     if (r == 0 && snprintf(file, sizeof(file), "%s.so", path) < (int)sizeof(file)) {
-        so = 1;
         r = read_whole(file, &bytes, &n);
-        if (r > 0 && !bcn_is_so(bytes, n)) {
-            free(bytes);
-            r = 0;
+        if (r > 0) {
+            kind = bcn_is_so(bytes, n) ? 1 : bcm_is_macho(bytes, n) ? 2 : 0;
+            if (!kind) {
+                free(bytes);
+                r = 0;
+            }
         }
     }
     if (r == 0)
@@ -2384,7 +2391,8 @@ static ErlNifEntry *native_open(const char *path, char *error, size_t size)
         snprintf(error, size, "%.300s: %s", file, strerror(errno));
         return NULL;
     }
-    m = load_once(file, bytes, n, why, sizeof(why), so ? bcn_load_so : bcn_load);
+    m = load_once(file, bytes, n, why, sizeof(why),
+                  kind == 2 ? bcn_load_macho : kind ? bcn_load_so : bcn_load);
     free(bytes);
     if (!m) {
         snprintf(error, size, "%.300s: %s", file, why);

@@ -4,7 +4,9 @@
  * c_src/cosmo/beam_com_nif.c (bcn_load_so), with the table of the program
  * (beam_com_nif_syms.c) and with its constructors. Then it calls the
  * function nif_init of the library, and writes the module of the NIF and
- * each function with its arity:
+ * each function with its arity. On aarch64, it also loads a dylib of
+ * macOS for aarch64 (bcn_load_macho of beam_com_nif_macho.c) on each
+ * system:
  *
  *   nif_so_check: FILE: MODULE, NIF 2.N, F functions
  *   nif_so_check: FILE: NAME/ARITY
@@ -63,6 +65,9 @@ int main(int argc, char **argv)
 {
     int i = 1, j, status = 0, names = 0;
 
+#if defined(__aarch64__)
+    bcm_any_system = 1;
+#endif
     if (argc > 1 && !strcmp(argv[1], "-n")) {
         names = 1;
         bcn_constructors = 0;
@@ -84,13 +89,16 @@ int main(int argc, char **argv)
         }
         current = argv[i];
         missing = 0;
-        if (!bcn_is_so(bytes, n)) {
-            printf("nif_so_check: %s: not a shared object of Linux for this system\n", argv[i]);
+        if (bcn_is_so(bytes, n)) {
+            m = bcn_load_so(bytes, n, beam_com_nif_lookup, err, sizeof(err));
+        } else if (bcm_is_macho(bytes, n)) {
+            m = bcn_load_macho(bytes, n, beam_com_nif_lookup, err, sizeof(err));
+        } else {
+            printf("nif_so_check: %s: not a NIF library for this system\n", argv[i]);
             free(bytes);
             status = 1;
             continue;
         }
-        m = bcn_load_so(bytes, n, beam_com_nif_lookup, err, sizeof(err));
         free(bytes);
         if (!m) {
             printf("nif_so_check: %s: %s\n", argv[i], err);
