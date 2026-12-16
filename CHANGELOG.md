@@ -5,6 +5,13 @@ notes of its release.
 
 ## Unreleased
 
+- On x86_64, `erlang:load_nif/2` loads a precompiled NIF library of
+  Linux: the `.so` file that a package on Hex gives for musl or glibc
+  (rustler_precompiled, elixir_make). The same file runs on Linux, macOS,
+  Windows and the BSDs. The precompiled builds of rusty_csv 0.5.0 pass a
+  test of parses, threads, a resource and 50 processes at a time. aarch64
+  is not supported. See "Precompiled NIF libraries of Linux" in
+  `docs/NIFS.md`.
 - beam.com uses Erlang/OTP 29.2 (ERTS 17.1.3), the newest release of
   OTP. Before, the default was OTP 29.1.2. The default Elixir stays
   1.20.5.

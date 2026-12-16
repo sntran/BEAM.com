@@ -1,0 +1,115 @@
+/*
+ * nif_so_check FILE.so...: loads each precompiled NIF library of Linux
+ * (a shared object of Hex for musl or glibc) with the loader of
+ * c_src/cosmo/beam_com_nif.c (bcn_load_so), with the table of the program
+ * (beam_com_nif_syms.c) and with its constructors. Then it calls the
+ * function nif_init of the library, and writes the module of the NIF and
+ * each function with its arity:
+ *
+ *   nif_so_check: FILE: MODULE, NIF 2.N, F functions
+ *   nif_so_check: FILE: NAME/ARITY
+ *
+ * The functions enif_* of this program stop it (nif_so_enif.c): nif_init
+ * must call none. It exits with 1 when a library does not load.
+ *
+ * nif_so_check -n FILE.so...: with no constructors and no nif_init, it
+ * writes each name that a library needs and that the program does not
+ * have: "nif_so_check: FILE: no NAME".
+ */
+#define BEAM_COM_NIF_TEST
+#include "../../c_src/cosmo/beam_com_nif.c"
+#include "../../c_src/cosmo/beam_com_nif_syms.c"
+
+/* ErlNifEntry and ErlNifFunc of erl_nif.h (their layout is the ABI). */
+struct entry_func {
+    const char *name;
+    unsigned arity;
+    void *fptr;
+    unsigned flags;
+};
+struct entry {
+    int major, minor;
+    const char *name;
+    int num_of_funcs;
+    struct entry_func *funcs;
+};
+
+static int read_file(const char *path, uint8_t **bytes, size_t *size)
+{
+    FILE *f = fopen(path, "rb");
+    long n;
+    if (!f)
+        return 0;
+    if (fseek(f, 0, SEEK_END) || (n = ftell(f)) < 0 || fseek(f, 0, SEEK_SET) ||
+        !(*bytes = malloc(n ? (size_t)n : 1)) || fread(*bytes, 1, (size_t)n, f) != (size_t)n) {
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    *size = (size_t)n;
+    return 1;
+}
+
+static const char *current;
+static int missing;
+
+static void on_missing(const char *name)
+{
+    printf("nif_so_check: %s: no %s\n", current, name);
+    missing++;
+}
+
+int main(int argc, char **argv)
+{
+    int i = 1, j, status = 0, names = 0;
+
+    if (argc > 1 && !strcmp(argv[1], "-n")) {
+        names = 1;
+        bcn_constructors = 0;
+        bcn_missing = on_missing;
+        i = 2;
+    }
+    for (; i < argc; i++) {
+        uint8_t *bytes = NULL;
+        size_t n = 0;
+        char err[512];
+        struct bcn_module *m;
+        struct entry *(*init)(void);
+        struct entry *e;
+
+        if (!read_file(argv[i], &bytes, &n)) {
+            printf("nif_so_check: %s: cannot read it\n", argv[i]);
+            status = 1;
+            continue;
+        }
+        current = argv[i];
+        missing = 0;
+        m = bcn_load_so(bytes, n, beam_com_nif_lookup, err, sizeof(err));
+        free(bytes);
+        if (!m) {
+            printf("nif_so_check: %s: %s\n", argv[i], err);
+            status = 1;
+            continue;
+        }
+        if (names) {
+            if (missing)
+                status = 1;
+            else
+                printf("nif_so_check: %s: ok\n", argv[i]);
+            continue;
+        }
+        if (!(init = (struct entry * (*)(void)) bcn_symbol(m, "nif_init"))) {
+            printf("nif_so_check: %s: no nif_init\n", argv[i]);
+            status = 1;
+            continue;
+        }
+        e = init();
+        printf("nif_so_check: %s: %s, NIF %d.%d, %d functions\n", argv[i], e->name, e->major,
+               e->minor, e->num_of_funcs);
+        for (j = 0; j < e->num_of_funcs; j++)
+            printf("nif_so_check: %s: %s/%u\n", argv[i], e->funcs[j].name, e->funcs[j].arity);
+    }
+    if (!status)
+        printf("nif_so_check: ok\n");
+    return status;
+}

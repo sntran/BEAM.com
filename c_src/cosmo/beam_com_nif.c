@@ -2250,6 +2250,9 @@ void bcn_range(struct bcn_module *m, uintptr_t *lo, uintptr_t *hi)
     *hi = (uintptr_t)m->data + m->data_size;
 }
 
+/* The precompiled NIF libraries of Linux: bcn_load_so(). */
+#include "beam_com_nif_so.c"
+
 #ifndef BEAM_COM_NIF_TEST
 /* ERTS: patches/otp/0003-wasm-nif.patch. load_nif/2 calls the hook
  * when the module has no static NIF. */
@@ -2288,7 +2291,9 @@ static uint64_t fnv1a(const uint8_t *p, size_t n)
 /* The module of FILE, from the list or a new load. NULL and WHY when the
  * load fails. */
 static struct bcn_module *load_once(const char *file, const uint8_t *bytes, size_t n,
-                                    char *why, size_t whysize)
+                                    char *why, size_t whysize,
+                                    struct bcn_module *(*load)(const uint8_t *, size_t, bcn_lookup_fn,
+                                                               char *, size_t))
 {
     uint64_t h = fnv1a(bytes, n);
     struct loaded *l;
@@ -2300,7 +2305,7 @@ static struct bcn_module *load_once(const char *file, const uint8_t *bytes, size
             m = l->m;
             break;
         }
-    if (!m && (m = bcn_load(bytes, n, beam_com_nif_lookup, why, whysize))) {
+    if (!m && (m = load(bytes, n, beam_com_nif_lookup, why, whysize))) {
         l = malloc(sizeof(*l));
         if (l && (l->file = strdup(file))) {
             l->size = n;
@@ -2341,7 +2346,10 @@ static int read_whole(const char *path, uint8_t **bytes, size_t *size)
     return 1;
 }
 
-/* PATH.ARCH.o, else the loader of WebAssembly. The entry of a native
+/* PATH.ARCH.o, else PATH.so when it is a shared object of Linux for this
+ * CPU (beam_com_nif_so.c), else the loader of WebAssembly. A PATH.so of
+ * another system (a precompiled NIF of macOS) goes to the loader of
+ * WebAssembly. The entry of a native
  * object is the function LIB_nif_init of a static NIF
  * (STATIC_ERLANG_NIF_LIBNAME, LIB: the name of the file), else
  * nif_init, else the one global function NAME_nif_init: Rustler loads
@@ -2355,20 +2363,28 @@ static ErlNifEntry *native_open(const char *path, char *error, size_t size)
     uint8_t *bytes = NULL;
     size_t n = 0;
     void *fn;
-    int r;
+    int r, so = 0;
 
     error[0] = '\0';
     if ((native && !strcmp(native, "0")) ||
         snprintf(file, sizeof(file), "%s%s", path, bcn_suffix()) >= (int)sizeof(file))
         goto next;
     r = read_whole(file, &bytes, &n);
+    if (r == 0 && snprintf(file, sizeof(file), "%s.so", path) < (int)sizeof(file)) {
+        so = 1;
+        r = read_whole(file, &bytes, &n);
+        if (r > 0 && !bcn_is_so(bytes, n)) {
+            free(bytes);
+            r = 0;
+        }
+    }
     if (r == 0)
         goto next;
     if (r < 0) {
         snprintf(error, size, "%.300s: %s", file, strerror(errno));
         return NULL;
     }
-    m = load_once(file, bytes, n, why, sizeof(why));
+    m = load_once(file, bytes, n, why, sizeof(why), so ? bcn_load_so : bcn_load);
     free(bytes);
     if (!m) {
         snprintf(error, size, "%.300s: %s", file, why);

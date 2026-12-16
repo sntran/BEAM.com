@@ -407,6 +407,12 @@ if (Test-Path "examples") {
     # The socket NIF (C79, O31): TCP, UDP, the select messages, options,
     # and gen_tcp and gen_udp with {inet_backend, socket}.
     Check "beam.com" '(?m)^socket_check: open and close: ok@@(?m)^socket_check: tcp: connect, send and recv: ok@@(?m)^socket_check: nowait: the select messages of accept and recv: ok@@(?m)^socket_check: udp: sendto and recvfrom: ok@@(?m)^socket_check: msg: sendmsg and recvmsg: ok@@(?m)^socket_check: msg: the control message of recvttl: ok@@(?m)^socket_check: msg: sendmsg with a control message, .*: ok@@(?m)^socket_check: options: each value reads back: ok@@(?m)^socket_check: options: type: ok@@(?m)^socket_check: gen_tcp with inet_backend socket: ok@@(?m)^socket_check: gen_udp with inet_backend socket: ok@@(?m)^socket_check: ok' @("tests/programs/socket_check.erl")
+    # A precompiled NIF library of Linux from Hex (beam_com_nif_so.c): the
+    # x86_64 builds of rusty_csv 0.5.0 for musl and glibc. On arm64 the
+    # program skips them.
+    foreach ($abi in @("musl", "gnu")) {
+        Check "beam.com" '(?m)^so_check: (compile and load in [0-9]+ ms: ok|[a-z]+: .*: skip)@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", $abi, (Join-Path $Dir "so-$abi")) -Net
+    }
     # 100 timers of 1 ms take less than 800 ms, not 1.5 s (C67).
     Check "beam.com" '(?m)^timer_check: 100 calls of timer:sleep\(1\) in [0-9]+ ms: ok@@(?m)^timer_check: 100 waits of receive after 1 in [0-9]+ ms: ok@@(?m)^timer_check: ok' @("tests/programs/timer_check.erl", "--", "800")
     # The removal of a directory with a file fails at once (C68).

@@ -1,0 +1,858 @@
+/*
+ * BEAM.com: precompiled NIF libraries of Linux (docs/NIFS.md,
+ * "Precompiled NIF libraries of Linux"). beam_com_nif.c includes this
+ * file, so it shares the static TLS area, the unwind tables, and the
+ * table of the globals of a module.
+ *
+ * A package on Hex often has its NIF as a shared object of Linux for each
+ * CPU (rustler_precompiled, elixir_make): ELF, ET_DYN, for musl or glibc.
+ * The code is position-independent: it reaches the program only through
+ * its GOT, so it can go at any address. bcn_load_so() loads such a
+ * library as a dynamic linker does:
+ *
+ *   - The segments (PT_LOAD) go into one mapping, at an address that the
+ *     system chooses. After the relocations, each page gets the protection
+ *     of its segments, and PT_GNU_RELRO becomes read-only.
+ *   - Each symbol that the library does not define comes from the shims
+ *     below, else from the table of the program (beam_com_nif_syms.c). The
+ *     shims translate the numbers and the structures of Linux for
+ *     Cosmopolitan: errno, the clocks, the flags of open() and mmap(),
+ *     struct stat, pthread_attr_t, the futex, poll() and sigaltstack().
+ *     The shims of the Rust objects of the store do the same
+ *     (c_src/rust/cosmo_rust.c), and this file includes them. A weak
+ *     symbol that is missing is 0.
+ *   - The thread-local data (PT_TLS) gets a part of the static TLS area,
+ *     as the data of an object does. The library reaches it with
+ *     __tls_get_addr (the general dynamic model): R_X86_64_DTPMOD64 gives
+ *     the offset of the module in the area. The initial exec model is
+ *     not supported.
+ *   - The unwind table (PT_GNU_EH_FRAME) goes to libunwind, so a panic of
+ *     Rust can unwind to the guard of Rustler. DT_INIT and DT_INIT_ARRAY
+ *     run, with the arguments that glibc gives them.
+ *   - A library can need only the C library, libm, libpthread, libdl,
+ *     librt and the unwinder (libgcc_s). The table of the program has
+ *     their functions.
+ *
+ * x86_64 only. The code of aarch64 for Linux uses x18 and x28: macOS and
+ * Windows reserve x18, and Cosmopolitan keeps its thread pointer in x28.
+ */
+
+#if defined(__x86_64__)
+
+#define BCN_ET_DYN 3
+#define BCN_PT_LOAD 1
+#define BCN_PT_DYNAMIC 2
+#define BCN_PT_TLS 7
+#define BCN_PT_GNU_EH_FRAME 0x6474e550u
+#define BCN_PT_GNU_RELRO 0x6474e552u
+#define BCN_PF_X 1
+#define BCN_PF_W 2
+#define BCN_PF_R 4
+#define BCN_SHT_DYNSYM 11
+
+#define BCN_DT_NULL 0
+#define BCN_DT_NEEDED 1
+#define BCN_DT_PLTRELSZ 2
+#define BCN_DT_HASH 4
+#define BCN_DT_STRTAB 5
+#define BCN_DT_SYMTAB 6
+#define BCN_DT_RELA 7
+#define BCN_DT_RELASZ 8
+#define BCN_DT_STRSZ 10
+#define BCN_DT_INIT 12
+#define BCN_DT_REL 17
+#define BCN_DT_PLTREL 20
+#define BCN_DT_TEXTREL 22
+#define BCN_DT_JMPREL 23
+#define BCN_DT_INIT_ARRAY 25
+#define BCN_DT_INIT_ARRAYSZ 27
+#define BCN_DT_FLAGS 30
+#define BCN_DT_GNU_HASH 0x6ffffef5
+#define BCN_DF_TEXTREL 4
+
+#define R_X86_64_GLOB_DAT 6
+#define R_X86_64_JUMP_SLOT 7
+#define R_X86_64_RELATIVE 8
+#define R_X86_64_IRELATIVE 37
+
+#define BCN_STT_FUNC 2
+#define BCN_STT_GNU_IFUNC 10
+
+typedef struct {
+    uint32_t p_type, p_flags;
+    uint64_t p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align;
+} bcn_phdr;
+
+typedef struct {
+    int64_t d_tag;
+    uint64_t d_val;
+} bcn_dyn;
+
+#include <poll.h>
+#include <signal.h>
+
+extern char **environ;
+
+/* The shims of Rust for musl: beam_rs_*. The store builds this file with
+ * other warnings than ERTS. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-prototypes"
+#pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
+#include "../rust/cosmo_rust.c"
+#pragma GCC diagnostic pop
+
+/* The lookup of the load that runs: dlsym() of the library uses it. */
+static bcn_lookup_fn bcn_so_lookup;
+static char bcn_so_self; /* the handle of dlopen(NULL) */
+
+/* dlopen(NULL) and dlsym() for the functions enif_* (the NIFs of
+ * Rustler find them with dlsym()). RTLD_DEFAULT is 0 in musl and glibc. */
+static void *bcn_so_dlopen(const char *path, int flags)
+{
+    (void)flags;
+    return path ? NULL : &bcn_so_self;
+}
+
+static void *bcn_so_dlsym(void *h, const char *name)
+{
+    if ((h && h != &bcn_so_self) || !name || strncmp(name, "enif_", 5) || !bcn_so_lookup)
+        return NULL;
+    return bcn_so_lookup(name);
+}
+
+static char *bcn_so_dlerror(void)
+{
+    return NULL;
+}
+
+static int bcn_so_dlclose(void *h)
+{
+    return h == &bcn_so_self ? 0 : -1;
+}
+
+/* statx() of glibc: ENOSYS, so std of Rust takes stat64(). */
+static int bcn_so_statx(int dir, const char *path, int flags, unsigned mask, void *buf)
+{
+    (void)dir, (void)path, (void)flags, (void)mask, (void)buf;
+    set_linux_errno(38);
+    return -1;
+}
+
+/* poll(): the events of Linux. Cosmopolitan has other values on
+ * Windows. */
+static const struct {
+    short linux;
+    const int16_t *host;
+} bcn_so_pollbits[] = {
+    { 0x001, &POLLIN },     { 0x002, &POLLPRI },    { 0x004, &POLLOUT }, { 0x008, &POLLERR },
+    { 0x010, &POLLHUP },    { 0x020, &POLLNVAL },   { 0x040, &POLLRDNORM },
+    { 0x100, &POLLWRNORM },
+};
+
+static short bcn_so_poll_host(short linux)
+{
+    short h = 0;
+    size_t i;
+    for (i = 0; i < sizeof(bcn_so_pollbits) / sizeof(bcn_so_pollbits[0]); i++)
+        if (linux & bcn_so_pollbits[i].linux)
+            h |= *bcn_so_pollbits[i].host;
+    return h;
+}
+
+static short bcn_so_poll_linux(short host)
+{
+    short l = 0;
+    size_t i;
+    for (i = 0; i < sizeof(bcn_so_pollbits) / sizeof(bcn_so_pollbits[0]); i++)
+        if (host & *bcn_so_pollbits[i].host)
+            l |= bcn_so_pollbits[i].linux;
+    return l;
+}
+
+static int bcn_so_poll(struct pollfd *fds, nfds_t n, int timeout)
+{
+    short *saved = malloc((n ? n : 1) * sizeof(*saved));
+    nfds_t i;
+    int r;
+    if (!saved) {
+        set_linux_errno(12);
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        saved[i] = fds[i].events;
+        fds[i].events = bcn_so_poll_host(fds[i].events);
+    }
+    r = poll(fds, n, timeout);
+    if (r < 0)
+        set_linux_errno(linux_errno(errno));
+    for (i = 0; i < n; i++) {
+        fds[i].events = saved[i];
+        fds[i].revents = r < 0 ? 0 : bcn_so_poll_linux(fds[i].revents);
+    }
+    free(saved);
+    return r;
+}
+
+/* sigaltstack(): the flags of Linux (SS_ONSTACK 1, SS_DISABLE 2). */
+struct bcn_linux_stack {
+    void *ss_sp;
+    int ss_flags;
+    size_t ss_size;
+};
+
+static int bcn_so_sigaltstack(const struct bcn_linux_stack *ss, struct bcn_linux_stack *old)
+{
+    stack_t h, ho;
+    if (ss) {
+        memset(&h, 0, sizeof(h));
+        h.ss_sp = ss->ss_sp;
+        h.ss_size = ss->ss_size;
+        h.ss_flags = ((ss->ss_flags & 1) ? SS_ONSTACK : 0) | ((ss->ss_flags & 2) ? SS_DISABLE : 0);
+    }
+    if (sigaltstack(ss ? &h : NULL, old ? &ho : NULL)) {
+        set_linux_errno(linux_errno(errno));
+        return -1;
+    }
+    if (old) {
+        old->ss_sp = ho.ss_sp;
+        old->ss_size = ho.ss_size;
+        old->ss_flags = ((ho.ss_flags & SS_ONSTACK) ? 1 : 0) | ((ho.ss_flags & SS_DISABLE) ? 2 : 0);
+    }
+    return 0;
+}
+
+/* __cxa_finalize(): the library stays until the end of the program. */
+static void bcn_so_cxa_finalize(void *dso)
+{
+    (void)dso;
+}
+
+/* The shims, by the name in the library. The names of glibc with "64"
+ * have the same structures on x86_64. A NULL address is 0 for the
+ * library: the frame registration of crtbegin, because the loader gives
+ * the unwind table to libunwind itself. */
+static const struct {
+    const char *name;
+    void *addr;
+} bcn_so_shims[] = {
+    { "__cxa_finalize", (void *)bcn_so_cxa_finalize },
+    { "__deregister_frame_info", NULL },
+    { "__errno_location", (void *)beam_rs___errno_location },
+    { "__register_frame_info", NULL },
+    { "__tls_get_addr", (void *)bcn_tls_get_addr },
+    { "clock_gettime", (void *)beam_rs_clock_gettime },
+    { "clock_nanosleep", (void *)beam_rs_clock_nanosleep },
+    { "dlclose", (void *)bcn_so_dlclose },
+    { "dlerror", (void *)bcn_so_dlerror },
+    { "dlopen", (void *)bcn_so_dlopen },
+    { "dlsym", (void *)bcn_so_dlsym },
+    { "fstat", (void *)beam_rs_fstat },
+    { "fstat64", (void *)beam_rs_fstat },
+    { "fstatat", (void *)beam_rs_fstatat },
+    { "fstatat64", (void *)beam_rs_fstatat },
+    { "getauxval", (void *)beam_rs_getauxval },
+    { "lseek64", (void *)lseek },
+    { "lstat", (void *)beam_rs_lstat },
+    { "lstat64", (void *)beam_rs_lstat },
+    { "mmap", (void *)beam_rs_mmap },
+    { "mmap64", (void *)beam_rs_mmap },
+    { "open", (void *)beam_rs_open },
+    { "open64", (void *)beam_rs_open },
+    { "openat", (void *)beam_rs_openat },
+    { "openat64", (void *)beam_rs_openat },
+    { "poll", (void *)bcn_so_poll },
+    { "pread64", (void *)pread },
+    { "pthread_attr_destroy", (void *)beam_rs_pthread_attr_destroy },
+    { "pthread_attr_getguardsize", (void *)beam_rs_pthread_attr_getguardsize },
+    { "pthread_attr_getstack", (void *)beam_rs_pthread_attr_getstack },
+    { "pthread_attr_init", (void *)beam_rs_pthread_attr_init },
+    { "pthread_attr_setstacksize", (void *)beam_rs_pthread_attr_setstacksize },
+    { "pthread_create", (void *)beam_rs_pthread_create },
+    { "pthread_getattr_np", (void *)beam_rs_pthread_getattr_np },
+    { "pwrite64", (void *)pwrite },
+    { "sched_getaffinity", (void *)beam_rs_sched_getaffinity },
+    { "sigaltstack", (void *)bcn_so_sigaltstack },
+    { "stat", (void *)beam_rs_stat },
+    { "stat64", (void *)beam_rs_stat },
+    { "statx", (void *)bcn_so_statx },
+    { "syscall", (void *)beam_rs_syscall },
+};
+
+/* The libraries that a NIF library can need: their functions are in the
+ * table of the program. */
+static int bcn_so_needed_ok(const char *name)
+{
+    static const char *const ok[] = {
+        "libc.so",          /* musl */
+        "libc.so.6",        "libm.so.6",   "libpthread.so.0", "libdl.so.2", "librt.so.1",
+        "libgcc_s.so.1",    "ld-linux-x86-64.so.2",
+        "libc.musl-x86_64.so.1",
+    };
+    size_t i;
+    for (i = 0; i < sizeof(ok) / sizeof(ok[0]); i++)
+        if (!strcmp(name, ok[i]))
+            return 1;
+    return 0;
+}
+
+/* The state of one load of a library. */
+typedef struct {
+    bcn_load_t l;          /* fail(), the TLS fields and the threads */
+    const uint8_t *bytes;
+    size_t size;
+    uint8_t *base;         /* the address of vaddr 0 */
+    uint64_t lo, hi;       /* the range of the vaddrs of the segments */
+    const bcn_sym *syms;
+    size_t nsyms;
+    const char *strtab;
+    size_t strsz;
+} bcn_so_t;
+
+/* [V, V + N) is in the image. */
+static int so_in(bcn_so_t *s, uint64_t v, uint64_t n)
+{
+    return v >= s->lo && v <= s->hi && n <= s->hi - v;
+}
+
+/* The name of the symbol I, or NULL. */
+static const char *so_name(bcn_so_t *s, size_t i)
+{
+    uint32_t off = s->syms[i].st_name;
+    if (off >= s->strsz || !memchr(s->strtab + off, 0, s->strsz - off))
+        return NULL;
+    return s->strtab + off;
+}
+
+/* The count of the symbols of DT_GNU_HASH at V. */
+static int so_gnu_hash_count(bcn_so_t *s, uint64_t v, size_t *count)
+{
+    const uint32_t *h;
+    uint32_t nbuckets, symoffset, bloom, i, last = 0;
+    const uint32_t *buckets, *chain;
+    if (!so_in(s, v, 16))
+        return 0;
+    h = (const uint32_t *)(s->base + v);
+    nbuckets = h[0];
+    symoffset = h[1];
+    bloom = h[2];
+    if (!so_in(s, v + 16 + (uint64_t)bloom * 8, (uint64_t)nbuckets * 4))
+        return 0;
+    buckets = (const uint32_t *)(s->base + v + 16 + (uint64_t)bloom * 8);
+    for (i = 0; i < nbuckets; i++)
+        if (buckets[i] > last)
+            last = buckets[i];
+    if (last < symoffset) {
+        *count = symoffset;
+        return 1;
+    }
+    chain = buckets + nbuckets;
+    for (;;) {
+        uint64_t at = (uint64_t)((const uint8_t *)(chain + (last - symoffset)) - s->base);
+        if (!so_in(s, at, 4))
+            return 0;
+        if (chain[last - symoffset] & 1)
+            break;
+        last++;
+    }
+    *count = (size_t)last + 1;
+    return 1;
+}
+
+/* The address of the symbol I, for a relocation of type TYPE. */
+static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
+{
+    const bcn_sym *sym;
+    const char *name;
+    size_t k;
+    void *a;
+    int bind, type;
+
+    if (i >= s->nsyms)
+        return fail(&s->l, "a relocation names the symbol %zu, and the library has %zu", i, s->nsyms);
+    sym = &s->syms[i];
+    bind = sym->st_info >> 4;
+    type = sym->st_info & 15;
+    if (sym->st_shndx != BCN_SHN_UNDEF) {
+        if (type == BCN_STT_TLS || type == BCN_STT_GNU_IFUNC)
+            return fail(&s->l, "the symbol %zu has a type that the loader does not support", i);
+        *out = sym->st_shndx == BCN_SHN_ABS ? (uintptr_t)sym->st_value
+                                            : (uintptr_t)(s->base + sym->st_value);
+        return 1;
+    }
+    if (!(name = so_name(s, i)))
+        return fail(&s->l, "a symbol has no name");
+    for (k = 0; k < sizeof(bcn_so_shims) / sizeof(bcn_so_shims[0]); k++)
+        if (!strcmp(name, bcn_so_shims[k].name)) {
+            *out = (uintptr_t)bcn_so_shims[k].addr;
+            return 1;
+        }
+    a = s->l.lookup(name);
+    if (a) {
+        *out = (uintptr_t)a;
+        return 1;
+    }
+    if (bind == BCN_STB_WEAK) {
+        *out = 0;
+        return 1;
+    }
+#ifdef BEAM_COM_NIF_TEST
+    if (bcn_missing) {
+        bcn_missing(name);
+        *out = (uintptr_t)bcn_missing;
+        return 1;
+    }
+#endif
+    return fail(&s->l, "the library needs %.100s, which the program does not have", name);
+}
+
+/* Applies the N relocations at V. */
+static int so_relocate(bcn_so_t *s, uint64_t v, uint64_t bytes)
+{
+    const bcn_rela *r;
+    size_t i, n = (size_t)(bytes / sizeof(bcn_rela));
+    if (!n)
+        return 1;
+    if (!so_in(s, v, bytes))
+        return fail(&s->l, "the relocations are outside the library");
+    r = (const bcn_rela *)(s->base + v);
+    for (i = 0; i < n; i++) {
+        uint32_t type = (uint32_t)r[i].r_info;
+        size_t si = (size_t)(r[i].r_info >> 32);
+        uint8_t *p = s->base + r[i].r_offset;
+        uintptr_t S;
+        if (type == R_X86_64_NONE)
+            continue;
+        if (!so_in(s, r[i].r_offset, 8))
+            return fail(&s->l, "a relocation is outside the library");
+        switch (type) {
+        case R_X86_64_RELATIVE:
+            put64(p, (uint64_t)(uintptr_t)s->base + (uint64_t)r[i].r_addend);
+            break;
+        case R_X86_64_GLOB_DAT:
+        case R_X86_64_JUMP_SLOT:
+            if (!so_sym(s, si, &S))
+                return 0;
+            put64(p, (uint64_t)S);
+            break;
+        case R_X86_64_64:
+            if (!so_sym(s, si, &S))
+                return 0;
+            put64(p, (uint64_t)S + (uint64_t)r[i].r_addend);
+            break;
+        case R_X86_64_DTPMOD64:
+            /* The module: its offset in beam_com_nif_tls (bcn_tls_get_addr). */
+            if (si && s->syms[si].st_shndx == BCN_SHN_UNDEF)
+                return fail(&s->l, "the library uses the thread-local data of another library");
+            if (!s->l.tls_size)
+                return fail(&s->l, "a TLS relocation, and the library has no thread-local data");
+            put64(p, (uint64_t)s->l.tls_off);
+            break;
+        case R_X86_64_DTPOFF64:
+            if (si >= s->nsyms || s->syms[si].st_shndx == BCN_SHN_UNDEF)
+                return fail(&s->l, "the library uses the thread-local data of another library");
+            put64(p, s->syms[si].st_value + (uint64_t)r[i].r_addend);
+            break;
+        case R_X86_64_TPOFF64:
+            return fail(&s->l, "the library uses the initial exec model of thread-local data");
+        default:
+            return fail(&s->l, "the relocation type %u is not supported", type);
+        }
+    }
+    return 1;
+}
+
+/* The constructors: DT_INIT, then DT_INIT_ARRAY, with the arguments of
+ * glibc (argc, argv, envp). std of Rust for glibc reads them. */
+typedef void (*bcn_so_init_fn)(int, char **, char **);
+
+static int so_init_ok(bcn_so_t *s, uintptr_t f, const bcn_phdr *ph, unsigned phnum)
+{
+    unsigned i;
+    for (i = 0; i < phnum; i++)
+        if (ph[i].p_type == BCN_PT_LOAD && (ph[i].p_flags & BCN_PF_X) &&
+            f >= (uintptr_t)(s->base + ph[i].p_vaddr) &&
+            f < (uintptr_t)(s->base + ph[i].p_vaddr + ph[i].p_memsz))
+            return 1;
+    return 0;
+}
+
+/* 1 when BYTES is an ELF shared object of Linux for this CPU. */
+static int bcn_is_so(const uint8_t *bytes, size_t size)
+{
+    const bcn_ehdr *eh = (const bcn_ehdr *)bytes;
+    return size >= sizeof(*eh) && !memcmp(bytes, "\177ELF", 4) && bytes[4] == 2 && bytes[5] == 1 &&
+           eh->e_type == BCN_ET_DYN && eh->e_machine == BCN_MACHINE;
+}
+
+struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn lookup,
+                               char *error, size_t errsize)
+{
+    bcn_so_t s;
+    struct bcn_module *m = calloc(1, sizeof(*m));
+    const bcn_ehdr *eh = (const bcn_ehdr *)bytes;
+    const bcn_phdr *ph, *dynp = NULL, *tlsp = NULL, *ehfp = NULL, *relrop = NULL;
+    const bcn_dyn *dyn;
+    uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE), total;
+    uint64_t strtab = 0, symtab = 0, rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0;
+    uint64_t init = 0, init_array = 0, init_arraysz = 0, gnu_hash = 0, hash = 0;
+    int64_t pltrel = BCN_DT_RELA;
+    unsigned char *prot = NULL;
+    unsigned i;
+    size_t j, ndyn;
+    void *map;
+    int ok = 0;
+
+    memset(&s, 0, sizeof(s));
+    s.l.lookup = lookup;
+    s.l.error = error;
+    s.l.errsize = errsize;
+    s.bytes = bytes;
+    s.size = size;
+    error[0] = '\0';
+    if (!m) {
+        fail(&s.l, "no memory");
+        return NULL;
+    }
+    if (!bcn_is_so(bytes, size)) {
+        fail(&s.l, "not a shared object of Linux for this CPU");
+        goto out;
+    }
+    if (eh->e_phentsize != sizeof(bcn_phdr) || eh->e_phoff > size ||
+        (uint64_t)eh->e_phnum * sizeof(bcn_phdr) > size - eh->e_phoff) {
+        fail(&s.l, "the program headers are broken");
+        goto out;
+    }
+    ph = (const bcn_phdr *)(bytes + eh->e_phoff);
+    s.lo = UINT64_MAX;
+    for (i = 0; i < eh->e_phnum; i++) {
+        switch (ph[i].p_type) {
+        case BCN_PT_LOAD:
+            if (ph[i].p_offset > size || ph[i].p_filesz > size - ph[i].p_offset ||
+                ph[i].p_filesz > ph[i].p_memsz || ph[i].p_vaddr + ph[i].p_memsz < ph[i].p_vaddr) {
+                fail(&s.l, "a segment is broken");
+                goto out;
+            }
+            if ((ph[i].p_vaddr & ~(page - 1)) < s.lo)
+                s.lo = ph[i].p_vaddr & ~(page - 1);
+            if (ph[i].p_vaddr + ph[i].p_memsz > s.hi)
+                s.hi = ph[i].p_vaddr + ph[i].p_memsz;
+            break;
+        case BCN_PT_DYNAMIC: dynp = &ph[i]; break;
+        case BCN_PT_TLS: tlsp = &ph[i]; break;
+        case BCN_PT_GNU_EH_FRAME: ehfp = &ph[i]; break;
+        case BCN_PT_GNU_RELRO: relrop = &ph[i]; break;
+        }
+    }
+    if (s.lo == UINT64_MAX || !dynp || s.hi - s.lo > ((uint64_t)1 << 32)) {
+        fail(&s.l, "the library has no segments, or no dynamic section");
+        goto out;
+    }
+    s.hi = (s.hi + page - 1) & ~(page - 1);
+    total = s.hi - s.lo;
+    map = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED) {
+        fail(&s.l, "no memory for %llu bytes: %s", (unsigned long long)total, strerror(errno));
+        goto out;
+    }
+    m->code = map;
+    m->code_size = total;
+    s.base = (uint8_t *)map - s.lo;
+    for (i = 0; i < eh->e_phnum; i++)
+        if (ph[i].p_type == BCN_PT_LOAD && ph[i].p_filesz)
+            memcpy(s.base + ph[i].p_vaddr, bytes + ph[i].p_offset, ph[i].p_filesz);
+
+    /* The dynamic section. */
+    if (!so_in(&s, dynp->p_vaddr, dynp->p_memsz)) {
+        fail(&s.l, "the dynamic section is outside the library");
+        goto out;
+    }
+    dyn = (const bcn_dyn *)(s.base + dynp->p_vaddr);
+    ndyn = (size_t)(dynp->p_memsz / sizeof(*dyn));
+    for (j = 0; j < ndyn && dyn[j].d_tag != BCN_DT_NULL; j++) {
+        switch (dyn[j].d_tag) {
+        case BCN_DT_STRTAB: strtab = dyn[j].d_val; break;
+        case BCN_DT_STRSZ: s.strsz = (size_t)dyn[j].d_val; break;
+        case BCN_DT_SYMTAB: symtab = dyn[j].d_val; break;
+        case BCN_DT_RELA: rela = dyn[j].d_val; break;
+        case BCN_DT_RELASZ: relasz = dyn[j].d_val; break;
+        case BCN_DT_JMPREL: jmprel = dyn[j].d_val; break;
+        case BCN_DT_PLTRELSZ: pltrelsz = dyn[j].d_val; break;
+        case BCN_DT_PLTREL: pltrel = (int64_t)dyn[j].d_val; break;
+        case BCN_DT_INIT: init = dyn[j].d_val; break;
+        case BCN_DT_INIT_ARRAY: init_array = dyn[j].d_val; break;
+        case BCN_DT_INIT_ARRAYSZ: init_arraysz = dyn[j].d_val; break;
+        case BCN_DT_GNU_HASH: gnu_hash = dyn[j].d_val; break;
+        case BCN_DT_HASH: hash = dyn[j].d_val; break;
+        case BCN_DT_REL:
+            fail(&s.l, "the library has REL relocations, not RELA");
+            goto out;
+        case BCN_DT_TEXTREL:
+            fail(&s.l, "the library changes its code at its load (DT_TEXTREL)");
+            goto out;
+        case BCN_DT_FLAGS:
+            if (dyn[j].d_val & BCN_DF_TEXTREL) {
+                fail(&s.l, "the library changes its code at its load (DF_TEXTREL)");
+                goto out;
+            }
+            break;
+        }
+    }
+    if (!strtab || !symtab || !s.strsz || !so_in(&s, strtab, s.strsz)) {
+        fail(&s.l, "the library has no string table or no symbol table");
+        goto out;
+    }
+    s.strtab = (const char *)(s.base + strtab);
+    s.syms = (const bcn_sym *)(s.base + symtab);
+    if (pltrel != BCN_DT_RELA) {
+        fail(&s.l, "the PLT of the library has REL relocations, not RELA");
+        goto out;
+    }
+    for (j = 0; j < ndyn && dyn[j].d_tag != BCN_DT_NULL; j++)
+        if (dyn[j].d_tag == BCN_DT_NEEDED) {
+            const char *need = "";
+            if (dyn[j].d_val < s.strsz && memchr(s.strtab + dyn[j].d_val, 0, s.strsz - (size_t)dyn[j].d_val))
+                need = s.strtab + dyn[j].d_val;
+            if (!bcn_so_needed_ok(need)) {
+                fail(&s.l, "the library needs %.100s, which beam.com does not have", need);
+                goto out;
+            }
+        }
+
+    /* The count of the symbols: the section .dynsym, else DT_HASH, else
+     * DT_GNU_HASH. */
+    if (eh->e_shoff && eh->e_shentsize == sizeof(bcn_shdr) && eh->e_shoff <= size &&
+        (uint64_t)eh->e_shnum * sizeof(bcn_shdr) <= size - eh->e_shoff) {
+        const bcn_shdr *sh = (const bcn_shdr *)(bytes + eh->e_shoff);
+        for (i = 0; i < eh->e_shnum; i++)
+            if (sh[i].sh_type == BCN_SHT_DYNSYM && sh[i].sh_addr == symtab)
+                s.nsyms = (size_t)(sh[i].sh_size / sizeof(bcn_sym));
+    }
+    if (!s.nsyms && hash && so_in(&s, hash, 8))
+        s.nsyms = ((const uint32_t *)(s.base + hash))[1];
+    if (!s.nsyms && gnu_hash && !so_gnu_hash_count(&s, gnu_hash, &s.nsyms)) {
+        fail(&s.l, "the hash table of the library is broken");
+        goto out;
+    }
+    if (!s.nsyms || !so_in(&s, symtab, (uint64_t)s.nsyms * sizeof(bcn_sym))) {
+        fail(&s.l, "the symbol table of the library is broken");
+        goto out;
+    }
+
+    /* The thread-local data: a part of beam_com_nif_tls. */
+    if (tlsp && tlsp->p_memsz) {
+        if (tlsp->p_offset > size || tlsp->p_filesz > size - tlsp->p_offset ||
+            tlsp->p_filesz > tlsp->p_memsz) {
+            fail(&s.l, "the thread-local data of the library is broken");
+            goto out;
+        }
+        if (!tls_ready()) {
+            fail(&s.l, "thread-local data: %s", bcn_tls_why);
+            goto out;
+        }
+        s.l.tls_size = (size_t)tlsp->p_memsz;
+        s.l.tls_align = tlsp->p_align ? (size_t)tlsp->p_align : 1;
+        if (s.l.tls_size > BEAM_COM_NIF_TLS_SIZE || s.l.tls_align > BCN_TLS_ALIGN ||
+            !(s.l.tls_image = calloc(1, s.l.tls_size))) {
+            fail(&s.l, "the thread-local data of the library is larger than %d bytes",
+                 BEAM_COM_NIF_TLS_SIZE);
+            goto out;
+        }
+        memcpy(s.l.tls_image, bytes + tlsp->p_offset, (size_t)tlsp->p_filesz);
+        pthread_mutex_lock(&bcn_tls_lock);
+        s.l.tls_off = align_up(bcn_tls_used, s.l.tls_align);
+        if (s.l.tls_off + s.l.tls_size <= BEAM_COM_NIF_TLS_SIZE)
+            bcn_tls_used = s.l.tls_off + s.l.tls_size;
+        pthread_mutex_unlock(&bcn_tls_lock);
+        if (s.l.tls_off + s.l.tls_size > BEAM_COM_NIF_TLS_SIZE) {
+            fail(&s.l, "the thread-local data of the NIF objects is larger than %d bytes in all",
+                 BEAM_COM_NIF_TLS_SIZE);
+            goto out;
+        }
+    }
+
+    /* The relocations. */
+    bcn_so_lookup = lookup;
+    if (!so_relocate(&s, rela, relasz) || !so_relocate(&s, jmprel, pltrelsz))
+        goto out;
+
+    /* The protection of each page: the union of the flags of its
+     * segments. PT_GNU_RELRO is read-only after the relocations. */
+    if (!(prot = calloc((size_t)(total / page), 1))) {
+        fail(&s.l, "no memory");
+        goto out;
+    }
+    for (i = 0; i < eh->e_phnum; i++) {
+        uint64_t a, b;
+        unsigned char p = 0;
+        if (ph[i].p_type != BCN_PT_LOAD || !ph[i].p_memsz)
+            continue;
+        if (ph[i].p_flags & BCN_PF_R)
+            p |= PROT_READ;
+        if (ph[i].p_flags & BCN_PF_W)
+            p |= PROT_WRITE;
+        if (ph[i].p_flags & BCN_PF_X)
+            p |= PROT_EXEC;
+        a = (ph[i].p_vaddr & ~(page - 1)) - s.lo;
+        b = ((ph[i].p_vaddr + ph[i].p_memsz + page - 1) & ~(page - 1)) - s.lo;
+        for (; a < b; a += page)
+            prot[a / page] |= p;
+    }
+    if (relrop && relrop->p_memsz) {
+        uint64_t a = (relrop->p_vaddr & ~(page - 1)) - s.lo;
+        uint64_t b = ((relrop->p_vaddr + relrop->p_memsz) & ~(page - 1)) - s.lo;
+        /* Only the pages that RELRO covers completely. */
+        if (relrop->p_vaddr & (page - 1))
+            a += page;
+        for (; a < b; a += page)
+            prot[a / page] &= (unsigned char)~PROT_WRITE;
+    }
+    for (j = 0; j < total / page;) {
+        size_t k = j;
+        while (k < total / page && prot[k] == prot[j])
+            k++;
+        if (mprotect((uint8_t *)map + j * page, (k - j) * page, prot[j])) {
+            fail(&s.l, "the pages of the library cannot get their protection: %s", strerror(errno));
+            goto out;
+        }
+        j = k;
+    }
+
+    /* The globals, for bcn_symbol(). */
+    {
+        size_t n = 0, chars = 0;
+        char *p;
+        for (j = 1; j < s.nsyms; j++) {
+            int bind = s.syms[j].st_info >> 4;
+            const char *name = so_name(&s, j);
+            if ((bind == BCN_STB_GLOBAL || bind == BCN_STB_WEAK) &&
+                s.syms[j].st_shndx != BCN_SHN_UNDEF && name && *name) {
+                n++;
+                chars += strlen(name) + 1;
+            }
+        }
+        m->globals = calloc(n ? n : 1, sizeof(*m->globals));
+        m->names = malloc(chars ? chars : 1);
+        if (!m->globals || !m->names) {
+            fail(&s.l, "no memory");
+            goto out;
+        }
+        p = m->names;
+        for (j = 1; j < s.nsyms; j++) {
+            int bind = s.syms[j].st_info >> 4;
+            const char *name = so_name(&s, j);
+            uintptr_t a;
+            size_t len;
+            if (!((bind == BCN_STB_GLOBAL || bind == BCN_STB_WEAK) &&
+                  s.syms[j].st_shndx != BCN_SHN_UNDEF && name && *name))
+                continue;
+            len = strlen(name) + 1;
+            a = (uintptr_t)(s.base + s.syms[j].st_value);
+            if ((s.syms[j].st_info & 15) == BCN_STT_TLS)
+                a = (uintptr_t)(beam_com_nif_tls + s.l.tls_off + s.syms[j].st_value);
+            memcpy(p, name, len);
+            m->globals[m->nglobals].name = p;
+            m->globals[m->nglobals].addr = a;
+            m->nglobals++;
+            p += len;
+        }
+        qsort(m->globals, m->nglobals, sizeof(*m->globals), cmp_global);
+    }
+
+    /* The unwind table: .eh_frame_hdr gives the start of .eh_frame, and
+     * the terminator of crtend ends it. */
+    if (bcn_unwind && ehfp && ehfp->p_memsz >= 8 && so_in(&s, ehfp->p_vaddr, 8)) {
+        const uint8_t *hdr = s.base + ehfp->p_vaddr, *ef;
+        uint64_t efv;
+        size_t n, k;
+        uintptr_t *fdes;
+        int32_t rel;
+        if (hdr[0] != 1 || hdr[1] != 0x1b) {
+            fail(&s.l, "the unwind table header (.eh_frame_hdr) has a form that the loader does not read");
+            goto out;
+        }
+        memcpy(&rel, hdr + 4, 4);
+        ef = hdr + 4 + rel;
+        efv = (uint64_t)(ef - s.base);
+        if (!so_in(&s, efv, 4)) {
+            fail(&s.l, "the unwind table (.eh_frame) is outside the library");
+            goto out;
+        }
+        if (!eh_frame_walk(ef, (size_t)(s.hi - efv), NULL, &n)) {
+            fail(&s.l, "the unwind table (.eh_frame) is broken");
+            goto out;
+        }
+        if (!(fdes = malloc((n + 1) * sizeof(*fdes)))) {
+            fail(&s.l, "no memory");
+            goto out;
+        }
+        m->fdes = fdes;
+        eh_frame_walk(ef, (size_t)(s.hi - efv), fdes, &n);
+        for (k = 0; k < n; k++) {
+            fdes[k] += (uintptr_t)ef;
+            __unw_add_dynamic_fde(fdes[k]);
+        }
+        m->nfdes = n;
+    }
+
+    if (s.l.tls_size && !tls_install(&s.l))
+        goto out;
+
+    if (bcn_constructors) {
+        static char *argv[] = { NULL };
+        if (init) {
+            uintptr_t f = (uintptr_t)(s.base + init);
+            if (!so_init_ok(&s, f, ph, eh->e_phnum)) {
+                fail(&s.l, "DT_INIT is outside the code of the library");
+                goto out;
+            }
+            ((bcn_so_init_fn)f)(0, argv, environ);
+        }
+        if (init_array && init_arraysz) {
+            const uintptr_t *f;
+            if (!so_in(&s, init_array, init_arraysz)) {
+                fail(&s.l, "DT_INIT_ARRAY is outside the library");
+                goto out;
+            }
+            f = (const uintptr_t *)(s.base + init_array);
+            for (j = 0; j < init_arraysz / sizeof(*f); j++) {
+                if (!f[j] || f[j] == (uintptr_t)-1)
+                    continue;
+                if (!so_init_ok(&s, f[j], ph, eh->e_phnum)) {
+                    fail(&s.l, "a constructor is outside the code of the library");
+                    goto out;
+                }
+                ((bcn_so_init_fn)f[j])(0, argv, environ);
+            }
+        }
+    }
+    if (s.l.tls_size)
+        tls_write_threads(&s.l, 1);
+    ok = 1;
+out:
+    free(prot);
+    free(s.l.tls_image);
+    free(s.l.seen);
+    if (!ok) {
+        free_module(m);
+        return NULL;
+    }
+    return m;
+}
+
+#else /* not x86_64 */
+
+static int bcn_is_so(const uint8_t *bytes, size_t size)
+{
+    (void)bytes, (void)size;
+    return 0;
+}
+
+struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn lookup,
+                               char *error, size_t errsize)
+{
+    (void)bytes, (void)size, (void)lookup;
+    snprintf(error, errsize, "a shared object of Linux loads only on x86_64");
+    return NULL;
+}
+
+#endif

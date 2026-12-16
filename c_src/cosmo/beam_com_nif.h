@@ -21,6 +21,12 @@ struct bcn_module;
 struct bcn_module *bcn_load(const uint8_t *bytes, size_t size, bcn_lookup_fn lookup,
                             char *error, size_t errsize);
 
+/* Loads the ELF shared object of Linux BYTES (SIZE bytes) of the CPU of
+ * the program (beam_com_nif_so.c): a precompiled NIF library of Hex, for
+ * musl or glibc. As bcn_load(). x86_64 only. */
+struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn lookup,
+                               char *error, size_t errsize);
+
 /* The address of the global symbol NAME of the module, or NULL. */
 void *bcn_symbol(struct bcn_module *m, const char *name);
 

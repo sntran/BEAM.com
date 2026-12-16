@@ -634,11 +634,16 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_fs.h "$ROOT"/c_src/cosmo/beam_com_seatbelt.c \
        "$ROOT"/c_src/cosmo/beam_com_seatbelt.h "$ROOT"/c_src/cosmo/beam_com_nif.c \
        "$ROOT"/c_src/cosmo/beam_com_nif.h "$ROOT"/c_src/cosmo/beam_com_nif_syms.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_so.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_libc.h "$ROOT"/c_src/cosmo/beam_com_nif_cxx.h \
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
        "$ROOT"/c_src/cosmo/beam_com_sock.h \
        "$ERL_TOP/erts/emulator/sys/unix/"
+    # beam_com_nif_so.c includes the shims of the Rust objects of the
+    # store as "../rust/cosmo_rust.c".
+    mkdir -p "$ERL_TOP/erts/emulator/sys/rust"
+    cp "$ROOT"/c_src/rust/cosmo_rust.c "$ERL_TOP/erts/emulator/sys/rust/"
     # The library of beam_com_sha1dc.c (sha1collisiondetection), which it
     # includes as sha1dc/sha1.c and sha1dc/ubc_check.c.
     mkdir -p "$ERL_TOP/erts/emulator/sys/unix/sha1dc"
@@ -1517,7 +1522,7 @@ step_files() {
     case $1 in
         toolchain|release) ;;
         openssl) echo "patches/openssl" ;;
-        otp) echo "patches/otp c_src/cosmo/*.c c_src/cosmo/*.h c_src/cosmo/sha1dc" ;;
+        otp) echo "patches/otp c_src/cosmo/*.c c_src/cosmo/*.h c_src/cosmo/sha1dc c_src/rust/cosmo_rust.c" ;;
         configure) echo "c_src/cosmo/erts_cosmo.h c_src/cosmo/noshared" ;;
         sqlite) echo "patches/esqlite" ;;
         nifs) echo "scripts/libvips.sh patches/libvips c_src/vips native/vips_resvg
@@ -2422,6 +2427,15 @@ step_test() {
         fi
         cat "$BUILD/test.out"
         grep -q ': no no_such_function$' "$BUILD/test.out"
+        # The check of the precompiled NIF libraries of Linux
+        # (tests/cosmo/nif_so_check.c) builds: tests/run.sh loads such a
+        # library in beam.com (tests/programs/so_check.erl).
+        log "Building the check of the precompiled NIF libraries of Linux"
+        cosmocc -O2 -Wall -Wno-unused-function -I"$ERL_TOP/erts/emulator/beam" \
+            -c "$ROOT/tests/cosmo/nif_so_check.c" -o "$BUILD/nif_so_check.o"
+        cosmocc -O2 -I"$ERL_TOP/erts/emulator/beam" \
+            -c "$ROOT/tests/cosmo/nif_so_enif.c" -o "$BUILD/nif_so_enif.o"
+        cosmoc++ -o "$BUILD/nif_so_check.com" "$BUILD/nif_so_check.o" "$BUILD/nif_so_enif.o"
         # The object of scripts/rust_link.sh keeps no COMDAT group, so a
         # static NIF of Rust with C++ code (ex_pdfium) does not take the
         # vtables of the other static NIFs (vix). See issue 234.
