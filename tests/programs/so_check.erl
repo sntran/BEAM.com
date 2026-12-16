@@ -85,7 +85,9 @@ check(What, Args, false) ->
 
 %% The file of the release, with the checksum of the package.
 fetch(Abi, Lib) ->
-    {ok, _} = application:ensure_all_started([inets, ssl]),
+    %% The calls by name put inets and ssl into the program of this script.
+    _ = inets:start(),
+    ok = ssl:start(),
     Ssl = [{verify, verify_peer}, {cacerts, public_key:cacerts_get()}, {depth, 5},
            {customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}],
     {ok, {{_, 200, _}, _, Tar}} =
