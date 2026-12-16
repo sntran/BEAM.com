@@ -8,10 +8,11 @@ load three kinds of NIF:
   from `cosmocc`. `beam.com` links the object into the running program,
   so the NIF runs at the speed of native code. See "Native NIF objects"
   below.
-- A precompiled NIF library of Linux for x86_64: the `.so` file that a
-  package on Hex gives for musl or glibc (rustler_precompiled,
-  elixir_make). `beam.com` loads it on each x86_64 system, also on macOS
-  and Windows. See "Precompiled NIF libraries of Linux" below.
+- A precompiled NIF library of Linux: the `.so` file that a package on
+  Hex gives for musl or glibc (rustler_precompiled, elixir_make).
+  `beam.com` loads it on each x86_64 system, also on macOS and Windows,
+  and on Linux on aarch64. See "Precompiled NIF libraries of Linux"
+  below.
 - A NIF library that is compiled to WebAssembly. One `.wasm` file then
   works on all the systems and CPUs of `beam.com`.
 
@@ -20,8 +21,9 @@ it looks for these files, in this order:
 
 1. `PATH.x86_64.o` or `PATH.aarch64.o` (the CPU of the computer): a
    native NIF object.
-2. `PATH.so`, on x86_64, when it is a shared object of Linux for x86_64.
-   A `PATH.so` of another kind (a NIF of macOS) goes to the next step.
+2. `PATH.so`, when it is a shared object of Linux for the CPU (on
+   aarch64: only on Linux). A `PATH.so` of another kind (a NIF of macOS)
+   goes to the next step.
 3. `PATH.x86_64.aot` or `PATH.aarch64.aot`: an AOT file, a WebAssembly
    module compiled to machine code. It runs at almost the speed of a
    native NIF.
@@ -377,12 +379,12 @@ WebAssembly cannot do this.
 ## Precompiled NIF libraries of Linux
 
 Many packages on Hex give their NIF as a shared object of Linux for each
-CPU, for musl and for glibc (rustler_precompiled, elixir_make). On
-x86_64, `beam.com` loads such a file as it is, on each system: Linux,
-macOS, Windows, and the BSDs. The code of the library is x86_64 code
-with the calling convention of System V, as the code of `beam.com` is
-on each system, and each call of the library into the C library goes to
-`beam.com`.
+CPU, for musl and for glibc (rustler_precompiled, elixir_make).
+`beam.com` loads such a file as it is: on x86_64 on each system (Linux,
+macOS, Windows, and the BSDs), and on aarch64 on Linux. The code of the
+library has the calling convention of System V (x86_64) or AAPCS64
+(aarch64), as the code of `beam.com` has on each system, and each call
+of the library into the C library goes to `beam.com`.
 
 `c_src/cosmo/beam_com_nif_so.c` loads the file as a dynamic linker does:
 
@@ -401,24 +403,38 @@ on each system, and each call of the library into the C library goes to
   `__tls_get_addr`.
 - The unwind table goes to libunwind, so a panic of Rust stops at the
   guard of Rustler. `DT_INIT` and `DT_INIT_ARRAY` run.
+- On aarch64, the code of the library uses `x28` as a usual register, and
+  Cosmopolitan keeps its thread pointer there. Each call of the library
+  into the program goes through a stub and `bcn_so_tramp`, which keep the
+  `x28` of the library and give `x28` the thread pointer of the program,
+  from its copy in `tpidr_el0` (C73 of [`UPSTREAM.md`](UPSTREAM.md)). A
+  call of the program into the library needs nothing, because `x28` is a
+  register that a call keeps. The library reaches its thread-local data
+  with TLS descriptors and `tpidr_el0`. The trampoline has the CFI of a
+  usual frame, so libunwind goes through it.
 
 The limits:
 
-- x86_64 only. The code of aarch64 for Linux uses the registers `x18`
-  and `x28`: macOS and Windows reserve `x18`, and Cosmopolitan keeps its
-  thread pointer in `x28`. On aarch64, use a native NIF object or
-  WebAssembly.
+- On aarch64, Linux only. The code of aarch64 for Linux uses `x18` as a
+  usual register (the aarch64 build of rusty_csv 0.5.0 writes it 253
+  times), and macOS and Windows reserve `x18`: the system can change it
+  at any time. On macOS and Windows on aarch64, use a native NIF object
+  or WebAssembly.
 - The library can need only the C library, `libm`, `libpthread`,
   `libdl`, `librt` and `libgcc_s`. A NIF of C++ that needs
   `libstdc++.so.6` does not load.
-- The relocations: `R_X86_64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `64`,
-  `DTPMOD64` and `DTPOFF64`. The initial exec model of thread-local data
-  (`TPOFF64`) and `IRELATIVE` do not load.
+- The relocations: on x86_64 `R_X86_64_RELATIVE`, `GLOB_DAT`,
+  `JUMP_SLOT`, `64`, `DTPMOD64` and `DTPOFF64`; on aarch64
+  `R_AARCH64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `ABS64`, `TLSDESC`,
+  `TLS_TPREL64`, `TLS_DTPMOD64` and `TLS_DTPREL64`. On x86_64, the
+  initial exec model of thread-local data (`TPOFF64`) does not load.
+  `IRELATIVE` does not load.
 - `rustler_precompiled` and `elixir_make` get the file of the system of
   the computer. Only on Linux is that a shared object of Linux.
 
-`tests/programs/so_check.erl` loads the builds of rusty_csv 0.5.0 for
-musl and glibc from its release, with the checksums of the package, and
+`tests/programs/so_check.erl` loads the builds of rusty_csv 0.5.0 of the
+CPU for musl and glibc from its release, with the checksums of the
+package, and
 calls the NIF: a parse, a parallel parse (the threads of Rust), the
 streaming parser (a resource), and 50 processes at a time.
 `tests/cosmo/nif_so_check.c` loads a library with no ERTS and writes the

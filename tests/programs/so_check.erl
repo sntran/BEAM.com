@@ -1,7 +1,8 @@
 %% A precompiled NIF library of Linux from Hex (docs/NIFS.md, "Precompiled
-%% NIF libraries of Linux"): the shared object of rusty_csv 0.5.0 for
-%% x86_64, for musl or glibc, as rustler_precompiled gets it. beam.com
-%% loads it with c_src/cosmo/beam_com_nif_so.c, on each system.
+%% NIF libraries of Linux"): the shared object of rusty_csv 0.5.0 for the
+%% CPU, for musl or glibc, as rustler_precompiled gets it. beam.com loads
+%% it with c_src/cosmo/beam_com_nif_so.c: on x86_64 on each system, and on
+%% aarch64 on Linux.
 %%
 %%   beam.com tests/programs/so_check.erl -- musl|gnu DIR
 %%
@@ -13,17 +14,20 @@
 %% streaming parser (a resource), 50 processes at a time, and a bad
 %% argument.
 %%
-%% Each line ends with "ok" (or "skip" on aarch64), and the last line is
-%% "so_check: ok".
+%% Each line ends with "ok" (or "skip" on aarch64 outside Linux), and the
+%% last line is "so_check: ok".
 -module(so_check).
 -export([main/1]).
 
 -define(BASE, "https://github.com/jeffhuen/rustycsv/releases/download/v0.5.0/").
--define(TARBALL(Abi), "librustycsv-v0.5.0-nif-2.18-x86_64-unknown-linux-" ++ Abi ++ ".so.tar.gz").
+-define(TARBALL(Cpu, Abi),
+        "librustycsv-v0.5.0-nif-2.18-" ++ Cpu ++ "-unknown-linux-" ++ Abi ++ ".so.tar.gz").
 
 %% The checksums of checksum-Elixir.RustyCSV.Native.exs of rusty_csv 0.5.0.
-sha256("musl") -> "826dd3c912d0e8ee6b421f06a1692c0468a9a9cc29cdd33588dcf2f220b29976";
-sha256("gnu") -> "cea5cb5052c0fc25d4495e505557f04f2ccb19a949bab84396152678a0bc6c11".
+sha256("x86_64", "musl") -> "826dd3c912d0e8ee6b421f06a1692c0468a9a9cc29cdd33588dcf2f220b29976";
+sha256("x86_64", "gnu") -> "cea5cb5052c0fc25d4495e505557f04f2ccb19a949bab84396152678a0bc6c11";
+sha256("aarch64", "musl") -> "63182a3e47fcb91e4759a9cdbdd226bb479f20d3bf48ee9a5f834f4737967bf5";
+sha256("aarch64", "gnu") -> "e53a8b77393deff0da782cd4d587bb647f39fb50ed655b5fbdc7695ebad7113b".
 
 %% The NIF functions of RustyCSV.Native 0.5.0.
 funcs() ->
@@ -38,19 +42,21 @@ funcs() ->
      {get_rust_memory, 0}].
 
 main([Abi, Dir]) when Abi =:= "musl"; Abi =:= "gnu" ->
-    case erlang:system_info(system_architecture) of
-        "x86_64" ++ _ ->
-            run(Abi, Dir);
+    case {erlang:system_info(system_architecture), os:type()} of
+        {"x86_64" ++ _, _} ->
+            run("x86_64", Abi, Dir);
+        {"aarch64" ++ _, {unix, linux}} ->
+            run("aarch64", Abi, Dir);
         _ ->
-            io:format("so_check: ~s: a shared object of x86_64, and this CPU is not x86_64: skip~n", [Abi]),
+            io:format("so_check: ~s: the code of aarch64 for Linux runs only on Linux: skip~n", [Abi]),
             io:format("so_check: ok~n")
     end.
 
-run(Abi, Dir) ->
+run(Cpu, Abi, Dir) ->
     Lib = filename:join(Dir, "librustycsv.so"),
     case filelib:is_regular(Lib) of
         true -> ok;
-        false -> fetch(Abi, Lib)
+        false -> fetch(Cpu, Abi, Lib)
     end,
     M = 'Elixir.RustyCSV.Native',
     T0 = erlang:monotonic_time(millisecond),
@@ -84,16 +90,16 @@ check(What, Args, false) ->
     halt(1).
 
 %% The file of the release, with the checksum of the package.
-fetch(Abi, Lib) ->
+fetch(Cpu, Abi, Lib) ->
     %% The calls by name put inets and ssl into the program of this script.
     _ = inets:start(),
     ok = ssl:start(),
     Ssl = [{verify, verify_peer}, {cacerts, public_key:cacerts_get()}, {depth, 5},
            {customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}],
     {ok, {{_, 200, _}, _, Tar}} =
-        httpc:request(get, {?BASE ++ ?TARBALL(Abi), []}, [{ssl, Ssl}, {timeout, 120000}], [{body_format, binary}]),
+        httpc:request(get, {?BASE ++ ?TARBALL(Cpu, Abi), []}, [{ssl, Ssl}, {timeout, 120000}], [{body_format, binary}]),
     Sum = binary:encode_hex(crypto:hash(sha256, Tar), lowercase),
-    check("the checksum of ~s", [?TARBALL(Abi)], Sum =:= list_to_binary(sha256(Abi))),
+    check("the checksum of ~s", [?TARBALL(Cpu, Abi)], Sum =:= list_to_binary(sha256(Cpu, Abi))),
     {ok, [{_, So}]} = erl_tar:extract({binary, Tar}, [compressed, memory]),
     ok = filelib:ensure_dir(Lib),
     ok = file:write_file(Lib, So).

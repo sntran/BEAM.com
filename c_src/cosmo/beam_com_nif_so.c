@@ -33,11 +33,18 @@
  *     librt and the unwinder (libgcc_s). The table of the program has
  *     their functions.
  *
- * x86_64 only. The code of aarch64 for Linux uses x18 and x28: macOS and
- * Windows reserve x18, and Cosmopolitan keeps its thread pointer in x28.
+ * On aarch64, Linux only: the code of aarch64 for Linux uses x18, which
+ * macOS and Windows reserve. The code also uses x28, where Cosmopolitan
+ * keeps its thread pointer. So each call of the library into the program
+ * goes through a stub and bcn_so_tramp, which give x28 the thread
+ * pointer of the program and put back the x28 of the library. The
+ * thread pointer comes from its copy (C73 of docs/UPSTREAM.md): tpidr_el0
+ * on Linux. A call of the program into the library needs nothing: x28
+ * is a register that a call keeps. The library reaches its thread-local
+ * data with TLS descriptors (bcn_tlsdesc) and tpidr_el0.
  */
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__)
 
 #define BCN_ET_DYN 3
 #define BCN_PT_LOAD 1
@@ -74,6 +81,16 @@
 #define R_X86_64_JUMP_SLOT 7
 #define R_X86_64_RELATIVE 8
 #define R_X86_64_IRELATIVE 37
+
+#define R_AARCH64_GLOB_DAT 1025
+#define R_AARCH64_JUMP_SLOT 1026
+#define R_AARCH64_RELATIVE 1027
+#define R_AARCH64_TLS_DTPMOD64 1028
+#define R_AARCH64_TLS_DTPREL64 1029
+#define R_AARCH64_TLS_TPREL64 1030
+#define R_AARCH64_TLSDESC 1031
+
+#define BCN_STT_OBJECT 1
 
 #define BCN_STT_FUNC 2
 #define BCN_STT_GNU_IFUNC 10
@@ -113,11 +130,19 @@ static void *bcn_so_dlopen(const char *path, int flags)
     return path ? NULL : &bcn_so_self;
 }
 
+#if defined(__aarch64__)
+static void *so_dlstub(void *target);
+#endif
+
 static void *bcn_so_dlsym(void *h, const char *name)
 {
     if ((h && h != &bcn_so_self) || !name || strncmp(name, "enif_", 5) || !bcn_so_lookup)
         return NULL;
+#if defined(__aarch64__)
+    return so_dlstub(bcn_so_lookup(name));
+#else
     return bcn_so_lookup(name);
+#endif
 }
 
 static char *bcn_so_dlerror(void)
@@ -221,6 +246,33 @@ static int bcn_so_sigaltstack(const struct bcn_linux_stack *ss, struct bcn_linux
     return 0;
 }
 
+/* The stat functions of glibc before 2.33, with a version first. The
+ * structures are those of the stat shims of musl: glibc has the same
+ * struct stat as musl on x86_64 and on aarch64. */
+static int bcn_so_xstat(int ver, const char *path, struct musl_stat *m)
+{
+    (void)ver;
+    return beam_rs_stat(path, m);
+}
+
+static int bcn_so_lxstat(int ver, const char *path, struct musl_stat *m)
+{
+    (void)ver;
+    return beam_rs_lstat(path, m);
+}
+
+static int bcn_so_fxstat(int ver, int fd, struct musl_stat *m)
+{
+    (void)ver;
+    return beam_rs_fstat(fd, m);
+}
+
+static int bcn_so_fxstatat(int ver, int dir, const char *path, struct musl_stat *m, int flags)
+{
+    (void)ver;
+    return beam_rs_fstatat(dir, path, m, flags);
+}
+
 /* __cxa_finalize(): the library stays until the end of the program. */
 static void bcn_so_cxa_finalize(void *dso)
 {
@@ -238,8 +290,16 @@ static const struct {
     { "__cxa_finalize", (void *)bcn_so_cxa_finalize },
     { "__deregister_frame_info", NULL },
     { "__errno_location", (void *)beam_rs___errno_location },
+    { "__fxstat", (void *)bcn_so_fxstat },
+    { "__fxstat64", (void *)bcn_so_fxstat },
+    { "__fxstatat", (void *)bcn_so_fxstatat },
+    { "__fxstatat64", (void *)bcn_so_fxstatat },
+    { "__lxstat", (void *)bcn_so_lxstat },
+    { "__lxstat64", (void *)bcn_so_lxstat },
     { "__register_frame_info", NULL },
     { "__tls_get_addr", (void *)bcn_tls_get_addr },
+    { "__xstat", (void *)bcn_so_xstat },
+    { "__xstat64", (void *)bcn_so_xstat },
     { "clock_gettime", (void *)beam_rs_clock_gettime },
     { "clock_nanosleep", (void *)beam_rs_clock_nanosleep },
     { "dlclose", (void *)bcn_so_dlclose },
@@ -285,8 +345,8 @@ static int bcn_so_needed_ok(const char *name)
     static const char *const ok[] = {
         "libc.so",          /* musl */
         "libc.so.6",        "libm.so.6",   "libpthread.so.0", "libdl.so.2", "librt.so.1",
-        "libgcc_s.so.1",    "ld-linux-x86-64.so.2",
-        "libc.musl-x86_64.so.1",
+        "libgcc_s.so.1",    "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1",
+        "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1",
     };
     size_t i;
     for (i = 0; i < sizeof(ok) / sizeof(ok[0]); i++)
@@ -306,6 +366,9 @@ typedef struct {
     size_t nsyms;
     const char *strtab;
     size_t strsz;
+    uintptr_t *stub_of;    /* aarch64: the stub of each symbol, or 0 */
+    uint8_t *stubs;        /* aarch64: the stubs of the library */
+    size_t nstubs, stub_cap;
 } bcn_so_t;
 
 /* [V, V + N) is in the image. */
@@ -358,6 +421,168 @@ static int so_gnu_hash_count(bcn_so_t *s, uint64_t v, size_t *count)
     return 1;
 }
 
+#if defined(__aarch64__)
+/* The trampoline of the stubs (aarch64). A stub of the library jumps here
+ * with x16: the function of the program. The trampoline keeps the x28,
+ * x29 and x30 of the library in its frame, copies 256 bytes of the stack
+ * arguments of the caller, gives x28 the thread pointer of the program,
+ * and calls the function. Its CFI lets libunwind go through it, so a
+ * panic of Rust in the library reaches its landing pad. x9 to x17 are
+ * free at a call: the caller does not keep them.
+ *
+ * bcn_so_tp_kind: 0 reads the copy of the thread pointer in tpidr_el0
+ * (Linux), 1 in the TSD slot __tls_copy_key of libSystem (XNU). */
+int bcn_so_tp_kind __attribute__((visibility("hidden")));
+extern long __tls_copy_key;
+void bcn_so_tramp(void);
+__asm__(".text\n"
+        ".balign 16\n"
+        ".globl bcn_so_tramp\n"
+        ".hidden bcn_so_tramp\n"
+        ".type bcn_so_tramp,@function\n"
+        "bcn_so_tramp:\n"
+        "\t.cfi_startproc\n"
+        "\tsub sp, sp, #0x120\n"
+        "\t.cfi_def_cfa_offset 0x120\n"
+        "\tstp x29, x30, [sp, #0x100]\n"
+        "\tstr x28, [sp, #0x110]\n"
+        "\tadd x29, sp, #0x100\n"
+        "\t.cfi_def_cfa x29, 0x20\n"
+        "\t.cfi_offset x29, -0x20\n"
+        "\t.cfi_offset x30, -0x18\n"
+        "\t.cfi_offset x28, -0x10\n"
+        "\tldp q16, q17, [x29, #0x20]\n"
+        "\tldp q18, q19, [x29, #0x40]\n"
+        "\tldp q20, q21, [x29, #0x60]\n"
+        "\tldp q22, q23, [x29, #0x80]\n"
+        "\tldp q24, q25, [x29, #0xa0]\n"
+        "\tldp q26, q27, [x29, #0xc0]\n"
+        "\tldp q28, q29, [x29, #0xe0]\n"
+        "\tldp q30, q31, [x29, #0x100]\n"
+        "\tstp q16, q17, [sp, #0x00]\n"
+        "\tstp q18, q19, [sp, #0x20]\n"
+        "\tstp q20, q21, [sp, #0x40]\n"
+        "\tstp q22, q23, [sp, #0x60]\n"
+        "\tstp q24, q25, [sp, #0x80]\n"
+        "\tstp q26, q27, [sp, #0xa0]\n"
+        "\tstp q28, q29, [sp, #0xc0]\n"
+        "\tstp q30, q31, [sp, #0xe0]\n"
+        "\tadrp x9, bcn_so_tp_kind\n"
+        "\tldr w9, [x9, #:lo12:bcn_so_tp_kind]\n"
+        "\tcbnz w9, 1f\n"
+        "\tmrs x10, tpidr_el0\n"
+        "\thint #0x7f\n" /* fixupobj keeps this mrs */
+        "\tb 2f\n"
+        "1:\tadrp x10, __tls_copy_key\n"
+        "\tldr x10, [x10, #:lo12:__tls_copy_key]\n"
+        "\tmrs x11, tpidrro_el0\n"
+        "\tand x11, x11, #-8\n"
+        "\tldr x10, [x11, x10, lsl #3]\n"
+        "2:\tmov x28, x10\n"
+        "\tblr x16\n"
+        "\tldr x28, [x29, #0x10]\n"
+        "\t.cfi_restore x28\n"
+        "\t.cfi_def_cfa sp, 0x120\n"
+        "\tldp x29, x30, [sp, #0x100]\n"
+        "\t.cfi_restore x29\n"
+        "\t.cfi_restore x30\n"
+        "\tadd sp, sp, #0x120\n"
+        "\t.cfi_def_cfa_offset 0\n"
+        "\tret\n"
+        "\t.cfi_endproc\n"
+        ".size bcn_so_tramp, .-bcn_so_tramp\n");
+
+/* A stub: "ldr x16, target; ldr x17, bcn_so_tramp; br x17", the two
+ * addresses after it. */
+#define BCN_SO_STUB 32
+
+static void so_stub_write(uint8_t *at, uintptr_t target)
+{
+    static const uint32_t insns[4] = { 0x58000090u, 0x580000b1u, 0xd61f0220u, 0xd503201fu };
+    memcpy(at, insns, sizeof(insns));
+    put64(at + 16, (uint64_t)target);
+    put64(at + 24, (uint64_t)(uintptr_t)bcn_so_tramp);
+}
+
+/* The stubs of dlsym(): one mapping for each new function, because the
+ * pages of the stubs that exist must stay executable. */
+struct bcn_so_dlstub {
+    struct bcn_so_dlstub *next;
+    uintptr_t target, stub;
+};
+static struct bcn_so_dlstub *bcn_so_dlstubs;
+static pthread_mutex_t bcn_so_dlstub_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void *so_dlstub(void *target)
+{
+    struct bcn_so_dlstub *d;
+    void *r = NULL;
+    uint8_t *page;
+    if (!target)
+        return NULL;
+    pthread_mutex_lock(&bcn_so_dlstub_lock);
+    for (d = bcn_so_dlstubs; d; d = d->next)
+        if (d->target == (uintptr_t)target)
+            break;
+    if (d) {
+        r = (void *)d->stub;
+    } else if ((d = malloc(sizeof(*d))) &&
+               (page = mmap(NULL, BCN_SO_STUB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+                            -1, 0)) != MAP_FAILED) {
+        so_stub_write(page, (uintptr_t)target);
+        __builtin___clear_cache((char *)page, (char *)page + BCN_SO_STUB);
+        if (!mprotect(page, BCN_SO_STUB, PROT_READ | PROT_EXEC)) {
+            d->target = (uintptr_t)target;
+            d->stub = (uintptr_t)page;
+            d->next = bcn_so_dlstubs;
+            bcn_so_dlstubs = d;
+            r = page;
+        } else {
+            munmap(page, BCN_SO_STUB);
+            free(d);
+        }
+    } else {
+        free(d);
+    }
+    pthread_mutex_unlock(&bcn_so_dlstub_lock);
+    return r;
+}
+#endif
+
+/* The address that the library gets for the import I at A: on aarch64,
+ * the stub of a function. */
+static int so_import(bcn_so_t *s, size_t i, uintptr_t a, uintptr_t *out)
+{
+#if defined(__aarch64__)
+    if (a && (s->syms[i].st_info & 15) != BCN_STT_OBJECT) {
+        if (!s->stub_of[i]) {
+            if (s->nstubs >= s->stub_cap)
+                return fail(&s->l, "too many stubs");
+            so_stub_write(s->stubs + s->nstubs * BCN_SO_STUB, a);
+            s->stub_of[i] = (uintptr_t)(s->stubs + s->nstubs * BCN_SO_STUB);
+            s->nstubs++;
+        }
+        a = s->stub_of[i];
+    }
+#else
+    (void)s, (void)i;
+#endif
+    *out = a;
+    return 1;
+}
+
+/* The offset from the thread pointer of the TLS symbol I + ADDEND. */
+static int so_tpoff(bcn_so_t *s, size_t i, int64_t addend, uint64_t *out)
+{
+    if (i >= s->nsyms || (i && s->syms[i].st_shndx == BCN_SHN_UNDEF))
+        return fail(&s->l, "the library uses the thread-local data of another library");
+    if (!s->l.tls_size)
+        return fail(&s->l, "a TLS relocation, and the library has no thread-local data");
+    *out = (uint64_t)(bcn_tls_tpoff + (intptr_t)s->l.tls_off) + (i ? s->syms[i].st_value : 0) +
+           (uint64_t)addend;
+    return 1;
+}
+
 /* The address of the symbol I, for a relocation of type TYPE. */
 static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
 {
@@ -382,15 +607,11 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     if (!(name = so_name(s, i)))
         return fail(&s->l, "a symbol has no name");
     for (k = 0; k < sizeof(bcn_so_shims) / sizeof(bcn_so_shims[0]); k++)
-        if (!strcmp(name, bcn_so_shims[k].name)) {
-            *out = (uintptr_t)bcn_so_shims[k].addr;
-            return 1;
-        }
+        if (!strcmp(name, bcn_so_shims[k].name))
+            return so_import(s, i, (uintptr_t)bcn_so_shims[k].addr, out);
     a = s->l.lookup(name);
-    if (a) {
-        *out = (uintptr_t)a;
-        return 1;
-    }
+    if (a)
+        return so_import(s, i, (uintptr_t)a, out);
     if (bind == BCN_STB_WEAK) {
         *out = 0;
         return 1;
@@ -398,8 +619,7 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
 #ifdef BEAM_COM_NIF_TEST
     if (bcn_missing) {
         bcn_missing(name);
-        *out = (uintptr_t)bcn_missing;
-        return 1;
+        return so_import(s, i, (uintptr_t)bcn_missing, out);
     }
 #endif
     return fail(&s->l, "the library needs %.100s, which the program does not have", name);
@@ -425,6 +645,7 @@ static int so_relocate(bcn_so_t *s, uint64_t v, uint64_t bytes)
         if (!so_in(s, r[i].r_offset, 8))
             return fail(&s->l, "a relocation is outside the library");
         switch (type) {
+#if defined(__x86_64__)
         case R_X86_64_RELATIVE:
             put64(p, (uint64_t)(uintptr_t)s->base + (uint64_t)r[i].r_addend);
             break;
@@ -454,6 +675,49 @@ static int so_relocate(bcn_so_t *s, uint64_t v, uint64_t bytes)
             break;
         case R_X86_64_TPOFF64:
             return fail(&s->l, "the library uses the initial exec model of thread-local data");
+#else
+        case R_AARCH64_RELATIVE:
+            put64(p, (uint64_t)(uintptr_t)s->base + (uint64_t)r[i].r_addend);
+            break;
+        case R_AARCH64_GLOB_DAT:
+        case R_AARCH64_JUMP_SLOT:
+        case R_AARCH64_ABS64:
+            if (!so_sym(s, si, &S))
+                return 0;
+            put64(p, (uint64_t)S + (uint64_t)r[i].r_addend);
+            break;
+        case R_AARCH64_TLSDESC: {
+            /* {bcn_tlsdesc, the offset from the thread pointer}: the code
+             * adds tpidr_el0, the thread pointer of the program. */
+            uint64_t off;
+            if (!so_in(s, r[i].r_offset, 16))
+                return fail(&s->l, "a relocation is outside the library");
+            if (!so_tpoff(s, si, r[i].r_addend, &off))
+                return 0;
+            put64(p, (uint64_t)(uintptr_t)bcn_tlsdesc);
+            put64(p + 8, off);
+            break;
+        }
+        case R_AARCH64_TLS_TPREL64: {
+            uint64_t off;
+            if (!so_tpoff(s, si, r[i].r_addend, &off))
+                return 0;
+            put64(p, off);
+            break;
+        }
+        case R_AARCH64_TLS_DTPMOD64:
+            if (si && s->syms[si].st_shndx == BCN_SHN_UNDEF)
+                return fail(&s->l, "the library uses the thread-local data of another library");
+            if (!s->l.tls_size)
+                return fail(&s->l, "a TLS relocation, and the library has no thread-local data");
+            put64(p, (uint64_t)s->l.tls_off);
+            break;
+        case R_AARCH64_TLS_DTPREL64:
+            if (si >= s->nsyms || s->syms[si].st_shndx == BCN_SHN_UNDEF)
+                return fail(&s->l, "the library uses the thread-local data of another library");
+            put64(p, s->syms[si].st_value + (uint64_t)r[i].r_addend);
+            break;
+#endif
         default:
             return fail(&s->l, "the relocation type %u is not supported", type);
         }
@@ -480,6 +744,11 @@ static int so_init_ok(bcn_so_t *s, uintptr_t f, const bcn_phdr *ph, unsigned phn
 static int bcn_is_so(const uint8_t *bytes, size_t size)
 {
     const bcn_ehdr *eh = (const bcn_ehdr *)bytes;
+#if defined(__aarch64__)
+    /* The code uses x18, which macOS and Windows reserve. */
+    if (!IsLinux())
+        return 0;
+#endif
     return size >= sizeof(*eh) && !memcmp(bytes, "\177ELF", 4) && bytes[4] == 2 && bytes[5] == 1 &&
            eh->e_type == BCN_ET_DYN && eh->e_machine == BCN_MACHINE;
 }
@@ -670,10 +939,35 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
         }
     }
 
-    /* The relocations. */
+    /* The relocations. On aarch64, the stubs of the imports go into their
+     * own mapping, which becomes executable after them. */
+#if defined(__aarch64__)
+    bcn_so_tp_kind = IsXnu() ? 1 : 0;
+    s.stub_cap = s.nsyms;
+    if (!(s.stub_of = calloc(s.nsyms, sizeof(*s.stub_of)))) {
+        fail(&s.l, "no memory");
+        goto out;
+    }
+    m->data_size = (size_t)((s.stub_cap * BCN_SO_STUB + page - 1) & ~(page - 1));
+    m->data = mmap(NULL, m->data_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m->data == MAP_FAILED) {
+        m->data = NULL;
+        fail(&s.l, "no memory for the stubs: %s", strerror(errno));
+        goto out;
+    }
+    s.stubs = m->data;
+#endif
     bcn_so_lookup = lookup;
     if (!so_relocate(&s, rela, relasz) || !so_relocate(&s, jmprel, pltrelsz))
         goto out;
+#if defined(__aarch64__)
+    __builtin___clear_cache((char *)m->data, (char *)m->data + m->data_size);
+    __builtin___clear_cache((char *)map, (char *)map + total);
+    if (mprotect(m->data, m->data_size, PROT_READ | PROT_EXEC)) {
+        fail(&s.l, "the stubs cannot be executable: %s", strerror(errno));
+        goto out;
+    }
+#endif
 
     /* The protection of each page: the union of the flags of its
      * segments. PT_GNU_RELRO is read-only after the relocations. */
@@ -830,6 +1124,7 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     ok = 1;
 out:
     free(prot);
+    free(s.stub_of);
     free(s.l.tls_image);
     free(s.l.seen);
     if (!ok) {
@@ -839,7 +1134,7 @@ out:
     return m;
 }
 
-#else /* not x86_64 */
+#else /* not x86_64 or aarch64 */
 
 static int bcn_is_so(const uint8_t *bytes, size_t size)
 {
@@ -851,7 +1146,7 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
                                char *error, size_t errsize)
 {
     (void)bytes, (void)size, (void)lookup;
-    snprintf(error, errsize, "a shared object of Linux loads only on x86_64");
+    snprintf(error, errsize, "a shared object of Linux loads only on x86_64 and aarch64");
     return NULL;
 }
 

@@ -84,6 +84,12 @@ int main(int argc, char **argv)
         }
         current = argv[i];
         missing = 0;
+        if (!bcn_is_so(bytes, n)) {
+            printf("nif_so_check: %s: not a shared object of Linux for this system\n", argv[i]);
+            free(bytes);
+            status = 1;
+            continue;
+        }
         m = bcn_load_so(bytes, n, beam_com_nif_lookup, err, sizeof(err));
         free(bytes);
         if (!m) {
