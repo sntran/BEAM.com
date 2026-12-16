@@ -14,9 +14,9 @@ of NIF itself:
   `beam.com` loads it on each x86_64 system, also on macOS and Windows,
   and on Linux on aarch64. See "Precompiled NIF libraries of Linux"
   below.
-- A precompiled NIF library of macOS for Apple silicon: the Mach-O dylib
-  that a package on Hex gives for `aarch64-apple-darwin`, with the name
-  `.so`. `beam.com` loads it on macOS on aarch64. See "Precompiled NIF
+- A precompiled NIF library of macOS: the Mach-O dylib that a package on
+  Hex gives for `aarch64-apple-darwin` or `x86_64-apple-darwin`, with the
+  name `.so`. `beam.com` loads it on macOS. See "Precompiled NIF
   libraries of macOS" below.
 - A NIF library that is compiled to WebAssembly. One `.wasm` file then
   works on all the systems and CPUs of `beam.com`.
@@ -27,8 +27,8 @@ it looks for these files, in this order:
 1. `PATH.x86_64.o` or `PATH.aarch64.o` (the CPU of the computer): a
    native NIF object.
 2. `PATH.so`, when it is a shared object of Linux for the CPU (on
-   aarch64: only on Linux), or, on macOS on aarch64, a dylib of macOS for
-   aarch64. A `PATH.so` of another kind goes to the next step.
+   aarch64: only on Linux), or, on macOS, a dylib of macOS for the CPU. A
+   `PATH.so` of another kind goes to the next step.
 3. `PATH.x86_64.aot` or `PATH.aarch64.aot`: an AOT file, a WebAssembly
    module compiled to machine code. It runs at almost the speed of a
    native NIF.
@@ -437,9 +437,11 @@ The limits:
 - `rustler_precompiled` and `elixir_make` get the file of the system of
   the computer: they read `erlang:system_info(system_architecture)` (O28
   of [`UPSTREAM.md`](UPSTREAM.md)). On Linux and on Windows, that is the
-  shared object of Linux. On macOS on aarch64, it is the dylib of macOS
-  (below). On macOS on x86_64 and on the BSD systems, it is a file of
-  that system, which does not load.
+  shared object of Linux. On macOS, it is the dylib of macOS (below). On
+  the BSD systems, it is a file of that system, which does not load. On
+  a BSD system, set `TARGET_OS=linux` and `TARGET_ABI=gnu` (or `musl`) in
+  the environment of `mix compile`: `rustler_precompiled` then gets the
+  shared object of Linux for x86_64.
 
 `tests/programs/so_check.erl` loads the builds of rusty_csv 0.5.0 of the
 CPU for musl and glibc from its release, with the checksums of the
@@ -452,56 +454,69 @@ library needs and that the program does not have.
 
 ## Precompiled NIF libraries of macOS
 
-On macOS on Apple silicon, `rustler_precompiled` and `elixir_make` get
-the build of the package for `aarch64-apple-darwin`: a Mach-O dylib with
-the name `.so`. The code of Linux for aarch64 cannot run there (it uses
-`x18`), but the code of macOS can: it does not use `x18`, and it calls
-the system only through its imports. `c_src/cosmo/beam_com_nif_macho.c`
-loads the dylib as `dyld` does:
+On macOS, `rustler_precompiled` and `elixir_make` get the build of the
+package for `aarch64-apple-darwin` or `x86_64-apple-darwin`: a Mach-O
+dylib with the name `.so`. On Apple silicon, the code of Linux for
+aarch64 cannot run (it uses `x18`), but the code of macOS can: it does
+not use `x18`. The code of macOS calls the system only through its
+imports. `c_src/cosmo/beam_com_nif_macho.c` loads the dylib as `dyld`
+does:
 
 - The segments go into one mapping. The rebase and bind opcodes of
-  `LC_DYLD_INFO` run at the load: each import gets its address then,
-  also a lazy import.
+  `LC_DYLD_INFO`, or the chained fixups of `LC_DYLD_CHAINED_FIXUPS`, run
+  at the load: each import gets its address then, also a lazy import.
 - Each import comes from shims for the structures and the numbers of
   macOS that differ from Cosmopolitan, else from the table of the
   program (`beam_com_nif_syms.c`). The shims are for `struct stat`,
   `struct dirent`, `stack_t`, the keys of `sysconf()`, the mutex types,
   the static initializers of a mutex and of a condition variable, the
-  variadic `open()`, the semaphores of libdispatch, and
+  variadic `open()` of aarch64, the semaphores of libdispatch, and
   `CCRandomGenerateBytes()`. On macOS, the numbers of `errno` and the
   flags of `open()` and `mmap()` in Cosmopolitan are the numbers of
-  macOS, so they need no shim.
-- Each call into the program goes through the stubs and the trampoline
-  of the shared objects of Linux on aarch64 (above). On macOS, the
-  trampoline reads the thread pointer of the program from its copy in
-  the TSD slot of libSystem (C73 of [`UPSTREAM.md`](UPSTREAM.md)).
+  macOS, so they need no shim. A suffix of a name, such as `$INODE64` or
+  `$NOCANCEL` of x86_64, names the variant that macOS uses today.
+- On aarch64, each call into the program goes through the stubs and the
+  trampoline of the shared objects of Linux on aarch64 (above). On macOS,
+  the trampoline reads the thread pointer of the program from its copy
+  in the TSD slot of libSystem (C73 of [`UPSTREAM.md`](UPSTREAM.md)).
 - The descriptors of the thread-local variables (`__thread_vars`) get a
   function of `beam.com`, and their data gets a part of the static TLS
   area.
 - The DWARF unwind table (`__eh_frame`) goes to libunwind. A function
-  that has only a compact entry of the mode FRAME in `__unwind_info` gets
-  an FDE from that entry. A panic of Rust thus stops at the guard of
-  Rustler. The other compact entries are for leaf functions.
-- The initializers (`__mod_init_func`) run: Rustler adds each NIF
-  function to its list in them.
+  that has only a compact entry in `__unwind_info` gets an FDE from that
+  entry: the mode FRAME on aarch64, and the modes RBP_FRAME and
+  FRAMELESS on x86_64. A panic of Rust thus stops at the guard of
+  Rustler. The frameless entries of aarch64 are for leaf functions.
+- The initializers (`__mod_init_func` or `__init_offsets`) run: Rustler
+  adds each NIF function to its list in them.
 
 The limits:
 
-- macOS on aarch64 only.
-- The dylib can need only `libSystem.B.dylib` and `libiconv.2.dylib`. A
-  function with variadic arguments or a `va_list` other than `open()`
-  (for example `printf()` or `fcntl()`) does not load, because the code
-  of macOS gives these arguments on the stack.
-- The fixups of `LC_DYLD_CHAINED_FIXUPS` do not load. The builds of Rust
-  for macOS 11 and later have the opcodes of `LC_DYLD_INFO`.
+- macOS only.
+- The dylib can need only `libSystem.B.dylib` and `libiconv.2.dylib`.
+- On aarch64, a function with variadic arguments or a `va_list` other
+  than `open()` (for example `printf()` or `fcntl()`) does not load,
+  because the code of macOS for aarch64 gives these arguments on the
+  stack.
+- On x86_64, a function of 32-bit inodes (for example `stat` with no
+  `$INODE64`) does not load.
+- The chained fixups load with the pointer formats `DYLD_CHAINED_PTR_64`
+  and `DYLD_CHAINED_PTR_64_OFFSET`. The formats of arm64e do not load.
+- A NIF of C can need functions that the table of the program does not
+  have yet: for example the checked functions of `_FORTIFY_SOURCE`
+  (`__memcpy_chk`), `__stack_chk_guard`, and the streams of stdio
+  (`__stderrp`). Such a dylib does not load, and the error names the
+  function. The same is true for a shared object of Linux from glibc.
 - The destructors of the thread-local variables do not run when a
   thread stops.
 
 `tests/programs/so_check.erl` with the ABI `darwin` loads the build of
-rusty_csv 0.5.0 for `aarch64-apple-darwin` on macOS on aarch64, with the
-same checks as for Linux. On aarch64, `tests/cosmo/nif_so_check.c` also
-loads a dylib of macOS, on each system: under `qemu-aarch64` on Linux,
-the dylib of rusty_csv runs its initializers and gives its 24 functions.
+rusty_csv 0.5.0 for macOS and the CPU, on macOS, with the same checks as
+for Linux. `tests/cosmo/nif_so_check.c` also loads a dylib of macOS for
+its CPU on each system: on Linux, the dylib of rusty_csv runs its
+initializers and gives its 24 functions. `tests/cosmo/macho_probe.c` is
+a small NIF of macOS: `ld64.lld` links it with chained fixups, and
+`nif_so_check` loads it.
 
 ## Speed
 

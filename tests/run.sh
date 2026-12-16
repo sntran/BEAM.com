@@ -720,14 +720,14 @@ if [ -d examples ]; then
         tests/programs/socket_check.erl
     # A precompiled NIF library from Hex: the builds of rusty_csv 0.5.0
     # for musl and glibc (beam_com_nif_so.c), on x86_64 on each system and
-    # on aarch64 on Linux, and the build for macOS on Apple silicon
+    # on aarch64 on Linux, and the build for macOS of the CPU
     # (beam_com_nif_macho.c). The program gets each file from the release,
     # with its checksum.
     for abi in musl gnu darwin; do
         case $abi:$os-$(uname -m) in
         musl:*-amd64|musl:*-x86_64|gnu:*-amd64|gnu:*-x86_64) so_run=1 ;;
         musl:linux-aarch64|musl:linux-arm64|gnu:linux-aarch64|gnu:linux-arm64) so_run=1 ;;
-        darwin:darwin-arm64) so_run=1 ;;
+        darwin:darwin-arm64|darwin:darwin-x86_64) so_run=1 ;;
         *) so_run= ;;
         esac
         if [ -n "$so_run" ]; then

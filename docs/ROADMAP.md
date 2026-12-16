@@ -138,9 +138,9 @@ WAMR 2.4.5, emsdk 6.0.10).
   "build once", and the calling conventions and exported symbols make
   them fragile. Two exceptions: the precompiled NIF library of Linux for
   x86_64 runs on each x86_64 system of `beam.com`, and `beam.com` loads
-  the precompiled NIF library of macOS for aarch64 itself, with no
-  `dlopen()` (`docs/NIFS.md`, "Precompiled NIF libraries of Linux" and
-  "Precompiled NIF libraries of macOS").
+  the precompiled NIF library of macOS itself, with no `dlopen()`
+  (`docs/NIFS.md`, "Precompiled NIF libraries of Linux" and "Precompiled
+  NIF libraries of macOS").
 - cosmocc in `beam.com`, for the NIFs of users: it is about 120 MB. A
   "NIF SDK" to download (cosmocc and the objects of ERTS) is possible
   later.

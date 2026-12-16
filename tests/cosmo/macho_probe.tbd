@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos, arm64-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1319
+exports:
+  - targets:     [ x86_64-macos, arm64-macos ]
+    symbols:     [ _pthread_mutex_lock, _pthread_mutex_unlock, _malloc, _free, _strlen,
+                   __tlv_bootstrap, dyld_stub_binder ]
+...

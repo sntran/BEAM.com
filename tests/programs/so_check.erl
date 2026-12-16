@@ -3,8 +3,8 @@
 %% rustler_precompiled gets it. ABI musl or gnu: the shared object of
 %% Linux, which beam.com loads with c_src/cosmo/beam_com_nif_so.c on
 %% x86_64 on each system, and on aarch64 on Linux. ABI darwin: the dylib of
-%% macOS for aarch64, which beam.com loads with
-%% c_src/cosmo/beam_com_nif_macho.c on macOS on Apple silicon.
+%% macOS for the CPU, which beam.com loads with
+%% c_src/cosmo/beam_com_nif_macho.c on macOS.
 %%
 %%   beam.com tests/programs/so_check.erl -- musl|gnu|darwin DIR
 %%
@@ -29,7 +29,8 @@ sha256("x86_64", "musl") -> "826dd3c912d0e8ee6b421f06a1692c0468a9a9cc29cdd33588d
 sha256("x86_64", "gnu") -> "cea5cb5052c0fc25d4495e505557f04f2ccb19a949bab84396152678a0bc6c11";
 sha256("aarch64", "musl") -> "63182a3e47fcb91e4759a9cdbdd226bb479f20d3bf48ee9a5f834f4737967bf5";
 sha256("aarch64", "gnu") -> "e53a8b77393deff0da782cd4d587bb647f39fb50ed655b5fbdc7695ebad7113b";
-sha256("aarch64", "darwin") -> "3bef22a5b1f4403ff88e0de489aebe15dc4c9c9e491e36c1faa7b6a53f306f30".
+sha256("aarch64", "darwin") -> "3bef22a5b1f4403ff88e0de489aebe15dc4c9c9e491e36c1faa7b6a53f306f30";
+sha256("x86_64", "darwin") -> "1fcbd3da0a5a8a9017a43773b0a4367848467dccd1028ffe1685d485ba48b9c6".
 
 %% The target of the release of rusty_csv.
 target(Cpu, "darwin") -> Cpu ++ "-apple-darwin";
@@ -60,8 +61,10 @@ main(["darwin", Dir]) ->
     case {erlang:system_info(system_architecture), os:type()} of
         {"aarch64" ++ _, {unix, darwin}} ->
             run("aarch64", "darwin", Dir);
+        {"x86_64" ++ _, {unix, darwin}} ->
+            run("x86_64", "darwin", Dir);
         _ ->
-            skip("darwin", "the dylib of macOS for aarch64 runs only on macOS on Apple silicon")
+            skip("darwin", "the dylib of macOS runs only on macOS")
     end.
 
 skip(Abi, Why) ->

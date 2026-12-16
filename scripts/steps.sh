@@ -2436,6 +2436,26 @@ step_test() {
         cosmocc -O2 -I"$ERL_TOP/erts/emulator/beam" \
             -c "$ROOT/tests/cosmo/nif_so_enif.c" -o "$BUILD/nif_so_enif.o"
         cosmoc++ -o "$BUILD/nif_so_check.com" "$BUILD/nif_so_check.o" "$BUILD/nif_so_enif.o"
+        # A small NIF of macOS with chained fixups (tests/cosmo/macho_probe.c)
+        # for the loader of dylibs (c_src/cosmo/beam_com_nif_macho.c), when
+        # the host has clang and ld64.lld. The check loads it with the CPU of
+        # the host.
+        ld64=$(command -v ld64.lld || command -v ld64.lld-18 || true)
+        case $(uname -m) in x86_64|amd64) probe_arch=x86_64 ;; aarch64|arm64) probe_arch=arm64 ;; *) probe_arch= ;; esac
+        if command -v clang > /dev/null && [ -n "$ld64" ] && [ -n "$probe_arch" ]; then
+            log "Checking the loader of dylibs of macOS with chained fixups"
+            clang -target "$probe_arch-apple-macos12" -O2 -fPIC -c "$ROOT/tests/cosmo/macho_probe.c" \
+                -o "$BUILD/macho_probe.o"
+            "$ld64" -arch "$probe_arch" -dylib -platform_version macos 12.0 12.0 -fixup_chains \
+                -undefined dynamic_lookup -o "$BUILD/macho_probe.so" "$BUILD/macho_probe.o" \
+                "$ROOT/tests/cosmo/macho_probe.tbd"
+            "$BUILD/nif_so_check.com" -c probe "$BUILD/macho_probe.so" | tee "$BUILD/test.out"
+            grep -q ': probe: 42006070$' "$BUILD/test.out"
+            grep -q ': probe: 42007070$' "$BUILD/test.out"
+            grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+        else
+            log "Skipping the check of dylibs of macOS: no clang or ld64.lld"
+        fi
         # The object of scripts/rust_link.sh keeps no COMDAT group, so a
         # static NIF of Rust with C++ code (ex_pdfium) does not take the
         # vtables of the other static NIFs (vix). See issue 234.
