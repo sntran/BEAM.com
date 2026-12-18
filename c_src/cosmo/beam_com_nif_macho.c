@@ -604,13 +604,15 @@ _Static_assert(sizeof(bcm_va_t) == sizeof(va_list), "the va_list of AAPCS64");
         memcpy(&(ap), &v_, sizeof(ap));                                                            \
     } while (0)
 
-/* The functions of ERTS, by their names in the program. */
-extern uint64_t bcm_make_tuple_from_array(void *env, const uint64_t *a, unsigned n)
-    __asm__("enif_make_tuple_from_array");
-extern uint64_t bcm_make_list_from_array(void *env, const uint64_t *a, unsigned n)
-    __asm__("enif_make_list_from_array");
-extern int bcm_enif_vsnprintf_erts(char *b, size_t n, const char *f, va_list ap) __asm__("enif_vsnprintf");
-extern int bcm_enif_vfprintf_erts(FILE *o, const char *f, va_list ap) __asm__("enif_vfprintf");
+/* The functions of ERTS, from the lookup of the load (bcn_so_lookup):
+ * the tests that include this file have no ERTS. */
+static void *bcm_erts(const char *name)
+{
+    void *f = bcn_so_lookup ? bcn_so_lookup(name) : NULL;
+    if (!f)
+        abort();
+    return f;
+}
 
 /* Each function takes the address of the variadic arguments, or the
  * va_list of macOS, as its last argument. */
@@ -701,26 +703,38 @@ int bcm_vsprintf_chk(char *b, int flag, size_t dn, const char *f, void *p)
 
 uint64_t bcm_make_tuple(void *env, unsigned n, uint64_t *p)
 {
-    return bcm_make_tuple_from_array(env, p, n);
+    static uint64_t (*f)(void *, const uint64_t *, unsigned);
+    if (!f)
+        f = (uint64_t(*)(void *, const uint64_t *, unsigned))bcm_erts("enif_make_tuple_from_array");
+    return f(env, p, n);
 }
 
 uint64_t bcm_make_list(void *env, unsigned n, uint64_t *p)
 {
-    return bcm_make_list_from_array(env, p, n);
+    static uint64_t (*f)(void *, const uint64_t *, unsigned);
+    if (!f)
+        f = (uint64_t(*)(void *, const uint64_t *, unsigned))bcm_erts("enif_make_list_from_array");
+    return f(env, p, n);
 }
 
 int bcm_enif_vfprintf(FILE *o, const char *f, void *p)
 {
+    static int (*g)(FILE *, const char *, va_list);
     va_list ap;
+    if (!g)
+        g = (int (*)(FILE *, const char *, va_list))bcm_erts("enif_vfprintf");
     BCM_VA(ap, p);
-    return bcm_enif_vfprintf_erts(o, f, ap);
+    return g(o, f, ap);
 }
 
 int bcm_enif_vsnprintf(char *b, size_t n, const char *f, void *p)
 {
+    static int (*g)(char *, size_t, const char *, va_list);
     va_list ap;
+    if (!g)
+        g = (int (*)(char *, size_t, const char *, va_list))bcm_erts("enif_vsnprintf");
     BCM_VA(ap, p);
-    return bcm_enif_vsnprintf_erts(b, n, f, ap);
+    return g(b, n, f, ap);
 }
 
 /* The entries of the variadic functions: the address of the variadic
