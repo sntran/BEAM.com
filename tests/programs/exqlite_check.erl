@@ -201,8 +201,9 @@ fetch(Target, Lib) ->
                       [{body_format, binary}]),
     Sum = binary:encode_hex(crypto:hash(sha256, Tar), lowercase),
     check("the checksum of ~s", [?TARBALL(Target)], Sum =:= list_to_binary(sha256(Target))),
+    %% The members have names such as "./sqlite3_nif.so".
     {ok, Files} = erl_tar:extract({binary, Tar}, [compressed, memory]),
-    {_, So} = lists:keyfind("sqlite3_nif.so", 1, Files),
+    [So] = [Bin || {Name, Bin} <- Files, filename:basename(Name) =:= "sqlite3_nif.so"],
     ok = filelib:ensure_dir(Lib),
     ok = file:write_file(Lib, So).
 

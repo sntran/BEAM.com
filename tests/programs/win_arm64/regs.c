@@ -22,6 +22,10 @@
 #include <unistd.h>
 #include "libc/dce.h"
 
+/* The x86_64 half finds the loader of the aarch64 half (ape-arm64.exe)
+ * in the zip of this file. */
+__static_yoink("zipos");
+
 #if defined(__aarch64__)
 #define THREADS 16
 #define SPINS 400000000ull
