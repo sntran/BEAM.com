@@ -145,8 +145,8 @@ static void *bcn_so_dlopen(const char *path, int flags)
 }
 
 #if defined(__aarch64__)
-static void *so_dlstub(void *target);
-static void *so_win_shim(const char *name);
+static void *so_dlstub(void *target, const char *name);
+static void *so_a64_shim(const char *name);
 #endif
 
 static void *bcn_so_dlsym(void *h, const char *name)
@@ -155,8 +155,8 @@ static void *bcn_so_dlsym(void *h, const char *name)
         return NULL;
 #if defined(__aarch64__)
     {
-        void *w = so_win_shim(name);
-        return so_dlstub(w ? w : bcn_so_lookup(name));
+        void *w = so_a64_shim(name);
+        return so_dlstub(w ? w : bcn_so_lookup(name), name);
     }
 #else
     return bcn_so_lookup(name);
@@ -857,9 +857,10 @@ static int so_gnu_hash_count(bcn_so_t *s, uint64_t v, size_t *count)
  *
  * The shims of the functions that take a function of the library
  * (pthread_create(), qsort(), enif_open_resource_type(), ...) give the
- * program an enter stub (bcn_so_win_shims). Cosmopolitan sends a signal
- * to a thread only while it runs the code of the program, so a signal
- * does not come while x18 holds a value of the library.
+ * program an enter stub (bcn_so_win_shims, so_thr()). Cosmopolitan sends a signal
+ * to a thread only while it runs the code of the program. Only a few
+ * instructions of the trampolines and bcn_so_enter run with a value of the
+ * library in x18.
  */
 #ifdef BEAM_COM_NIF_TEST
 /* tests/cosmo/nif_so_check.c -w: the mode of Windows on Linux. */
@@ -884,27 +885,78 @@ static void so_teb_off_set(void)
     bcn_so_teb_off = (long)((uintptr_t)&bcn_so_teb - tp);
 }
 
-/* The trampoline of the stubs (aarch64). A stub of the library jumps here
- * with x16: the function of the program. The trampoline keeps the x28,
- * x29 and x30 of the library in its frame, gives x28 the thread pointer
- * of the program (and x18 the TEB on Windows), copies 256 bytes of the
- * stack arguments of the caller, and calls the function. Its CFI lets
- * libunwind go through it, so a panic of Rust in the library reaches its
- * landing pad. x9 to x17 are free at a call: the caller does not keep
- * them. The library does not keep x18 at a call.
+/* The trampolines of the stubs (aarch64). A stub of the library jumps
+ * here with x16: the function of the program. A trampoline keeps the
+ * x28, x29 and x30 of the library in its frame, gives x28 the thread
+ * pointer of the program (and x18 the TEB on Windows), and calls the
+ * function. Its CFI lets libunwind go through it, so a panic of Rust in
+ * the library reaches its landing pad. x9 to x17 are free at a call: the
+ * caller does not keep them. The library does not keep x18 at a call.
+ *
+ * The frame of a trampoline moves the stack arguments of the caller. A
+ * stub of a function that can get arguments on the stack (so_va_name())
+ * goes to bcn_so_tramp_va, which copies 256 bytes of the stack arguments
+ * of the caller. The other stubs go to bcn_so_tramp, which copies
+ * nothing: 256 bytes above the stack of the caller can be past the end of
+ * the stack of a thread.
  *
  * bcn_so_tp_kind: 0 reads the copy of the thread pointer in tpidr_el0
  * (Linux), 1 in the TSD slot __tls_copy_key of libSystem (XNU), 2 in
  * tpidr_el0 and x18 in the slot bcn_so_teb (Windows). */
 int bcn_so_tp_kind __attribute__((visibility("hidden")));
 extern long __tls_copy_key;
+#define BCN_SO_TP_SET                                                                              \
+    "\tadrp x9, bcn_so_tp_kind\n"                                                                  \
+    "\tldr w9, [x9, #:lo12:bcn_so_tp_kind]\n"                                                      \
+    "\tcmp w9, #1\n"                                                                               \
+    "\tb.eq 1f\n"                                                                                  \
+    "\tmrs x10, tpidr_el0\n"                                                                       \
+    "\thint #0x7f\n" /* fixupobj keeps this mrs */                                                 \
+    "\tcbz w9, 2f\n"                                                                               \
+    "\tadrp x11, bcn_so_teb_off\n"                                                                 \
+    "\tldr x11, [x11, #:lo12:bcn_so_teb_off]\n"                                                    \
+    "\tldr x18, [x10, x11]\n"                                                                      \
+    "\tb 2f\n"                                                                                     \
+    "1:\tadrp x10, __tls_copy_key\n"                                                               \
+    "\tldr x10, [x10, #:lo12:__tls_copy_key]\n"                                                    \
+    "\tmrs x11, tpidrro_el0\n"                                                                     \
+    "\tand x11, x11, #-8\n"                                                                        \
+    "\tldr x10, [x11, x10, lsl #3]\n"                                                              \
+    "2:\tmov x28, x10\n"
 void bcn_so_tramp(void);
+void bcn_so_tramp_va(void);
 __asm__(".text\n"
         ".balign 16\n"
         ".globl bcn_so_tramp\n"
         ".hidden bcn_so_tramp\n"
         ".type bcn_so_tramp,@function\n"
         "bcn_so_tramp:\n"
+        "\t.cfi_startproc\n"
+        "\tstp x29, x30, [sp, #-32]!\n"
+        "\t.cfi_def_cfa_offset 32\n"
+        "\t.cfi_offset x29, -32\n"
+        "\t.cfi_offset x30, -24\n"
+        "\tstr x28, [sp, #16]\n"
+        "\t.cfi_offset x28, -16\n"
+        "\tmov x29, sp\n"
+        "\t.cfi_def_cfa x29, 32\n"
+        BCN_SO_TP_SET
+        "\tblr x16\n"
+        "\tldr x28, [x29, #16]\n"
+        "\t.cfi_restore x28\n"
+        "\t.cfi_def_cfa sp, 32\n"
+        "\tldp x29, x30, [sp], #32\n"
+        "\t.cfi_restore x29\n"
+        "\t.cfi_restore x30\n"
+        "\t.cfi_def_cfa_offset 0\n"
+        "\tret\n"
+        "\t.cfi_endproc\n"
+        ".size bcn_so_tramp, .-bcn_so_tramp\n"
+        ".balign 16\n"
+        ".globl bcn_so_tramp_va\n"
+        ".hidden bcn_so_tramp_va\n"
+        ".type bcn_so_tramp_va,@function\n"
+        "bcn_so_tramp_va:\n"
         "\t.cfi_startproc\n"
         "\tsub sp, sp, #0x120\n"
         "\t.cfi_def_cfa_offset 0x120\n"
@@ -915,23 +967,7 @@ __asm__(".text\n"
         "\t.cfi_offset x29, -0x20\n"
         "\t.cfi_offset x30, -0x18\n"
         "\t.cfi_offset x28, -0x10\n"
-        "\tadrp x9, bcn_so_tp_kind\n"
-        "\tldr w9, [x9, #:lo12:bcn_so_tp_kind]\n"
-        "\tcmp w9, #1\n"
-        "\tb.eq 1f\n"
-        "\tmrs x10, tpidr_el0\n"
-        "\thint #0x7f\n" /* fixupobj keeps this mrs */
-        "\tcbz w9, 2f\n"
-        "\tadrp x11, bcn_so_teb_off\n"
-        "\tldr x11, [x11, #:lo12:bcn_so_teb_off]\n"
-        "\tldr x18, [x10, x11]\n"
-        "\tb 2f\n"
-        "1:\tadrp x10, __tls_copy_key\n"
-        "\tldr x10, [x10, #:lo12:__tls_copy_key]\n"
-        "\tmrs x11, tpidrro_el0\n"
-        "\tand x11, x11, #-8\n"
-        "\tldr x10, [x11, x10, lsl #3]\n"
-        "2:\tmov x28, x10\n"
+        BCN_SO_TP_SET
         "\tldp q16, q17, [x29, #0x20]\n"
         "\tldp q18, q19, [x29, #0x40]\n"
         "\tldp q20, q21, [x29, #0x60]\n"
@@ -959,7 +995,35 @@ __asm__(".text\n"
         "\t.cfi_def_cfa_offset 0\n"
         "\tret\n"
         "\t.cfi_endproc\n"
-        ".size bcn_so_tramp, .-bcn_so_tramp\n");
+        ".size bcn_so_tramp_va, .-bcn_so_tramp_va\n");
+
+/* 1 when a call of the function NAME of the program can have arguments
+ * on the stack: its stub goes to bcn_so_tramp_va. The functions of the
+ * table have 8 arguments or fewer. A call of a variadic function can have
+ * more: the printf and scanf families, and enif_make_tuple() and
+ * enif_make_list(). The code of macOS (APPLE) puts each variadic argument
+ * on the stack, also for open(), fcntl() and ioctl(). */
+static int so_va_name(const char *name, int apple)
+{
+    static const char *const va[] = {
+        "__fprintf_chk", "__isoc23_fscanf", "__isoc23_scanf", "__isoc23_sscanf",
+        "__isoc99_fscanf", "__isoc99_scanf", "__isoc99_sscanf", "__printf_chk",
+        "__snprintf_chk", "__sprintf_chk", "asprintf", "dprintf", "enif_fprintf",
+        "enif_make_list", "enif_make_tuple", "enif_snprintf", "fprintf", "fscanf", "printf",
+        "scanf", "snprintf", "sprintf", "sscanf", "swprintf", "syslog",
+    };
+    static const char *const va_apple[] = { "fcntl", "ioctl", "open", "openat" };
+    size_t i;
+    if (!name)
+        return 0;
+    for (i = 0; i < sizeof(va) / sizeof(va[0]); i++)
+        if (!strcmp(name, va[i]))
+            return 1;
+    for (i = 0; apple && i < sizeof(va_apple) / sizeof(va_apple[0]); i++)
+        if (!strcmp(name, va_apple[i]))
+            return 1;
+    return 0;
+}
 
 /* The entry of a function of the library on Windows (above). An enter
  * stub jumps here with x16: the function of the library. The functions
@@ -1007,16 +1071,17 @@ static int so_tp_kind(void)
     return IsXnu() ? 1 : so_win() ? 2 : 0;
 }
 
-/* A stub of the imports of a library: "ldr x16, target; ldr x17,
- * bcn_so_tramp; br x17", the two addresses after it. */
+/* A stub of the imports of a library: "ldr x16, target; ldr x17, via;
+ * br x17", the two addresses after it. VIA is bcn_so_tramp_va when VA
+ * (so_va_name()), else bcn_so_tramp. */
 #define BCN_SO_STUB 32
 
-static void so_stub_write(uint8_t *at, uintptr_t target)
+static void so_stub_write(uint8_t *at, uintptr_t target, int va)
 {
     static const uint32_t insns[4] = { 0x58000090u, 0x580000b1u, 0xd61f0220u, 0xd503201fu };
     memcpy(at, insns, sizeof(insns));
     put64(at + 16, (uint64_t)target);
-    put64(at + 24, (uint64_t)(uintptr_t)bcn_so_tramp);
+    put64(at + 24, (uint64_t)(uintptr_t)(va ? bcn_so_tramp_va : bcn_so_tramp));
 }
 
 /* The pool of the stubs of dlsym() and of the enter stubs. A chunk has
@@ -1099,11 +1164,11 @@ out:
     return r;
 }
 
-/* The stub of a function of the program for the library (dlsym() and the
- * functions of a zone of macOS). */
-static void *so_dlstub(void *target)
+/* The stub of the function NAME of the program for the library (dlsym()
+ * and the functions of a zone of macOS, with no name). */
+static void *so_dlstub(void *target, const char *name)
 {
-    return so_pool_stub(target, bcn_so_tramp);
+    return so_pool_stub(target, so_va_name(name, 0) ? bcn_so_tramp_va : bcn_so_tramp);
 }
 
 /* The function of the library TARGET for the program: on Windows, its
@@ -1133,12 +1198,69 @@ static void *so_enter_or(void *f)
     return s ? s : f;
 }
 
-static int bcn_win_pthread_create(pthread_t *t, void *attr, void *(*fn)(void *), void *arg)
+/* The functions of ERTS: the lookup of the load, at the first call. */
+static void *so_erts(const char *name, void **cache)
 {
-    void *f = so_enter((void *)fn);
-    if (!f)
+    if (!*cache && bcn_so_lookup)
+        *cache = bcn_so_lookup(name);
+    return *cache;
+}
+
+/* A thread of the library starts below 512 bytes of this frame:
+ * bcn_so_tramp_va copies 256 bytes above the stack of its caller. On
+ * Windows, the function is an enter stub. */
+struct bcn_so_thr {
+    void *(*fn)(void *);
+    void *arg;
+};
+
+__attribute__((noinline)) static void *so_thr_start(void *p)
+{
+    struct bcn_so_thr t = *(struct bcn_so_thr *)p;
+    volatile char pad[512];
+    void *r;
+    free(p);
+    pad[0] = 0;
+    r = t.fn(t.arg);
+    pad[sizeof(pad) - 1] = 0; /* the frame stays until the end: no tail call */
+    return r;
+}
+
+static struct bcn_so_thr *so_thr(void *(*fn)(void *), void *arg)
+{
+    struct bcn_so_thr *t = malloc(sizeof(*t));
+    if (t && !(t->fn = (void *(*)(void *))so_enter((void *)fn))) {
+        free(t);
+        return NULL;
+    }
+    if (t)
+        t->arg = arg;
+    return t;
+}
+
+static int bcn_so_pthread_create(pthread_t *th, void *attr, void *(*fn)(void *), void *arg)
+{
+    struct bcn_so_thr *t = so_thr(fn, arg);
+    int r;
+    if (!t)
         return 11; /* EAGAIN of Linux */
-    return beam_rs_pthread_create(t, attr, (void *(*)(void *))f, arg);
+    if ((r = beam_rs_pthread_create(th, attr, so_thr_start, t)))
+        free(t);
+    return r;
+}
+
+static int bcn_so_thread_create(char *name, void *tid, void *(*func)(void *), void *args,
+                                void *opts)
+{
+    static void *real;
+    struct bcn_so_thr *t;
+    int r;
+    if (!so_erts("enif_thread_create", &real) || !(t = so_thr(func, args)))
+        return EAGAIN;
+    if ((r = ((int (*)(char *, void *, void *, void *, void *))real)(name, tid, so_thr_start, t,
+                                                                        opts)))
+        free(t);
+    return r;
 }
 
 static int bcn_win_pthread_once(pthread_once_t *once, void (*init)(void))
@@ -1206,14 +1328,6 @@ static void (*bcn_win_signal(int sig, void (*h)(int)))(int)
         return SIG_ERR;
     }
     return signal(sig, (void (*)(int))f);
-}
-
-/* The functions of ERTS: the lookup of the load, at the first call. */
-static void *so_erts(const char *name, void **cache)
-{
-    if (!*cache && bcn_so_lookup)
-        *cache = bcn_so_lookup(name);
-    return *cache;
 }
 
 /* ErlNifResourceTypeInit of erl_nif.h (its layout is the ABI). */
@@ -1287,16 +1401,6 @@ static void *bcn_win_init_resource_type(void *env, const char *name,
     return ((bcn_init_rt_fn)real)(env, name, &c, flags, tried);
 }
 
-static int bcn_win_thread_create(char *name, void *tid, void *(*func)(void *), void *args,
-                                 void *opts)
-{
-    static void *real;
-    void *f = so_enter((void *)func);
-    if (!f || !so_erts("enif_thread_create", &real))
-        return EAGAIN;
-    return ((int (*)(char *, void *, void *, void *, void *))real)(name, tid, f, args, opts);
-}
-
 static uint64_t bcn_win_schedule_nif(void *env, const char *fun_name, int flags, void *fp,
                                      int argc, const uint64_t *argv)
 {
@@ -1339,18 +1443,21 @@ static const struct {
     { "enif_open_resource_type_x", (void *)bcn_win_open_resource_type_x },
     { "enif_schedule_nif", (void *)bcn_win_schedule_nif },
     { "enif_set_option", (void *)bcn_win_set_option },
-    { "enif_thread_create", (void *)bcn_win_thread_create },
-    { "pthread_create", (void *)bcn_win_pthread_create },
     { "pthread_key_create", (void *)bcn_win_pthread_key_create },
     { "pthread_once", (void *)bcn_win_pthread_once },
     { "qsort", (void *)bcn_win_qsort },
     { "signal", (void *)bcn_win_signal },
 };
 
-/* The shim of Windows of NAME, or NULL. */
-static void *so_win_shim(const char *name)
+/* The shim of aarch64 of NAME (a thread of the library, and on Windows
+ * the shims above), or NULL. */
+static void *so_a64_shim(const char *name)
 {
     size_t k;
+    if (!strcmp(name, "pthread_create"))
+        return (void *)bcn_so_pthread_create;
+    if (!strcmp(name, "enif_thread_create"))
+        return (void *)bcn_so_thread_create;
     if (!so_win())
         return NULL;
     for (k = 0; k < sizeof(bcn_so_win_shims) / sizeof(bcn_so_win_shims[0]); k++)
@@ -1394,7 +1501,7 @@ static int so_import(bcn_so_t *s, size_t i, uintptr_t a, uintptr_t *out)
         if (!s->stub_of[i]) {
             if (s->nstubs >= s->stub_cap)
                 return fail(&s->l, "too many stubs");
-            so_stub_write(s->stubs + s->nstubs * BCN_SO_STUB, a);
+            so_stub_write(s->stubs + s->nstubs * BCN_SO_STUB, a, so_va_name(so_name(s, i), 0));
             s->stub_of[i] = (uintptr_t)(s->stubs + s->nstubs * BCN_SO_STUB);
             s->nstubs++;
         }
@@ -1443,7 +1550,7 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     if (!(name = so_name(s, i)))
         return fail(&s->l, "a symbol has no name");
 #if defined(__aarch64__)
-    if ((a = so_win_shim(name)))
+    if ((a = so_a64_shim(name)))
         return so_import(s, i, (uintptr_t)a, out);
 #endif
     for (k = 0; k < sizeof(bcn_so_shims) / sizeof(bcn_so_shims[0]); k++)

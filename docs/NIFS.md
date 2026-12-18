@@ -428,6 +428,14 @@ of the library into the C library goes to `beam.com`.
   register that a call keeps. The library reaches its thread-local data
   with TLS descriptors and `tpidr_el0`. The trampoline has the CFI of a
   usual frame, so libunwind goes through it.
+- The frame of the trampoline moves the stack arguments of the caller.
+  The functions of the program have 8 arguments or fewer, so a call
+  gives them all in registers, except a call of a variadic function such
+  as `snprintf()` or `enif_make_tuple()`. Only the stubs of these
+  functions go to `bcn_so_tramp_va`, which copies 256 bytes of the stack
+  arguments of the caller. A thread that the library starts
+  (`pthread_create()`, `enif_thread_create()`) has 512 bytes of stack
+  above its first function, so the copy stays in the stack.
 - On Windows on ARM64, `x18` holds the address of the TEB of the thread,
   and each call of Windows reads it. The code of a library of Linux can
   change `x18`. So each function of the library that the program calls
@@ -444,8 +452,8 @@ of the library into the C library goes to `beam.com`.
   `tpidr_el0`, which Windows keeps for each thread. The trampoline of a
   call into the program then gives `x18` its value from the slot.
   Cosmopolitan sends a signal to a thread only while the thread runs the
-  code of the program, so no signal comes while `x18` holds a value of
-  the library.
+  code of the program. Only a few instructions of the stubs run with a
+  value of the library in `x18`.
 
 The limits:
 
@@ -533,8 +541,9 @@ does:
   of the loader gives such a call its arguments in the form of
   Cosmopolitan: for `open()`, `fcntl()`, `ioctl()`, the printf functions,
   `sscanf()`, `syslog()`, and `enif_make_tuple()`, `enif_make_list()`,
-  `enif_fprintf()` and `enif_snprintf()` of ERTS. The trampoline copies
-  256 bytes of these arguments: 32 at most.
+  `enif_fprintf()` and `enif_snprintf()` of ERTS. The stubs of these
+  functions go to `bcn_so_tramp_va`, which copies 256 bytes of these
+  arguments: 32 at most.
 - On aarch64, each call into the program goes through the stubs and the
   trampoline of the shared objects of Linux on aarch64 (above). On macOS,
   the trampoline reads the thread pointer of the program from its copy

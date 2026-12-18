@@ -544,7 +544,7 @@ static void *bcm_zone_realloc(struct bcm_zone *z, void *p, size_t n)
 static void *bcm_zone_fn(void *f)
 {
 #if defined(__aarch64__)
-    return so_dlstub(f);
+    return so_dlstub(f, NULL);
 #else
     return f;
 #endif
@@ -592,7 +592,7 @@ static size_t bcm_malloc_good_size(size_t n)
  * The variadic arguments of the code of macOS for aarch64 are on the
  * stack, 8 bytes each, and its va_list is the address of the next one. A
  * va_list of AAPCS64 with no register arguments left reads them from that
- * address. bcn_so_tramp copies 256 bytes of these arguments.
+ * address. bcn_so_tramp_va copies 256 bytes of these arguments.
  */
 typedef struct {
     void *stack, *gr_top, *vr_top;
@@ -1430,8 +1430,8 @@ static int bcm_in(bcm_t *s, uint64_t v, uint64_t n)
 /* The size of the stubs, before the FDEs in the data of the module. */
 #define BCM_STUB_AREA ((size_t)BCM_MAX_STUBS * BCN_SO_STUB)
 
-/* The stub of the function A: one for each function. */
-static uintptr_t bcm_stub(bcm_t *s, uintptr_t a)
+/* The stub of the function A, with the name NAME: one for each function. */
+static uintptr_t bcm_stub(bcm_t *s, uintptr_t a, const char *name)
 {
     size_t k;
     for (k = 0; k < s->nstubs; k++)
@@ -1439,7 +1439,7 @@ static uintptr_t bcm_stub(bcm_t *s, uintptr_t a)
             return (uintptr_t)(s->stubs + k * BCN_SO_STUB);
     if (s->nstubs >= BCM_MAX_STUBS)
         return 0;
-    so_stub_write(s->stubs + s->nstubs * BCN_SO_STUB, a);
+    so_stub_write(s->stubs + s->nstubs * BCN_SO_STUB, a, so_va_name(name, 1));
     s->stub_target[s->nstubs] = a;
     return (uintptr_t)(s->stubs + s->nstubs++ * BCN_SO_STUB);
 }
@@ -1501,7 +1501,7 @@ static int bcm_import(bcm_t *s, const char *name, int weak, uintptr_t *out)
     /* A function of the program (in its text) gets a stub. A variable
      * gets its address. */
     if ((uintptr_t)a >= (uintptr_t)__executable_start && (uintptr_t)a < (uintptr_t)__etext) {
-        if (!(*out = bcm_stub(s, (uintptr_t)a)))
+        if (!(*out = bcm_stub(s, (uintptr_t)a, c)))
             return fail(&s->l, "the dylib has more than %d imports", BCM_MAX_STUBS);
         return 1;
     }

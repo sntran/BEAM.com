@@ -16,7 +16,8 @@
  * tests/cosmo/nif_so_check.c -w calls the function regs with no ERTS.
  * The functions of the NIF:
  *
- *   regs()          ok, after calls of the program
+ *   regs()          ok, after calls of the program and snprintf() with
+ *                   arguments on the stack
  *   threads(N)      {N, Dtors, Onces}: N threads of pthread_create(),
  *                   with a key destructor and pthread_once()
  *   sort(List)      the list of integers, sorted with qsort()
@@ -58,6 +59,7 @@ int pthread_key_create(unsigned *, void (*)(void *));
 int pthread_setspecific(unsigned, const void *);
 int pthread_once(int *, void (*)(void));
 void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
+int snprintf(char *, size_t, const char *, ...);
 void *malloc(size_t);
 void free(void *);
 int usleep(unsigned);
@@ -77,9 +79,26 @@ static int atomic_add(int *p, int v)
     return __atomic_add_fetch(p, v, __ATOMIC_SEQ_CST);
 }
 
+/* 1 when snprintf() with 11 arguments, 3 of them on the stack, works:
+ * the stub goes through bcn_so_tramp_va. */
+static int printf_ok(void)
+{
+    static const char want[] = "1 2 3 4 5 6 7 8";
+    char b[32];
+    size_t i;
+    CLOBBER();
+    if (snprintf(b, sizeof(b), "%d %d %d %d %d %d %d %d", 1, 2, 3, 4, 5, 6, 7, 8) != 15)
+        return 0;
+    for (i = 0; i < sizeof(want); i++)
+        if (b[i] != want[i])
+            return 0;
+    return 1;
+}
+
 static term regs(env_t *env, int argc, const term *argv)
 {
     uint64_t seen = 0;
+    int ok;
     (void)argc, (void)argv;
     CLOBBER();
     if (bcn_probe_x18)
@@ -89,9 +108,10 @@ static term regs(env_t *env, int argc, const term *argv)
     CLOBBER();
     usleep(100);
     CLOBBER();
+    ok = printf_ok();
     if (!env)
-        return seen;
-    return enif_make_atom(env, "ok");
+        return ok ? seen : 0;
+    return enif_make_atom(env, ok ? "ok" : "bad_snprintf");
 }
 
 static unsigned key;
@@ -112,6 +132,9 @@ static void once_init(void)
 
 static void *thread_main(void *arg)
 {
+    /* A variadic call at the top of the stack of the thread. */
+    if (!printf_ok())
+        return NULL;
     CLOBBER();
     pthread_once(&once, once_init);
     CLOBBER();
