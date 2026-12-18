@@ -296,6 +296,12 @@ if ((Test-Path (Join-Path $Dir "win_arm64_check.com")) -or (Skip "win_arm64_chec
     Check "win_arm64_check.com" "hello from the $half half on Windows@@all checks passed" @("one", "two words")
 }
 Check "beam.com" "cpu of the process=$cpu @@all checks passed" $vm
+# The registers x18 and tpidr_el0 on Windows on ARM64, for the loader of
+# the precompiled NIF libraries of Linux (tests/programs/win_arm64/regs.c).
+# The probe writes its answers to the log.
+if ($arm64 -and ((Test-Path (Join-Path $Dir "win_arm64_regs.com")) -or (Skip "win_arm64_regs.com: not in $Dir"))) {
+    Check "win_arm64_regs.com" '(?m)^regs: done' @()
+}
 if ($arm64) {
     # BEAM_COM_NATIVE=0: the x86_64 half, under the emulation of Windows.
     $env:BEAM_COM_NATIVE = "0"

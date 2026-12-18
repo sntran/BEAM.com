@@ -234,6 +234,11 @@ jobs:
             tests/programs/win_arm64/hello.c
           cp build/cosmocc/bin/ape-arm64.exe build/ape-arm64.exe
           zip -qj build/win_arm64_check.com build/ape-arm64.exe tests/programs/win_arm64/hello.txt
+          # The probe of x18 and tpidr_el0 on Windows on ARM64, for the
+          # loader of the precompiled NIF libraries of Linux.
+          build/cosmocc/bin/cosmocc -mcosmo -O2 -o build/win_arm64_regs.com \
+            tests/programs/win_arm64/regs.c
+          zip -qj build/win_arm64_regs.com build/ape-arm64.exe
 
       - name: Upload the check of the pipe writes
         if: matrix.out == 'beam.com'
@@ -246,6 +251,7 @@ jobs:
             build/sock_check.com
             build/zipexec_check.com
             build/win_arm64_check.com
+            build/win_arm64_regs.com
             build/ape-arm64.exe
           if-no-files-found: error
 
