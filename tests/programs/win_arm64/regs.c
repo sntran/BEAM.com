@@ -12,19 +12,64 @@
 //
 // Each answer is one line. The program always exits with 0, and the last
 // line is "regs: done". On another system or CPU it prints "regs: skip".
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "libc/dce.h"
+#include "libc/nt/dll.h"
+#include "libc/runtime/runtime.h"
 
-/* The x86_64 half finds the loader of the aarch64 half (ape-arm64.exe)
- * in the zip of this file. */
+/* The loader of the aarch64 half (ape-arm64.exe) is in the zip of this
+ * file. */
 __static_yoink("zipos");
+
+#ifdef __x86_64__
+// On Windows on ARM64 (this half runs under the x64 emulation): start
+// the native loader with this file, as tests/programs/win_arm64/hello.c
+// does. It returns only when that fails.
+static void TryNativeArm64(int argc, char **argv) {
+  typedef int __attribute__((__ms_abi__)) IsWow64Process2_f(int64_t, uint16_t *, uint16_t *);
+  IsWow64Process2_f *f = (void *)GetProcAddress(GetModuleHandle("kernel32.dll"), "IsWow64Process2");
+  uint16_t process = 0, native = 0;
+  if (!f || !f(-1, &process, &native) || native != 0xAA64) return;
+
+  // The loader, from the zip of this file to a file of its size.
+  char loader[512], self[512];
+  struct stat st;
+  const char *tmp = getenv("TEMP") ? getenv("TEMP") : ".";
+  if (stat("/zip/ape-arm64.exe", &st)) return;
+  snprintf(loader, sizeof(loader), "%s/.ape-arm64-%ld.exe", tmp, (long)st.st_size);
+  if (access(loader, X_OK)) {
+    char *data = malloc(st.st_size);
+    int in = open("/zip/ape-arm64.exe", O_RDONLY);
+    int out = open(loader, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    if (in < 0 || out < 0 || read(in, data, st.st_size) != st.st_size ||
+        write(out, data, st.st_size) != st.st_size) {
+      fprintf(stderr, "cannot write %s: %s\n", loader, strerror(errno));
+      return;
+    }
+    close(in), close(out), free(data);
+  }
+
+  // The path of this file for Windows: /C/dir/file is C:/dir/file.
+  strlcpy(self, GetProgramExecutableName(), sizeof(self));
+  if (self[0] == '/' && self[1] && self[2] == '/') self[0] = self[1], self[1] = ':';
+  char **args = calloc(argc + 2, sizeof(char *));
+  args[0] = loader, args[1] = self;
+  for (int i = 1; i < argc; ++i) args[i + 1] = argv[i];
+  execv(loader, args);
+  fprintf(stderr, "cannot start %s: %s\n", loader, strerror(errno));
+}
+#endif
 
 #if defined(__aarch64__)
 #define THREADS 16
@@ -175,8 +220,10 @@ int main(void)
     return 0;
 }
 #else
-int main(void)
+int main(int argc, char **argv)
 {
+    if (IsWindows())
+        TryNativeArm64(argc, argv);
     printf("regs: skip (not aarch64)\nregs: done\n");
     return 0;
 }

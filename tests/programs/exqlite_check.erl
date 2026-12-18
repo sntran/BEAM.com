@@ -81,7 +81,7 @@ run(Target, Dir) ->
     memory_db(),
     File = filename:join(Dir, "check.db"),
     file_db(File),
-    wal_db(filename:join(Dir, "wal.db")),
+    wal_db(filename:join(wal_dir(Dir), "wal.db")),
     many(File),
     {ok, Db} = ?M:open(<<":memory:">>, ?RW),
     Error = ?M:prepare(Db, <<"selec 1">>),
@@ -150,6 +150,20 @@ file_db(File) ->
     check("two connections of a file and its lock", [],
           element(1, Locked) =:= error andalso Free =:= ok andalso Sum =:= {row, [2]}).
 
+%% The WAL needs a shared mapping of a file, which the shared folder of a
+%% VM can refuse, as a network file system does (the documentation of
+%% SQLite). The database of the WAL goes into a folder of the system.
+wal_dir(Dir) ->
+    Tmps = [T || V <- ["TMPDIR", "TEMP", "TMP"], (T = os:getenv(V)) =/= false] ++ ["/tmp"],
+    case [T || T <- Tmps, filelib:is_dir(T)] of
+        [Tmp | _] ->
+            Wal = filename:join(Tmp, "exqlite_check-" ++ os:getpid()),
+            ok = filelib:ensure_path(Wal),
+            Wal;
+        [] ->
+            Dir
+    end.
+
 %% The WAL mode: the index of the WAL is a shared mapping of a file, with
 %% locks on it. A second connection reads the rows of the first.
 wal_db(File) ->
@@ -166,6 +180,10 @@ wal_db(File) ->
     ok = ?M:release(B, S),
     ok = ?M:close(B),
     ok = ?M:close(A),
+    [_ = file:delete(F) || F <- [File, File ++ "-wal", File ++ "-shm"]],
+    %% The folder of wal_dir/1 (not the folder of the files, which keeps its
+    %% other files).
+    _ = file:del_dir(filename:dirname(File)),
     check("the WAL mode", [], Wal =:= {row, [<<"wal">>]} andalso Sum =:= {row, [42]}).
 
 %% 50 processes at a time, each with its own connection to the file.
