@@ -105,10 +105,22 @@ typedef struct {
     uint64_t d_val;
 } bcn_dyn;
 
+#include <ctype.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdarg.h>
+#include <sys/random.h>
+#include <sys/time.h>
 
 extern char **environ;
+
+/* strlcpy() and strlcat() of Cosmopolitan, which its headers declare
+ * only for some feature macros. */
+size_t bcn_strlcpy(char *, const char *, size_t) __asm__("strlcpy");
+size_t bcn_strlcat(char *, const char *, size_t) __asm__("strlcat");
+#ifndef MREMAP_MAYMOVE
+#define MREMAP_MAYMOVE 1
+#endif
 
 /* The shims of Rust for musl: beam_rs_*. The store builds this file with
  * other warnings than ERTS. */
@@ -279,6 +291,369 @@ static void bcn_so_cxa_finalize(void *dso)
     (void)dso;
 }
 
+/*
+ * The checks of _FORTIFY_SOURCE, of glibc and of macOS. The last size is
+ * the size of the buffer. A buffer that is too small stops the program,
+ * as in glibc. beam_com_nif_macho.c uses them too.
+ */
+static void bcn_chk_fail(void)
+{
+    static const char msg[] = "beam.com: a NIF library: buffer overflow detected\n";
+    if (write(2, msg, sizeof(msg) - 1) < 0)
+        abort();
+    abort();
+}
+
+static void *bcn_memcpy_chk(void *d, const void *s, size_t n, size_t dn)
+{
+    if (n > dn)
+        bcn_chk_fail();
+    return memcpy(d, s, n);
+}
+
+static void *bcn_memmove_chk(void *d, const void *s, size_t n, size_t dn)
+{
+    if (n > dn)
+        bcn_chk_fail();
+    return memmove(d, s, n);
+}
+
+static void *bcn_memset_chk(void *d, int c, size_t n, size_t dn)
+{
+    if (n > dn)
+        bcn_chk_fail();
+    return memset(d, c, n);
+}
+
+static char *bcn_strcpy_chk(char *d, const char *s, size_t dn)
+{
+    size_t n = strlen(s) + 1;
+    if (n > dn)
+        bcn_chk_fail();
+    return memcpy(d, s, n);
+}
+
+static char *bcn_stpcpy_chk(char *d, const char *s, size_t dn)
+{
+    size_t n = strlen(s);
+    if (n + 1 > dn)
+        bcn_chk_fail();
+    memcpy(d, s, n + 1);
+    return d + n;
+}
+
+static char *bcn_strcat_chk(char *d, const char *s, size_t dn)
+{
+    size_t a = strlen(d), b = strlen(s);
+    if (a + b + 1 > dn)
+        bcn_chk_fail();
+    memcpy(d + a, s, b + 1);
+    return d;
+}
+
+static char *bcn_strncpy_chk(char *d, const char *s, size_t n, size_t dn)
+{
+    if (n > dn)
+        bcn_chk_fail();
+    return strncpy(d, s, n);
+}
+
+static char *bcn_strncat_chk(char *d, const char *s, size_t n, size_t dn)
+{
+    size_t a = strlen(d), b = strnlen(s, n);
+    if (a + b + 1 > dn)
+        bcn_chk_fail();
+    return strncat(d, s, n);
+}
+
+static size_t bcn_strlcpy_chk(char *d, const char *s, size_t n, size_t dn)
+{
+    if (n > dn)
+        bcn_chk_fail();
+    return bcn_strlcpy(d, s, n);
+}
+
+static size_t bcn_strlcat_chk(char *d, const char *s, size_t n, size_t dn)
+{
+    if (n > dn)
+        bcn_chk_fail();
+    return bcn_strlcat(d, s, n);
+}
+
+/* The printf functions of _FORTIFY_SOURCE: the flag is not used. */
+static int bcn_vsnprintf_chk(char *b, size_t n, int flag, size_t dn, const char *f, va_list ap)
+{
+    (void)flag;
+    if (n > dn)
+        bcn_chk_fail();
+    return vsnprintf(b, n, f, ap);
+}
+
+static int bcn_snprintf_chk(char *b, size_t n, int flag, size_t dn, const char *f, ...)
+{
+    va_list ap;
+    int r;
+    va_start(ap, f);
+    r = bcn_vsnprintf_chk(b, n, flag, dn, f, ap);
+    va_end(ap);
+    return r;
+}
+
+static int bcn_vsprintf_chk(char *b, int flag, size_t dn, const char *f, va_list ap)
+{
+    int r;
+    (void)flag;
+    r = vsnprintf(b, dn, f, ap);
+    if (r >= 0 && (size_t)r >= dn)
+        bcn_chk_fail();
+    return r;
+}
+
+static int bcn_sprintf_chk(char *b, int flag, size_t dn, const char *f, ...)
+{
+    va_list ap;
+    int r;
+    va_start(ap, f);
+    r = bcn_vsprintf_chk(b, flag, dn, f, ap);
+    va_end(ap);
+    return r;
+}
+
+static int bcn_vfprintf_chk(FILE *o, int flag, const char *f, va_list ap)
+{
+    (void)flag;
+    return vfprintf(o, f, ap);
+}
+
+static int bcn_fprintf_chk(FILE *o, int flag, const char *f, ...)
+{
+    va_list ap;
+    int r;
+    va_start(ap, f);
+    r = vfprintf(o, f, ap);
+    va_end(ap);
+    (void)flag;
+    return r;
+}
+
+static int bcn_vprintf_chk(int flag, const char *f, va_list ap)
+{
+    (void)flag;
+    return vprintf(f, ap);
+}
+
+static int bcn_printf_chk(int flag, const char *f, ...)
+{
+    va_list ap;
+    int r;
+    va_start(ap, f);
+    r = vprintf(f, ap);
+    va_end(ap);
+    (void)flag;
+    return r;
+}
+
+/* The guard of the stack protector of aarch64 Linux and of macOS: one
+ * random value, before the code of the first library runs. */
+static uintptr_t bcn_stack_guard;
+static pthread_once_t bcn_stack_guard_once = PTHREAD_ONCE_INIT;
+
+static void bcn_stack_guard_set(void)
+{
+    uintptr_t g = 0;
+    if (getrandom(&g, sizeof(g), 0) != (ssize_t)sizeof(g) || !g)
+        g = (uintptr_t)0x2f8a5c3b9d4e1067ull ^ (uintptr_t)&g;
+    bcn_stack_guard = g & ~(uintptr_t)0xff; /* a zero byte stops a string */
+}
+
+static void bcn_stack_guard_init(void)
+{
+    pthread_once(&bcn_stack_guard_once, bcn_stack_guard_set);
+}
+
+/* The ctype tables of glibc: 384 entries, from -128 to 255. */
+static unsigned short bcn_ctype_b[384];
+static int32_t bcn_ctype_lower[384], bcn_ctype_upper[384];
+static const unsigned short *bcn_ctype_b_ptr = bcn_ctype_b + 128;
+static const int32_t *bcn_ctype_lower_ptr = bcn_ctype_lower + 128;
+static const int32_t *bcn_ctype_upper_ptr = bcn_ctype_upper + 128;
+static pthread_once_t bcn_ctype_once = PTHREAD_ONCE_INIT;
+
+static void bcn_ctype_set(void)
+{
+    int c;
+    for (c = -128; c < 256; c++) {
+        int u = c & 255, k = c < 0 ? 0 : u;
+        unsigned short b = 0;
+        if (c >= 0 && c < 128) {
+            /* The bits of glibc on a little-endian CPU. */
+            b |= isupper(k) ? 0x100 : 0;
+            b |= islower(k) ? 0x200 : 0;
+            b |= isalpha(k) ? 0x400 : 0;
+            b |= isdigit(k) ? 0x800 : 0;
+            b |= isxdigit(k) ? 0x1000 : 0;
+            b |= isspace(k) ? 0x2000 : 0;
+            b |= isprint(k) ? 0x4000 : 0;
+            b |= isgraph(k) ? 0x8000 : 0;
+            b |= isblank(k) ? 0x1 : 0;
+            b |= iscntrl(k) ? 0x2 : 0;
+            b |= ispunct(k) ? 0x4 : 0;
+            b |= isalnum(k) ? 0x8 : 0;
+        }
+        bcn_ctype_b[c + 128] = b;
+        bcn_ctype_lower[c + 128] = c >= 0 && c < 128 ? tolower(c) : c;
+        bcn_ctype_upper[c + 128] = c >= 0 && c < 128 ? toupper(c) : c;
+    }
+}
+
+static const unsigned short **bcn_ctype_b_loc(void)
+{
+    pthread_once(&bcn_ctype_once, bcn_ctype_set);
+    return &bcn_ctype_b_ptr;
+}
+
+static const int32_t **bcn_ctype_tolower_loc(void)
+{
+    pthread_once(&bcn_ctype_once, bcn_ctype_set);
+    return &bcn_ctype_lower_ptr;
+}
+
+static const int32_t **bcn_ctype_toupper_loc(void)
+{
+    pthread_once(&bcn_ctype_once, bcn_ctype_set);
+    return &bcn_ctype_upper_ptr;
+}
+
+/* The flags of open() as numbers of Linux (F_GETFL). */
+static int bcn_so_linux_oflags(int h)
+{
+    int r = h & 3;
+    if (h & O_APPEND)
+        r |= 0x400;
+    if (h & O_NONBLOCK)
+        r |= 0x800;
+    return r;
+}
+
+/* fcntl() and fcntl64() of glibc and musl: the commands, the lock types
+ * and the flags of Linux. struct flock of Linux has the layout of
+ * Cosmopolitan; l_type has other numbers. */
+static int bcn_so_fcntl(int fd, int cmd, uintptr_t arg)
+{
+    struct flock *l = (struct flock *)arg, h;
+    int r;
+    switch (cmd) {
+    case 0: /* F_DUPFD */
+        r = fcntl(fd, F_DUPFD, (int)arg);
+        break;
+    case 1030: /* F_DUPFD_CLOEXEC */
+        r = fcntl(fd, F_DUPFD_CLOEXEC, (int)arg);
+        break;
+    case 1: /* F_GETFD */
+        r = fcntl(fd, F_GETFD);
+        break;
+    case 2: /* F_SETFD: FD_CLOEXEC is 1 on each system */
+        r = fcntl(fd, F_SETFD, (int)arg);
+        break;
+    case 3: /* F_GETFL */
+        r = fcntl(fd, F_GETFL);
+        if (r >= 0)
+            r = bcn_so_linux_oflags(r);
+        break;
+    case 4: /* F_SETFL */
+        r = fcntl(fd, F_SETFL, host_oflags((int)arg));
+        break;
+    case 5: /* F_GETLK */
+    case 6: /* F_SETLK */
+    case 7: /* F_SETLKW */
+        memset(&h, 0, sizeof(h));
+        switch (l->l_type) {
+        case 0:
+            h.l_type = F_RDLCK;
+            break;
+        case 1:
+            h.l_type = F_WRLCK;
+            break;
+        case 2:
+            h.l_type = F_UNLCK;
+            break;
+        default:
+            set_linux_errno(22);
+            return -1;
+        }
+        h.l_whence = l->l_whence;
+        h.l_start = l->l_start;
+        h.l_len = l->l_len;
+        h.l_pid = l->l_pid;
+        r = fcntl(fd, cmd == 5 ? F_GETLK : cmd == 6 ? F_SETLK : F_SETLKW, &h);
+        if (!r && cmd == 5) {
+            l->l_type = h.l_type == F_RDLCK ? 0 : h.l_type == F_WRLCK ? 1 : 2;
+            l->l_whence = h.l_whence;
+            l->l_start = h.l_start;
+            l->l_len = h.l_len;
+            l->l_pid = h.l_pid;
+        }
+        break;
+    default:
+        set_linux_errno(22); /* EINVAL */
+        return -1;
+    }
+    if (r < 0)
+        set_linux_errno(linux_errno(errno));
+    return r;
+}
+
+/* The mutex types of glibc and musl: NORMAL 0, RECURSIVE 1, ERRORCHECK 2. */
+static int bcn_so_mutexattr_settype(pthread_mutexattr_t *a, int type)
+{
+    switch (type) {
+    case 0: return pthread_mutexattr_settype(a, PTHREAD_MUTEX_NORMAL);
+    case 1: return pthread_mutexattr_settype(a, PTHREAD_MUTEX_RECURSIVE);
+    case 2: return pthread_mutexattr_settype(a, PTHREAD_MUTEX_ERRORCHECK);
+    case 3: return pthread_mutexattr_settype(a, PTHREAD_MUTEX_NORMAL); /* ADAPTIVE_NP */
+    default: return 22;
+    }
+}
+
+static int bcn_so_mutexattr_gettype(const pthread_mutexattr_t *a, int *type)
+{
+    int t, r = pthread_mutexattr_gettype(a, &t);
+    if (!r)
+        *type = t == PTHREAD_MUTEX_RECURSIVE ? 1 : t == PTHREAD_MUTEX_ERRORCHECK ? 2 : 0;
+    return r;
+}
+
+/* mremap(): MREMAP_MAYMOVE (1) of Linux. Outside Linux, it fails, and
+ * the code of SQLite (for example) maps the file again. */
+static void *bcn_so_mremap(void *old, size_t oldsize, size_t size, int flags, ...)
+{
+    void *r;
+    if (flags & ~1) {
+        set_linux_errno(22);
+        return MAP_FAILED;
+    }
+    r = mremap(old, oldsize, size, (flags & 1) ? MREMAP_MAYMOVE : 0);
+    if (r == MAP_FAILED)
+        set_linux_errno(linux_errno(errno));
+    return r;
+}
+
+static int bcn_so_ftruncate(int fd, int64_t size)
+{
+    int r = ftruncate(fd, size);
+    if (r < 0)
+        set_linux_errno(linux_errno(errno));
+    return r;
+}
+
+static int bcn_so_utimes(const char *path, const struct timeval tv[2])
+{
+    int r = utimes(path, tv);
+    if (r < 0)
+        set_linux_errno(linux_errno(errno));
+    return r;
+}
+
 /* The shims, by the name in the library. The names of glibc with "64"
  * have the same structures on x86_64. A NULL address is 0 for the
  * library: the frame registration of crtbegin, because the loader gives
@@ -287,17 +662,45 @@ static const struct {
     const char *name;
     void *addr;
 } bcn_so_shims[] = {
+    { "__ctype_b_loc", (void *)bcn_ctype_b_loc },
+    { "__ctype_tolower_loc", (void *)bcn_ctype_tolower_loc },
+    { "__ctype_toupper_loc", (void *)bcn_ctype_toupper_loc },
     { "__cxa_finalize", (void *)bcn_so_cxa_finalize },
     { "__deregister_frame_info", NULL },
     { "__errno_location", (void *)beam_rs___errno_location },
+    { "__fprintf_chk", (void *)bcn_fprintf_chk },
     { "__fxstat", (void *)bcn_so_fxstat },
     { "__fxstat64", (void *)bcn_so_fxstat },
     { "__fxstatat", (void *)bcn_so_fxstatat },
     { "__fxstatat64", (void *)bcn_so_fxstatat },
+    { "__isoc23_sscanf", (void *)sscanf },
+    { "__isoc23_strtol", (void *)strtol },
+    { "__isoc23_strtoll", (void *)strtoll },
+    { "__isoc23_strtoul", (void *)strtoul },
+    { "__isoc23_strtoull", (void *)strtoull },
+    { "__isoc23_vsscanf", (void *)vsscanf },
+    { "__isoc99_sscanf", (void *)sscanf },
+    { "__isoc99_vsscanf", (void *)vsscanf },
     { "__lxstat", (void *)bcn_so_lxstat },
     { "__lxstat64", (void *)bcn_so_lxstat },
+    { "__memcpy_chk", (void *)bcn_memcpy_chk },
+    { "__memmove_chk", (void *)bcn_memmove_chk },
+    { "__memset_chk", (void *)bcn_memset_chk },
+    { "__printf_chk", (void *)bcn_printf_chk },
     { "__register_frame_info", NULL },
+    { "__snprintf_chk", (void *)bcn_snprintf_chk },
+    { "__sprintf_chk", (void *)bcn_sprintf_chk },
+    { "__stack_chk_guard", (void *)&bcn_stack_guard },
+    { "__stpcpy_chk", (void *)bcn_stpcpy_chk },
+    { "__strcat_chk", (void *)bcn_strcat_chk },
+    { "__strcpy_chk", (void *)bcn_strcpy_chk },
+    { "__strncat_chk", (void *)bcn_strncat_chk },
+    { "__strncpy_chk", (void *)bcn_strncpy_chk },
     { "__tls_get_addr", (void *)bcn_tls_get_addr },
+    { "__vfprintf_chk", (void *)bcn_vfprintf_chk },
+    { "__vprintf_chk", (void *)bcn_vprintf_chk },
+    { "__vsnprintf_chk", (void *)bcn_vsnprintf_chk },
+    { "__vsprintf_chk", (void *)bcn_vsprintf_chk },
     { "__xstat", (void *)bcn_so_xstat },
     { "__xstat64", (void *)bcn_so_xstat },
     { "clock_gettime", (void *)beam_rs_clock_gettime },
@@ -306,16 +709,21 @@ static const struct {
     { "dlerror", (void *)bcn_so_dlerror },
     { "dlopen", (void *)bcn_so_dlopen },
     { "dlsym", (void *)bcn_so_dlsym },
+    { "fcntl", (void *)bcn_so_fcntl },
+    { "fcntl64", (void *)bcn_so_fcntl },
     { "fstat", (void *)beam_rs_fstat },
     { "fstat64", (void *)beam_rs_fstat },
     { "fstatat", (void *)beam_rs_fstatat },
     { "fstatat64", (void *)beam_rs_fstatat },
+    { "ftruncate", (void *)bcn_so_ftruncate },
+    { "ftruncate64", (void *)bcn_so_ftruncate },
     { "getauxval", (void *)beam_rs_getauxval },
     { "lseek64", (void *)lseek },
     { "lstat", (void *)beam_rs_lstat },
     { "lstat64", (void *)beam_rs_lstat },
     { "mmap", (void *)beam_rs_mmap },
     { "mmap64", (void *)beam_rs_mmap },
+    { "mremap", (void *)bcn_so_mremap },
     { "open", (void *)beam_rs_open },
     { "open64", (void *)beam_rs_open },
     { "openat", (void *)beam_rs_openat },
@@ -329,6 +737,8 @@ static const struct {
     { "pthread_attr_setstacksize", (void *)beam_rs_pthread_attr_setstacksize },
     { "pthread_create", (void *)beam_rs_pthread_create },
     { "pthread_getattr_np", (void *)beam_rs_pthread_getattr_np },
+    { "pthread_mutexattr_gettype", (void *)bcn_so_mutexattr_gettype },
+    { "pthread_mutexattr_settype", (void *)bcn_so_mutexattr_settype },
     { "pwrite64", (void *)pwrite },
     { "sched_getaffinity", (void *)beam_rs_sched_getaffinity },
     { "sigaltstack", (void *)bcn_so_sigaltstack },
@@ -336,6 +746,7 @@ static const struct {
     { "stat64", (void *)beam_rs_stat },
     { "statx", (void *)bcn_so_statx },
     { "syscall", (void *)beam_rs_syscall },
+    { "utimes", (void *)bcn_so_utimes },
 };
 
 /* The libraries that a NIF library can need: their functions are in the
@@ -546,6 +957,31 @@ static void *so_dlstub(void *target)
     }
     pthread_mutex_unlock(&bcn_so_dlstub_lock);
     return r;
+}
+#endif
+
+#if defined(__x86_64__)
+/* The stack protector of glibc on x86_64 reads its guard at %fs:0x28,
+ * with "mov", "sub", "xor" or "cmp". Cosmopolitan has its thread pointer
+ * at %gs:0x30 (%fs:0x30 on OpenBSD and NetBSD): on Windows, %gs:0x30 is
+ * the address of the TEB. These values stay the same in a thread, so the
+ * code reads one of them as its guard. Gives the count of the changes. */
+static size_t so_morph_guard(uint8_t *p, size_t n)
+{
+    uint8_t *end = p + n;
+    size_t k = 0;
+    for (; p + 9 <= end; p++) {
+        if (p[0] != 0x64 || (p[1] & 0xfb) != 0x48 ||
+            (p[2] != 0x8b && p[2] != 0x2b && p[2] != 0x33 && p[2] != 0x3b) || (p[3] & 0xc7) != 0x04 ||
+            p[4] != 0x25 || p[5] != 0x28 || p[6] || p[7] || p[8])
+            continue;
+        if (!IsOpenbsd() && !IsNetbsd())
+            p[0] = 0x65;
+        p[5] = 0x30;
+        p += 8;
+        k++;
+    }
+    return k;
 }
 #endif
 
@@ -772,6 +1208,7 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     int ok = 0;
 
     memset(&s, 0, sizeof(s));
+    bcn_stack_guard_init();
     s.l.lookup = lookup;
     s.l.error = error;
     s.l.errsize = errsize;
@@ -967,6 +1404,12 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
         fail(&s.l, "the stubs cannot be executable: %s", strerror(errno));
         goto out;
     }
+#endif
+
+#if defined(__x86_64__)
+    for (i = 0; i < eh->e_phnum; i++)
+        if (ph[i].p_type == BCN_PT_LOAD && (ph[i].p_flags & BCN_PF_X) && ph[i].p_filesz)
+            so_morph_guard(s.base + ph[i].p_vaddr, (size_t)ph[i].p_filesz);
 #endif
 
     /* The protection of each page: the union of the flags of its

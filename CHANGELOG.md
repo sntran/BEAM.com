@@ -19,6 +19,14 @@ notes of its release.
   rustler_precompiled gets there. Shims give the dylib the structures and
   numbers of macOS, and a panic of Rust stops at the guard of Rustler.
   See "Precompiled NIF libraries of macOS" in `docs/NIFS.md`.
+- A precompiled NIF of C loads too, from Linux (glibc) and from macOS:
+  shims give it `fcntl()` with its locks, the checked functions of
+  `_FORTIFY_SOURCE`, the guard of the stack protector, the stdio streams
+  and the malloc zones of macOS, and the variadic calls of macOS on
+  Apple silicon. The builds of exqlite 0.44.0 (SQLite) pass a test of
+  statements, a file with two connections and a lock, the WAL mode and
+  50 processes at a time. On Windows on ARM64, `BEAM_COM_NATIVE=0` loads
+  the files of Linux for x86_64.
 - beam.com uses Erlang/OTP 29.2 (ERTS 17.1.3), the newest release of
   OTP. Before, the default was OTP 29.1.2. The default Elixir stays
   1.20.5.

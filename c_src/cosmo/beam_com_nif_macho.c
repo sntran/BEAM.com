@@ -40,7 +40,14 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <malloc.h>
+#include <stdarg.h>
+#include <syslog.h>
+#include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/time.h>
 #include <libc/calls/calls.h>
 #include <libc/stdio/rand.h>
 
@@ -177,20 +184,576 @@ __asm__(".text\n"
         ".size bcm_tlv_get, .-bcm_tlv_get\n");
 #endif
 
+/*
+ * The numbers of macOS, as the code of a dylib has them. On macOS,
+ * Cosmopolitan has the same numbers, and each translation gives the value
+ * that it gets. tests/cosmo/nif_so_check.c also loads a dylib on Linux,
+ * where the numbers differ.
+ */
+
+/* errno: the number of macOS of the value of Cosmopolitan. */
+static int bcm_darwin_errno(int e)
+{
+    static const struct {
+        const errno_t *host;
+        int darwin;
+    } map[] = {
+        { &EPERM, 1 },       { &ENOENT, 2 },        { &ESRCH, 3 },         { &EINTR, 4 },
+        { &EIO, 5 },         { &ENXIO, 6 },         { &E2BIG, 7 },         { &ENOEXEC, 8 },
+        { &EBADF, 9 },       { &ECHILD, 10 },       { &EDEADLK, 11 },      { &ENOMEM, 12 },
+        { &EACCES, 13 },     { &EFAULT, 14 },       { &EBUSY, 16 },        { &EEXIST, 17 },
+        { &EXDEV, 18 },      { &ENODEV, 19 },       { &ENOTDIR, 20 },      { &EISDIR, 21 },
+        { &EINVAL, 22 },     { &ENFILE, 23 },       { &EMFILE, 24 },       { &ENOTTY, 25 },
+        { &EFBIG, 27 },      { &ENOSPC, 28 },       { &ESPIPE, 29 },       { &EROFS, 30 },
+        { &EMLINK, 31 },     { &EPIPE, 32 },        { &EDOM, 33 },         { &ERANGE, 34 },
+        { &EAGAIN, 35 },     { &EINPROGRESS, 36 },  { &ENOTSUP, 45 },      { &EADDRINUSE, 48 },
+        { &ETIMEDOUT, 60 },  { &ECONNREFUSED, 61 }, { &ELOOP, 62 },        { &ENAMETOOLONG, 63 },
+        { &ENOTEMPTY, 66 },  { &ENOLCK, 77 },       { &ENOSYS, 78 },       { &EOVERFLOW, 84 },
+    };
+    size_t i;
+    if (IsXnu())
+        return e;
+    for (i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+        if (*map[i].host == e)
+            return map[i].darwin;
+    return e;
+}
+
+/* __error(): the code reads errno just after a failed call. The value is
+ * translated once: a second read of the same value keeps it. */
+static _Thread_local int bcm_last_errno = -1;
+
+static int *bcm_error(void)
+{
+    int *e = __errno_location();
+    if (*e != bcm_last_errno)
+        bcm_last_errno = *e = bcm_darwin_errno(*e);
+    return e;
+}
+
+/* The flags of open() of macOS. */
+static int bcm_oflags(int d)
+{
+    int r;
+    if (IsXnu())
+        return d;
+    r = d & 3;
+    r |= (d & 0x4) ? O_NONBLOCK : 0;
+    r |= (d & 0x8) ? O_APPEND : 0;
+    r |= (d & 0x80) ? O_SYNC : 0;
+    r |= (d & 0x100) ? O_NOFOLLOW : 0;
+    r |= (d & 0x200) ? O_CREAT : 0;
+    r |= (d & 0x400) ? O_TRUNC : 0;
+    r |= (d & 0x800) ? O_EXCL : 0;
+    r |= (d & 0x20000) ? O_NOCTTY : 0;
+    r |= (d & 0x100000) ? O_DIRECTORY : 0;
+    r |= (d & 0x1000000) ? O_CLOEXEC : 0;
+    return r;
+}
+
+static int bcm_oflags_darwin(int h)
+{
+    int r;
+    if (IsXnu())
+        return h;
+    r = h & 3;
+    r |= (h & O_NONBLOCK) ? 0x4 : 0;
+    r |= (h & O_APPEND) ? 0x8 : 0;
+    return r;
+}
+
+#define BCM_HIDDEN __attribute__((visibility("hidden")))
+
+/* open() and openat(): on aarch64 the entries below give the mode. */
+BCM_HIDDEN int bcm_open_c(const char *path, int flags, int mode);
+BCM_HIDDEN int bcm_openat_c(int dir, const char *path, int flags, int mode);
+
+int bcm_open_c(const char *path, int flags, int mode)
+{
+    return open(path, bcm_oflags(flags), mode);
+}
+
+int bcm_openat_c(int dir, const char *path, int flags, int mode)
+{
+    return openat(dir == -2 ? AT_FDCWD : dir, path, bcm_oflags(flags), mode);
+}
+
+/* struct flock of macOS, and the lock types F_RDLCK 1, F_UNLCK 2 and
+ * F_WRLCK 3. */
+struct bcm_flock {
+    int64_t l_start, l_len;
+    int32_t l_pid;
+    int16_t l_type, l_whence;
+};
+
+BCM_HIDDEN int bcm_fcntl(int fd, int cmd, uintptr_t arg);
+
+int bcm_fcntl(int fd, int cmd, uintptr_t arg)
+{
+    struct bcm_flock *d = (struct bcm_flock *)arg;
+    struct flock h;
+    int r;
+    switch (cmd) {
+    case 0: /* F_DUPFD */
+        return fcntl(fd, F_DUPFD, (int)arg);
+    case 67: /* F_DUPFD_CLOEXEC */
+        return fcntl(fd, F_DUPFD_CLOEXEC, (int)arg);
+    case 1: /* F_GETFD */
+        return fcntl(fd, F_GETFD);
+    case 2: /* F_SETFD: FD_CLOEXEC is 1 on each system */
+        return fcntl(fd, F_SETFD, (int)arg);
+    case 3: /* F_GETFL */
+        r = fcntl(fd, F_GETFL);
+        return r < 0 ? r : bcm_oflags_darwin(r);
+    case 4: /* F_SETFL */
+        return fcntl(fd, F_SETFL, bcm_oflags((int)arg));
+    case 7: /* F_GETLK */
+    case 8: /* F_SETLK */
+    case 9: /* F_SETLKW */
+        memset(&h, 0, sizeof(h));
+        switch (d->l_type) {
+        case 1:
+            h.l_type = F_RDLCK;
+            break;
+        case 2:
+            h.l_type = F_UNLCK;
+            break;
+        case 3:
+            h.l_type = F_WRLCK;
+            break;
+        default:
+            errno = EINVAL;
+            return -1;
+        }
+        h.l_whence = d->l_whence;
+        h.l_start = d->l_start;
+        h.l_len = d->l_len;
+        h.l_pid = d->l_pid;
+        r = fcntl(fd, cmd == 7 ? F_GETLK : cmd == 8 ? F_SETLK : F_SETLKW, &h);
+        if (!r && cmd == 7) {
+            d->l_type = h.l_type == F_RDLCK ? 1 : h.l_type == F_WRLCK ? 3 : 2;
+            d->l_whence = h.l_whence;
+            d->l_start = h.l_start;
+            d->l_len = h.l_len;
+            d->l_pid = h.l_pid;
+        }
+        return r;
+    default:
+        /* For example F_FULLFSYNC and F_NOCACHE: only on macOS. */
+        if (IsXnu())
+            return fcntl(fd, cmd, arg);
+        errno = EINVAL;
+        return -1;
+    }
+}
+
+BCM_HIDDEN int bcm_ioctl(int fd, unsigned long request, void *arg);
+
+int bcm_ioctl(int fd, unsigned long request, void *arg)
+{
+    return ioctl(fd, request, arg);
+}
+
+/* mmap(): the flags of macOS. */
+static void *bcm_mmap(void *addr, size_t len, int prot, int flags, int fd, int64_t off)
+{
+    int f = flags;
+    if (!IsXnu()) {
+        f = flags & 3; /* MAP_SHARED, MAP_PRIVATE */
+        f |= (flags & 0x10) ? MAP_FIXED : 0;
+        f |= (flags & 0x40) ? MAP_NORESERVE : 0;
+        f |= (flags & 0x1000) ? MAP_ANONYMOUS : 0;
+    }
+    return mmap(addr, len, prot, f, fd, off);
+}
+
+/* struct statfs of macOS (64-bit inodes). */
+struct bcm_statfs {
+    uint32_t f_bsize;
+    int32_t f_iosize;
+    uint64_t f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+    int32_t f_fsid[2];
+    uint32_t f_owner, f_type, f_flags, f_fssubtype;
+    char f_fstypename[16], f_mntonname[1024], f_mntfromname[1024];
+    uint32_t f_flags_ext, f_reserved[7];
+};
+_Static_assert(sizeof(struct bcm_statfs) == 2168, "the struct statfs of macOS");
+
+static int bcm_statfs_out(int r, const struct statfs *h, struct bcm_statfs *d)
+{
+    if (r)
+        return r;
+    memset(d, 0, sizeof(*d));
+    d->f_bsize = (uint32_t)(h->f_frsize ? h->f_frsize : h->f_bsize);
+    d->f_iosize = (int32_t)h->f_bsize;
+    d->f_blocks = (uint64_t)h->f_blocks;
+    d->f_bfree = (uint64_t)h->f_bfree;
+    d->f_bavail = (uint64_t)h->f_bavail;
+    d->f_files = (uint64_t)h->f_files;
+    d->f_ffree = (uint64_t)h->f_ffree;
+    memcpy(d->f_fsid, &h->f_fsid, sizeof(d->f_fsid));
+    d->f_owner = h->f_owner;
+    d->f_type = (uint32_t)h->f_type;
+    d->f_flags = (uint32_t)h->f_flags;
+    memcpy(d->f_fstypename, h->f_fstypename, sizeof(d->f_fstypename) - 1);
+    return 0;
+}
+
+static int bcm_statfs(const char *path, struct bcm_statfs *d)
+{
+    struct statfs h;
+    return bcm_statfs_out(statfs(path, &h), &h, d);
+}
+
+static int bcm_fstatfs(int fd, struct bcm_statfs *d)
+{
+    struct statfs h;
+    return bcm_statfs_out(fstatfs(fd, &h), &h, d);
+}
+
+/* sysctlbyname(): the counts of CPUs and the memory, for SQLite. */
+static int bcm_sysctlbyname(const char *name, void *old, size_t *oldlen, void *new, size_t newlen)
+{
+    int64_t v;
+    size_t size;
+    (void)newlen;
+    if (new) {
+        errno = EPERM;
+        return -1;
+    }
+    if (!strcmp(name, "hw.ncpu") || !strcmp(name, "hw.activecpu") || !strcmp(name, "hw.logicalcpu") ||
+        !strcmp(name, "hw.physicalcpu") || !strcmp(name, "hw.logicalcpu_max") ||
+        !strcmp(name, "hw.physicalcpu_max")) {
+        v = sysconf(_SC_NPROCESSORS_ONLN);
+        size = 4;
+    } else if (!strcmp(name, "hw.memsize")) {
+        v = (int64_t)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE);
+        size = 8;
+    } else if (!strcmp(name, "hw.pagesize")) {
+        v = sysconf(_SC_PAGESIZE);
+        size = 8;
+    } else {
+        errno = ENOENT;
+        return -1;
+    }
+    if (!oldlen) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (old) {
+        if (*oldlen < size) {
+            if (*oldlen != 4) {
+                errno = ENOMEM;
+                return -1;
+            }
+            size = 4;
+        }
+        if (size == 4) {
+            int32_t w = (int32_t)v;
+            memcpy(old, &w, 4);
+        } else {
+            memcpy(old, &v, 8);
+        }
+    }
+    *oldlen = size;
+    return 0;
+}
+
+/* confstr(): the folders of macOS (_CS_DARWIN_USER_TEMP_DIR) are not
+ * known; SQLite then reads TMPDIR. */
+static size_t bcm_confstr(int name, char *buf, size_t len)
+{
+    (void)name, (void)buf, (void)len;
+    errno = EINVAL;
+    return 0;
+}
+
+/* gethostuuid(): a fixed id, for the lock proxies of SQLite. */
+static int bcm_gethostuuid(unsigned char id[16], const struct timespec *wait)
+{
+    (void)wait;
+    memset(id, 0, 16);
+    return 0;
+}
+
+/* fsctl(): not supported. */
+static int bcm_fsctl(const char *path, unsigned long request, void *data, unsigned options)
+{
+    (void)path, (void)request, (void)data, (void)options;
+    errno = ENOTSUP;
+    return -1;
+}
+
+static void bcm_srandomdev(void)
+{
+    unsigned seed = 0;
+    if (getrandom(&seed, sizeof(seed), 0) != (ssize_t)sizeof(seed))
+        seed = (unsigned)time(NULL) ^ (unsigned)getpid();
+    srandom(seed);
+}
+
+/* The zones of malloc of macOS: one zone, the heap of the program. The
+ * code of SQLite calls the function size of its zone. On aarch64, each
+ * function of the zone is a stub (bcn_so_tramp). */
+struct bcm_zone {
+    void *reserved1, *reserved2;
+    size_t (*size)(struct bcm_zone *, const void *);
+    void *(*malloc)(struct bcm_zone *, size_t);
+    void *(*calloc)(struct bcm_zone *, size_t, size_t);
+    void *(*valloc)(struct bcm_zone *, size_t);
+    void (*free)(struct bcm_zone *, void *);
+    void *(*realloc)(struct bcm_zone *, void *, size_t);
+    void (*destroy)(struct bcm_zone *);
+    const char *zone_name;
+    void *more[16];
+};
+static struct bcm_zone bcm_zone;
+static pthread_once_t bcm_zone_once = PTHREAD_ONCE_INIT;
+
+static size_t bcm_zone_size(struct bcm_zone *z, const void *p)
+{
+    (void)z;
+    return p ? malloc_usable_size((void *)p) : 0;
+}
+
+static void *bcm_zone_malloc(struct bcm_zone *z, size_t n)
+{
+    (void)z;
+    return malloc(n);
+}
+
+static void *bcm_zone_calloc(struct bcm_zone *z, size_t n, size_t k)
+{
+    (void)z;
+    return calloc(n, k);
+}
+
+static void bcm_zone_free(struct bcm_zone *z, void *p)
+{
+    (void)z;
+    free(p);
+}
+
+static void *bcm_zone_realloc(struct bcm_zone *z, void *p, size_t n)
+{
+    (void)z;
+    return realloc(p, n);
+}
+
+static void *bcm_zone_fn(void *f)
+{
 #if defined(__aarch64__)
-/* open() of macOS: a variadic function, and the code of macOS for aarch64
- * gives the variadic arguments on the stack. The mode is the first one.
- * On x86_64, the code of macOS gives them as the code of Linux does. */
-int bcm_open(const char *path, int flags, ...);
+    return so_dlstub(f);
+#else
+    return f;
+#endif
+}
+
+static void bcm_zone_set(void)
+{
+    bcm_zone.size = (size_t(*)(struct bcm_zone *, const void *))bcm_zone_fn((void *)bcm_zone_size);
+    bcm_zone.malloc = (void *(*)(struct bcm_zone *, size_t))bcm_zone_fn((void *)bcm_zone_malloc);
+    bcm_zone.calloc = (void *(*)(struct bcm_zone *, size_t, size_t))bcm_zone_fn((void *)bcm_zone_calloc);
+    bcm_zone.free = (void (*)(struct bcm_zone *, void *))bcm_zone_fn((void *)bcm_zone_free);
+    bcm_zone.realloc = (void *(*)(struct bcm_zone *, void *, size_t))bcm_zone_fn((void *)bcm_zone_realloc);
+    bcm_zone.zone_name = "DefaultMallocZone";
+}
+
+static struct bcm_zone *bcm_default_zone(void)
+{
+    pthread_once(&bcm_zone_once, bcm_zone_set);
+    return &bcm_zone;
+}
+
+static struct bcm_zone *bcm_create_zone(size_t start, unsigned flags)
+{
+    (void)start, (void)flags;
+    return bcm_default_zone();
+}
+
+static void bcm_zone_name(struct bcm_zone *z, const char *name)
+{
+    (void)z, (void)name;
+}
+
+static size_t bcm_malloc_size(const void *p)
+{
+    return bcm_zone_size(NULL, p);
+}
+
+static size_t bcm_malloc_good_size(size_t n)
+{
+    return n;
+}
+
+#if defined(__aarch64__)
+/*
+ * The variadic arguments of the code of macOS for aarch64 are on the
+ * stack, 8 bytes each, and its va_list is the address of the next one. A
+ * va_list of AAPCS64 with no register arguments left reads them from that
+ * address. bcn_so_tramp copies 256 bytes of these arguments.
+ */
+typedef struct {
+    void *stack, *gr_top, *vr_top;
+    int gr_offs, vr_offs;
+} bcm_va_t;
+_Static_assert(sizeof(bcm_va_t) == sizeof(va_list), "the va_list of AAPCS64");
+#define BCM_VA(ap, p)                                                                              \
+    do {                                                                                           \
+        bcm_va_t v_ = { (p), NULL, NULL, 0, 0 };                                                   \
+        memcpy(&(ap), &v_, sizeof(ap));                                                            \
+    } while (0)
+
+/* The functions of ERTS, by their names in the program. */
+extern uint64_t bcm_make_tuple_from_array(void *env, const uint64_t *a, unsigned n)
+    __asm__("enif_make_tuple_from_array");
+extern uint64_t bcm_make_list_from_array(void *env, const uint64_t *a, unsigned n)
+    __asm__("enif_make_list_from_array");
+extern int bcm_enif_vsnprintf_erts(char *b, size_t n, const char *f, va_list ap) __asm__("enif_vsnprintf");
+extern int bcm_enif_vfprintf_erts(FILE *o, const char *f, va_list ap) __asm__("enif_vfprintf");
+
+/* Each function takes the address of the variadic arguments, or the
+ * va_list of macOS, as its last argument. */
+BCM_HIDDEN int bcm_vprintf(const char *f, void *p);
+BCM_HIDDEN int bcm_vfprintf(FILE *o, const char *f, void *p);
+BCM_HIDDEN int bcm_vsprintf(char *b, const char *f, void *p);
+BCM_HIDDEN int bcm_vsnprintf(char *b, size_t n, const char *f, void *p);
+BCM_HIDDEN int bcm_vdprintf(int fd, const char *f, void *p);
+BCM_HIDDEN int bcm_vasprintf(char **b, const char *f, void *p);
+BCM_HIDDEN int bcm_vsscanf(const char *s, const char *f, void *p);
+BCM_HIDDEN void bcm_vsyslog(int pri, const char *f, void *p);
+BCM_HIDDEN int bcm_vsnprintf_chk(char *b, size_t n, int flag, size_t dn, const char *f, void *p);
+BCM_HIDDEN int bcm_vsprintf_chk(char *b, int flag, size_t dn, const char *f, void *p);
+BCM_HIDDEN uint64_t bcm_make_tuple(void *env, unsigned n, uint64_t *p);
+BCM_HIDDEN uint64_t bcm_make_list(void *env, unsigned n, uint64_t *p);
+BCM_HIDDEN int bcm_enif_vfprintf(FILE *o, const char *f, void *p);
+BCM_HIDDEN int bcm_enif_vsnprintf(char *b, size_t n, const char *f, void *p);
+
+int bcm_vprintf(const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    return vprintf(f, ap);
+}
+
+int bcm_vfprintf(FILE *o, const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    return vfprintf(o, f, ap);
+}
+
+int bcm_vsprintf(char *b, const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    return vsprintf(b, f, ap);
+}
+
+int bcm_vsnprintf(char *b, size_t n, const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    return vsnprintf(b, n, f, ap);
+}
+
+int bcm_vdprintf(int fd, const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    return vdprintf(fd, f, ap);
+}
+
+int bcm_vasprintf(char **b, const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    return vasprintf(b, f, ap);
+}
+
+int bcm_vsscanf(const char *s, const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    return vsscanf(s, f, ap);
+}
+
+void bcm_vsyslog(int pri, const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    vsyslog(pri, f, ap);
+}
+
+int bcm_vsnprintf_chk(char *b, size_t n, int flag, size_t dn, const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    return bcn_vsnprintf_chk(b, n, flag, dn, f, ap);
+}
+
+int bcm_vsprintf_chk(char *b, int flag, size_t dn, const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    return bcn_vsprintf_chk(b, flag, dn, f, ap);
+}
+
+uint64_t bcm_make_tuple(void *env, unsigned n, uint64_t *p)
+{
+    return bcm_make_tuple_from_array(env, p, n);
+}
+
+uint64_t bcm_make_list(void *env, unsigned n, uint64_t *p)
+{
+    return bcm_make_list_from_array(env, p, n);
+}
+
+int bcm_enif_vfprintf(FILE *o, const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    return bcm_enif_vfprintf_erts(o, f, ap);
+}
+
+int bcm_enif_vsnprintf(char *b, size_t n, const char *f, void *p)
+{
+    va_list ap;
+    BCM_VA(ap, p);
+    return bcm_enif_vsnprintf_erts(b, n, f, ap);
+}
+
+/* The entries of the variadic functions: the address of the variadic
+ * arguments (sp) goes into the register after the fixed arguments, or
+ * the first variadic argument goes there. */
+#define BCM_VA_ENTRY(NAME, INSN, TARGET)                                                           \
+    ".globl " NAME "\n.hidden " NAME "\n.type " NAME ",@function\n" NAME ":\n\t" INSN            \
+    "\n\tb " TARGET "\n.size " NAME ", .-" NAME "\n"
+void bcm_e_printf(void), bcm_e_fprintf(void), bcm_e_sprintf(void), bcm_e_snprintf(void);
+void bcm_e_dprintf(void), bcm_e_asprintf(void), bcm_e_sscanf(void), bcm_e_syslog(void);
+void bcm_e_snprintf_chk(void), bcm_e_sprintf_chk(void), bcm_e_fcntl(void), bcm_e_ioctl(void);
+void bcm_e_open(void), bcm_e_openat(void), bcm_e_make_tuple(void), bcm_e_make_list(void);
+void bcm_e_enif_fprintf(void), bcm_e_enif_snprintf(void);
 __asm__(".text\n"
         ".balign 16\n"
-        ".globl bcm_open\n"
-        ".hidden bcm_open\n"
-        ".type bcm_open,@function\n"
-        "bcm_open:\n"
-        "\tldr w2, [sp]\n"
-        "\tb open\n"
-        ".size bcm_open, .-bcm_open\n");
+        BCM_VA_ENTRY("bcm_e_printf", "mov x1, sp", "bcm_vprintf")
+        BCM_VA_ENTRY("bcm_e_fprintf", "mov x2, sp", "bcm_vfprintf")
+        BCM_VA_ENTRY("bcm_e_sprintf", "mov x2, sp", "bcm_vsprintf")
+        BCM_VA_ENTRY("bcm_e_snprintf", "mov x3, sp", "bcm_vsnprintf")
+        BCM_VA_ENTRY("bcm_e_dprintf", "mov x2, sp", "bcm_vdprintf")
+        BCM_VA_ENTRY("bcm_e_asprintf", "mov x2, sp", "bcm_vasprintf")
+        BCM_VA_ENTRY("bcm_e_sscanf", "mov x2, sp", "bcm_vsscanf")
+        BCM_VA_ENTRY("bcm_e_syslog", "mov x2, sp", "bcm_vsyslog")
+        BCM_VA_ENTRY("bcm_e_snprintf_chk", "mov x5, sp", "bcm_vsnprintf_chk")
+        BCM_VA_ENTRY("bcm_e_sprintf_chk", "mov x4, sp", "bcm_vsprintf_chk")
+        BCM_VA_ENTRY("bcm_e_fcntl", "ldr x2, [sp]", "bcm_fcntl")
+        BCM_VA_ENTRY("bcm_e_ioctl", "ldr x2, [sp]", "bcm_ioctl")
+        BCM_VA_ENTRY("bcm_e_open", "ldr w2, [sp]", "bcm_open_c")
+        BCM_VA_ENTRY("bcm_e_openat", "ldr w3, [sp]", "bcm_openat_c")
+        BCM_VA_ENTRY("bcm_e_make_tuple", "mov x2, sp", "bcm_make_tuple")
+        BCM_VA_ENTRY("bcm_e_make_list", "mov x2, sp", "bcm_make_list")
+        BCM_VA_ENTRY("bcm_e_enif_fprintf", "mov x2, sp", "bcm_enif_vfprintf")
+        BCM_VA_ENTRY("bcm_e_enif_snprintf", "mov x3, sp", "bcm_enif_vsnprintf"));
 #endif
 
 /* struct stat of macOS (64-bit inodes). */
@@ -251,10 +814,12 @@ static int bcm_lstat(const char *path, struct bcm_stat *d)
     return bcm_stat_out(lstat(path, &h), &h, d);
 }
 
-/* fstatat(): AT_FDCWD is -2 on macOS. */
+/* fstatat(): AT_FDCWD is -2, and AT_SYMLINK_NOFOLLOW is 0x20, on macOS. */
 static int bcm_fstatat(int dir, const char *path, struct bcm_stat *d, int flags)
 {
     struct stat h;
+    if (!IsXnu())
+        flags = (flags & 0x20) ? AT_SYMLINK_NOFOLLOW : 0;
     return bcm_stat_out(fstatat(dir == -2 ? AT_FDCWD : dir, path, &h, flags), &h, d);
 }
 
@@ -680,7 +1245,21 @@ static const struct {
     void *addr;
 } bcm_shims[] = {
     { "CCRandomGenerateBytes", (void *)bcm_random },
-    { "__error", (void *)__errno_location },
+    { "__error", (void *)bcm_error },
+    { "__memcpy_chk", (void *)bcn_memcpy_chk },
+    { "__memmove_chk", (void *)bcn_memmove_chk },
+    { "__memset_chk", (void *)bcn_memset_chk },
+    { "__stack_chk_guard", (void *)&bcn_stack_guard },
+    { "__stderrp", (void *)&stderr },
+    { "__stdinp", (void *)&stdin },
+    { "__stdoutp", (void *)&stdout },
+    { "__stpcpy_chk", (void *)bcn_stpcpy_chk },
+    { "__strcat_chk", (void *)bcn_strcat_chk },
+    { "__strcpy_chk", (void *)bcn_strcpy_chk },
+    { "__strlcat_chk", (void *)bcn_strlcat_chk },
+    { "__strlcpy_chk", (void *)bcn_strlcpy_chk },
+    { "__strncat_chk", (void *)bcn_strncat_chk },
+    { "__strncpy_chk", (void *)bcn_strncpy_chk },
     { "_dyld_get_image_header", (void *)bcm_image_null },
     { "_dyld_get_image_name", (void *)bcm_image_null },
     { "_dyld_get_image_vmaddr_slide", (void *)bcm_image_slide },
@@ -689,6 +1268,7 @@ static const struct {
     { "_tlv_atexit", (void *)bcm_tlv_atexit },
     { "bzero", (void *)bcm_bzero },
     { "closedir", (void *)bcm_closedir },
+    { "confstr", (void *)bcm_confstr },
     { "dispatch_release", (void *)bcm_release },
     { "dispatch_semaphore_create", (void *)bcm_sem_create },
     { "dispatch_semaphore_signal", (void *)bcm_sem_signal },
@@ -698,12 +1278,65 @@ static const struct {
     { "dlopen", (void *)bcn_so_dlopen },
     { "dlsym", (void *)bcm_dlsym },
     { "dyld_stub_binder", (void *)bcm_stub_binder },
+    { "flock", (void *)flock },
+    { "fsctl", (void *)bcm_fsctl },
     { "fstat", (void *)bcm_fstat },
     { "fstatat", (void *)bcm_fstatat },
+    { "fstatfs", (void *)bcm_fstatfs },
+    { "futimes", (void *)futimes },
+    { "gethostuuid", (void *)bcm_gethostuuid },
     { "lstat", (void *)bcm_lstat },
+    { "malloc_create_zone", (void *)bcm_create_zone },
+    { "malloc_default_zone", (void *)bcm_default_zone },
+    { "malloc_good_size", (void *)bcm_malloc_good_size },
+    { "malloc_set_zone_name", (void *)bcm_zone_name },
+    { "malloc_size", (void *)bcm_malloc_size },
+    { "malloc_zone_calloc", (void *)bcm_zone_calloc },
+    { "malloc_zone_free", (void *)bcm_zone_free },
+    { "malloc_zone_malloc", (void *)bcm_zone_malloc },
+    { "malloc_zone_realloc", (void *)bcm_zone_realloc },
+    { "mmap", (void *)bcm_mmap },
 #if defined(__aarch64__)
-    { "open", (void *)bcm_open },
+    { "__snprintf_chk", (void *)bcm_e_snprintf_chk },
+    { "__sprintf_chk", (void *)bcm_e_sprintf_chk },
+    { "__vsnprintf_chk", (void *)bcm_vsnprintf_chk },
+    { "__vsprintf_chk", (void *)bcm_vsprintf_chk },
+    { "asprintf", (void *)bcm_e_asprintf },
+    { "dprintf", (void *)bcm_e_dprintf },
+    { "enif_fprintf", (void *)bcm_e_enif_fprintf },
+    { "enif_make_list", (void *)bcm_e_make_list },
+    { "enif_make_tuple", (void *)bcm_e_make_tuple },
+    { "enif_snprintf", (void *)bcm_e_enif_snprintf },
+    { "enif_vfprintf", (void *)bcm_enif_vfprintf },
+    { "enif_vsnprintf", (void *)bcm_enif_vsnprintf },
+    { "fcntl", (void *)bcm_e_fcntl },
+    { "fprintf", (void *)bcm_e_fprintf },
+    { "ioctl", (void *)bcm_e_ioctl },
+    { "open", (void *)bcm_e_open },
+    { "openat", (void *)bcm_e_openat },
+    { "printf", (void *)bcm_e_printf },
+    { "snprintf", (void *)bcm_e_snprintf },
+    { "sprintf", (void *)bcm_e_sprintf },
+    { "sscanf", (void *)bcm_e_sscanf },
+    { "syslog", (void *)bcm_e_syslog },
+    { "vasprintf", (void *)bcm_vasprintf },
+    { "vdprintf", (void *)bcm_vdprintf },
+    { "vfprintf", (void *)bcm_vfprintf },
+    { "vprintf", (void *)bcm_vprintf },
+    { "vsnprintf", (void *)bcm_vsnprintf },
+    { "vsprintf", (void *)bcm_vsprintf },
+    { "vsscanf", (void *)bcm_vsscanf },
+    { "vsyslog", (void *)bcm_vsyslog },
+#else
+    { "__snprintf_chk", (void *)bcn_snprintf_chk },
+    { "__sprintf_chk", (void *)bcn_sprintf_chk },
+    { "__vsnprintf_chk", (void *)bcn_vsnprintf_chk },
+    { "__vsprintf_chk", (void *)bcn_vsprintf_chk },
+    { "fcntl", (void *)bcm_fcntl },
+    { "open", (void *)bcm_open_c },
+    { "openat", (void *)bcm_openat_c },
 #endif
+    { "pread", (void *)pread },
     { "pthread_cond_broadcast", (void *)bcm_cond_broadcast },
     { "pthread_cond_destroy", (void *)bcm_cond_destroy },
     { "pthread_cond_signal", (void *)bcm_cond_signal },
@@ -718,28 +1351,32 @@ static const struct {
     { "pthread_mutexattr_settype", (void *)bcm_mutexattr_settype },
     { "pthread_setname_np", (void *)bcm_setname },
     { "pthread_threadid_np", (void *)bcm_threadid },
+    { "pwrite", (void *)pwrite },
+    { "random", (void *)random },
     { "readdir", (void *)bcm_readdir },
     { "readdir_r", (void *)bcm_readdir_r },
     { "sigaltstack", (void *)bcm_sigaltstack },
+    { "srandomdev", (void *)bcm_srandomdev },
     { "stat", (void *)bcm_stat },
+    { "statfs", (void *)bcm_statfs },
     { "sysconf", (void *)bcm_sysconf },
+    { "sysctlbyname", (void *)bcm_sysctlbyname },
+    { "utimes", (void *)utimes },
 };
 
 #if defined(__aarch64__)
-/* The functions with variadic arguments or a va_list: the code of macOS
- * for aarch64 gives them in another form. A dylib that needs one of them
- * does not load there. open() has a shim. */
+/* The functions with variadic arguments or a va_list that have no entry
+ * above: the code of macOS for aarch64 gives these arguments in another
+ * form. A dylib that needs one of them does not load there. */
 static const char *const bcm_variadic[] = {
-    "asprintf", "dprintf", "err", "errx", "execl", "execle", "execlp", "fcntl", "fprintf",
-    "fscanf", "ioctl", "openat", "printf", "scanf", "snprintf", "sprintf", "sscanf", "syslog",
-    "vasprintf", "vdprintf", "verr", "verrx", "vfprintf", "vfscanf", "vprintf", "vscanf",
-    "vsnprintf", "vsprintf", "vsscanf", "vsyslog", "vwarn", "vwarnx", "warn", "warnx",
+    "err", "errx", "execl", "execle", "execlp", "fscanf", "scanf", "verr", "verrx",
+    "vfscanf", "vscanf", "vwarn", "vwarnx", "warn", "warnx",
 };
 #else
 /* The functions of x86_64 with a structure of 32-bit inodes: the code of
  * macOS for x86_64 names the functions of 64-bit inodes NAME$INODE64. */
 static const char *const bcm_inode32[] = {
-    "fstat", "fstatat", "lstat", "readdir", "readdir_r", "stat",
+    "fstat", "fstatat", "fstatfs", "lstat", "readdir", "readdir_r", "stat", "statfs",
 };
 #endif
 
@@ -1653,6 +2290,7 @@ struct bcn_module *bcn_load_macho(const uint8_t *bytes, size_t size, bcn_lookup_
         free(m);
         return NULL;
     }
+    bcn_stack_guard_init();
     s->l.lookup = lookup;
     s->l.error = error;
     s->l.errsize = errsize;

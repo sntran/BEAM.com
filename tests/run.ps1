@@ -413,6 +413,20 @@ if (Test-Path "examples") {
     foreach ($abi in @("musl", "gnu", "darwin")) {
         Check "beam.com" '(?m)^so_check: (compile and load in [0-9]+ ms: ok|[a-z]+: .*: skip)@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", $abi, (Join-Path $Dir "so-$abi")) -Net
     }
+    # A precompiled NIF of C from Hex: the x86_64 build of exqlite 0.44.0
+    # (SQLite) for glibc, with the shims of the C library. On arm64 the
+    # program skips it.
+    foreach ($sq in @("linux", "darwin")) {
+        Check "beam.com" '(?m)^exqlite_check: (compile and load in [0-9]+ ms: ok|[a-z]+: .*: skip)@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", $sq, (Join-Path $Dir "exqlite-$sq")) -Net
+    }
+    if ($arm64) {
+        # BEAM_COM_NATIVE=0: the x86_64 half, under the emulation of
+        # Windows, loads the x86_64 files of Linux (docs/NIFS.md).
+        $env:BEAM_COM_NATIVE = "0"
+        Check "beam.com" '(?m)^so_check: compile and load in [0-9]+ ms: ok@@(?m)^so_check: 50 processes at a time: ok@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", "gnu", (Join-Path $Dir "so-x64-gnu")) -Net
+        Check "beam.com" '(?m)^exqlite_check: compile and load in [0-9]+ ms: ok@@(?m)^exqlite_check: the WAL mode: ok@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "linux", (Join-Path $Dir "exqlite-x64")) -Net
+        Remove-Item Env:BEAM_COM_NATIVE
+    }
     # 100 timers of 1 ms take less than 800 ms, not 1.5 s (C67).
     Check "beam.com" '(?m)^timer_check: 100 calls of timer:sleep\(1\) in [0-9]+ ms: ok@@(?m)^timer_check: 100 waits of receive after 1 in [0-9]+ ms: ok@@(?m)^timer_check: ok' @("tests/programs/timer_check.erl", "--", "800")
     # The removal of a directory with a file fails at once (C68).

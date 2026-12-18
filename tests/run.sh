@@ -738,6 +738,24 @@ if [ -d examples ]; then
                 tests/programs/so_check.erl -- "$abi" "$dir/so-$abi"
         fi
     done
+    # A precompiled NIF of C from Hex: the builds of exqlite 0.44.0
+    # (SQLite) for glibc, on x86_64 on each system and on aarch64 on
+    # Linux, and for macOS of the CPU. They need the shims of the C library
+    # (beam_com_nif_so.c, beam_com_nif_macho.c).
+    for sq in linux darwin; do
+        case $sq:$os-$(uname -m) in
+        linux:*-amd64|linux:*-x86_64|linux:linux-aarch64|linux:linux-arm64) sq_run=1 ;;
+        darwin:darwin-arm64|darwin:darwin-x86_64) sq_run=1 ;;
+        *) sq_run= ;;
+        esac
+        if [ -n "$sq_run" ]; then
+            net_check beam.com '^exqlite_check: compile and load in [0-9]* ms: ok$@@^exqlite_check: 1000 rows with bindings, and an aggregate: ok$@@^exqlite_check: the rows in chunks of 100: ok$@@^exqlite_check: serialize and deserialize [0-9]* bytes: ok$@@^exqlite_check: two connections of a file and its lock: ok$@@^exqlite_check: the WAL mode: ok$@@^exqlite_check: 50 processes at a time: ok$@@^exqlite_check: an error gives its message: ok$@@^exqlite_check: ok$' \
+                tests/programs/exqlite_check.erl -- "$sq" "$dir/exqlite-$sq"
+        else
+            check beam.com '^exqlite_check: [a-z]*: .*: skip$@@^exqlite_check: ok$' \
+                tests/programs/exqlite_check.erl -- "$sq" "$dir/exqlite-$sq"
+        fi
+    done
     # Short timers (C67). No limit here: OpenBSD and NetBSD have a timer
     # of 10 ms. tests/run.ps1 gives a limit on Windows.
     check beam.com '^timer_check: ok$' tests/programs/timer_check.erl

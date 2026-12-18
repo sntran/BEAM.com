@@ -403,6 +403,17 @@ of the library into the C library goes to `beam.com`.
   `poll()` and `sigaltstack()`. The Rust objects of the store use the same
   shims (`c_src/rust/cosmo_rust.c`). A weak name that the program does not
   have is 0.
+- A NIF of C needs more of the C library. Shims give it `fcntl()` with
+  the commands and the locks of Linux, the mutex types of Linux,
+  `mremap()`, `utimes()`, the ctype tables of glibc, the `__isoc99_` and
+  `__isoc23_` names, and the checked functions of `_FORTIFY_SOURCE`
+  (`__memcpy_chk`, `__snprintf_chk`, and others). A buffer that is too
+  small for a checked function stops the program, as in glibc.
+- The stack protector: on aarch64 the guard is `__stack_chk_guard`, one
+  random value. On x86_64, glibc reads its guard at `%fs:0x28`, where
+  Cosmopolitan has no value. The loader changes each such read to a read
+  of the thread pointer of Cosmopolitan (`%gs:0x30`, or `%fs:0x30` on
+  OpenBSD and NetBSD), a value that stays the same in a thread.
 - The thread-local data gets a part of the static TLS area, as the data
   of a native NIF object does. The library reaches it with
   `__tls_get_addr`.
@@ -427,7 +438,8 @@ The limits:
   or WebAssembly.
 - The library can need only the C library, `libm`, `libpthread`,
   `libdl`, `librt` and `libgcc_s`. A NIF of C++ that needs
-  `libstdc++.so.6` does not load.
+  `libstdc++.so.6` does not load. A name that the table and the shims do
+  not have stops the load, and the error names it.
 - The relocations: on x86_64 `R_X86_64_RELATIVE`, `GLOB_DAT`,
   `JUMP_SLOT`, `64`, `DTPMOD64` and `DTPOFF64`; on aarch64
   `R_AARCH64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `ABS64`, `TLSDESC`,
@@ -439,15 +451,23 @@ The limits:
   of [`UPSTREAM.md`](UPSTREAM.md)). On Linux and on Windows, that is the
   shared object of Linux. On macOS, it is the dylib of macOS (below). On
   the BSD systems, it is a file of that system, which does not load. On
-  a BSD system, set `TARGET_OS=linux` and `TARGET_ABI=gnu` (or `musl`) in
-  the environment of `mix compile`: `rustler_precompiled` then gets the
-  shared object of Linux for x86_64.
+  a BSD system, set `TARGET_ARCH=x86_64`, `TARGET_OS=linux` and
+  `TARGET_ABI=gnu` in the environment of `mix compile`: both packages
+  then get the shared object of Linux for x86_64.
+- On Windows on ARM64, the native aarch64 half gets the file of Linux for
+  aarch64, which does not load there (`x18`). Set `BEAM_COM_NATIVE=0`:
+  the x86_64 half runs under the emulation of Windows, and it loads the
+  file of Linux for x86_64 ([`PLATFORMS.md`](PLATFORMS.md)).
 
 `tests/programs/so_check.erl` loads the builds of rusty_csv 0.5.0 of the
 CPU for musl and glibc from its release, with the checksums of the
 package, and
 calls the NIF: a parse, a parallel parse (the threads of Rust), the
 streaming parser (a resource), and 50 processes at a time.
+`tests/programs/exqlite_check.erl` loads the build of exqlite 0.44.0 (a
+NIF of C with SQLite) for glibc, and uses it: a database in memory,
+statements with bindings, a file with two connections and a lock, the
+WAL mode, serialize, and 50 processes at a time.
 `tests/cosmo/nif_so_check.c` loads a library with no ERTS and writes the
 functions of its `nif_init`; with `-n`, it writes each name that the
 library needs and that the program does not have.
@@ -468,13 +488,23 @@ does:
 - Each import comes from shims for the structures and the numbers of
   macOS that differ from Cosmopolitan, else from the table of the
   program (`beam_com_nif_syms.c`). The shims are for `struct stat`,
-  `struct dirent`, `stack_t`, the keys of `sysconf()`, the mutex types,
-  the static initializers of a mutex and of a condition variable, the
-  variadic `open()` of aarch64, the semaphores of libdispatch, and
-  `CCRandomGenerateBytes()`. On macOS, the numbers of `errno` and the
-  flags of `open()` and `mmap()` in Cosmopolitan are the numbers of
-  macOS, so they need no shim. A suffix of a name, such as `$INODE64` or
-  `$NOCANCEL` of x86_64, names the variant that macOS uses today.
+  `struct dirent`, `struct statfs`, `struct flock` of `fcntl()`,
+  `stack_t`, the keys of `sysconf()`, the mutex types, the static
+  initializers of a mutex and of a condition variable, the semaphores of
+  libdispatch, the zones of malloc, `sysctlbyname()`,
+  `CCRandomGenerateBytes()`, the streams of stdio (`__stderrp`), the
+  guard of the stack protector, and the checked functions of
+  `_FORTIFY_SOURCE`. On macOS, the numbers of `errno` and the flags of
+  `open()` and `mmap()` in Cosmopolitan are the numbers of macOS. A
+  suffix of a name, such as `$INODE64` or `$NOCANCEL` of x86_64, names
+  the variant that macOS uses today.
+- On aarch64, the code of macOS gives the variadic arguments of a call on
+  the stack, and its `va_list` is the address of the next one. An entry
+  of the loader gives such a call its arguments in the form of
+  Cosmopolitan: for `open()`, `fcntl()`, `ioctl()`, the printf functions,
+  `sscanf()`, `syslog()`, and `enif_make_tuple()`, `enif_make_list()`,
+  `enif_fprintf()` and `enif_snprintf()` of ERTS. The trampoline copies
+  256 bytes of these arguments: 32 at most.
 - On aarch64, each call into the program goes through the stubs and the
   trampoline of the shared objects of Linux on aarch64 (above). On macOS,
   the trampoline reads the thread pointer of the program from its copy
@@ -494,25 +524,22 @@ The limits:
 
 - macOS only.
 - The dylib can need only `libSystem.B.dylib` and `libiconv.2.dylib`.
-- On aarch64, a function with variadic arguments or a `va_list` other
-  than `open()` (for example `printf()` or `fcntl()`) does not load,
-  because the code of macOS for aarch64 gives these arguments on the
-  stack.
+- On aarch64, a variadic function with no entry of the loader (for
+  example `execl()`, `fscanf()` or `warn()`) does not load.
 - On x86_64, a function of 32-bit inodes (for example `stat` with no
   `$INODE64`) does not load.
 - The chained fixups load with the pointer formats `DYLD_CHAINED_PTR_64`
   and `DYLD_CHAINED_PTR_64_OFFSET`. The formats of arm64e do not load.
-- A NIF of C can need functions that the table of the program does not
-  have yet: for example the checked functions of `_FORTIFY_SOURCE`
-  (`__memcpy_chk`), `__stack_chk_guard`, and the streams of stdio
-  (`__stderrp`). Such a dylib does not load, and the error names the
-  function. The same is true for a shared object of Linux from glibc.
+- A name that the table and the shims do not have stops the load, and
+  the error names it.
 - The destructors of the thread-local variables do not run when a
   thread stops.
 
 `tests/programs/so_check.erl` with the ABI `darwin` loads the build of
 rusty_csv 0.5.0 for macOS and the CPU, on macOS, with the same checks as
-for Linux. `tests/cosmo/nif_so_check.c` also loads a dylib of macOS for
+for Linux. `tests/programs/exqlite_check.erl` with the OS `darwin` loads
+the build of exqlite 0.44.0 for macOS and the CPU, with the same checks
+as for Linux. `tests/cosmo/nif_so_check.c` also loads a dylib of macOS for
 its CPU on each system: on Linux, the dylib of rusty_csv runs its
 initializers and gives its 24 functions. `tests/cosmo/macho_probe.c` is
 a small NIF of macOS: `ld64.lld` links it with chained fixups, and
