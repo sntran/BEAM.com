@@ -2,7 +2,8 @@
 %% libraries of Linux" and "Precompiled NIF libraries of macOS"): the NIF
 %% of exqlite 0.44.0 (SQLite), as elixir_make gets it. OS linux: the
 %% shared object of glibc for the CPU, on x86_64 on each system and on
-%% aarch64 on Linux. OS darwin: the dylib of macOS for the CPU, on macOS.
+%% aarch64 on Linux and Windows. OS darwin: the dylib of macOS for the
+%% CPU, on macOS.
 %%
 %%   beam.com tests/programs/exqlite_check.erl -- linux|darwin DIR
 %%
@@ -61,7 +62,8 @@ main([Os, Dir]) when Os =:= "linux"; Os =:= "darwin" ->
 
 target("linux", "x86_64", _) -> {ok, "x86_64-linux-gnu"};
 target("linux", "aarch64", {unix, linux}) -> {ok, "aarch64-linux-gnu"};
-target("linux", _, _) -> {skip, "the code of aarch64 for Linux runs only on Linux"};
+target("linux", "aarch64", {unix, windows}) -> {ok, "aarch64-linux-gnu"};
+target("linux", _, _) -> {skip, "the code of aarch64 for Linux runs only on Linux and Windows"};
 target("darwin", Cpu, {unix, darwin}) -> {ok, Cpu ++ "-apple-darwin"};
 target("darwin", _, _) -> {skip, "the dylib of macOS runs only on macOS"}.
 
@@ -79,9 +81,9 @@ run(Target, Dir) ->
     {module, ?M} = code:load_binary(?M, "sqlite3_nix.erl", module(filename:rootname(Copy))),
     check("compile and load in ~b ms", [erlang:monotonic_time(millisecond) - T0], true),
     memory_db(),
-    File = filename:join(Dir, "check.db"),
+    File = db_path(filename:join(Dir, "check.db")),
     file_db(File),
-    wal_db(filename:join(wal_dir(Dir), "wal.db")),
+    wal_db(db_path(filename:join(wal_dir(Dir), "wal.db"))),
     many(File),
     {ok, Db} = ?M:open(<<":memory:">>, ?RW),
     Error = ?M:prepare(Db, <<"selec 1">>),
@@ -150,11 +152,18 @@ file_db(File) ->
     check("two connections of a file and its lock", [],
           element(1, Locked) =:= error andalso Free =:= ok andalso Sum =:= {row, [2]}).
 
+%% The path of a database for SQLite. On Windows, its Unix VFS takes
+%% "D:\a\b" as a relative path: the path of Cosmopolitan is "/D/a/b".
+db_path([D, $: | Rest]) when (D >= $A andalso D =< $Z) orelse (D >= $a andalso D =< $z) ->
+    [$/, D | [case C of $\\ -> $/; _ -> C end || C <- Rest]];
+db_path(File) ->
+    File.
+
 %% The WAL needs a shared mapping of a file, which the shared folder of a
 %% VM can refuse, as a network file system does (the documentation of
 %% SQLite). The database of the WAL goes into a folder of the system.
 wal_dir(Dir) ->
-    Tmps = [T || V <- ["TMPDIR", "TEMP", "TMP"], (T = os:getenv(V)) =/= false] ++ ["/tmp"],
+    Tmps = [T || T <- [os:getenv(V) || V <- ["TMPDIR", "TEMP", "TMP"]], T =/= false] ++ ["/tmp"],
     case [T || T <- Tmps, filelib:is_dir(T)] of
         [Tmp | _] ->
             Wal = filename:join(Tmp, "exqlite_check-" ++ os:getpid()),

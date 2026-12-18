@@ -137,7 +137,8 @@ WAMR 2.4.5, emsdk 6.0.10).
 - Native NIF libraries for each platform (`cosmo_dlopen`): they break
   "build once", and the calling conventions and exported symbols make
   them fragile. Two exceptions: the precompiled NIF library of Linux for
-  x86_64 runs on each x86_64 system of `beam.com`, and `beam.com` loads
+  x86_64 runs on each x86_64 system of `beam.com` (for aarch64: on Linux
+  and Windows), and `beam.com` loads
   the precompiled NIF library of macOS itself, with no `dlopen()`
   (`docs/NIFS.md`, "Precompiled NIF libraries of Linux" and "Precompiled
   NIF libraries of macOS").

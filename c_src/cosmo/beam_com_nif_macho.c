@@ -155,7 +155,8 @@ __asm__(".text\n"
         "bcm_tlv_get:\n"
         "\tadrp x16, bcn_so_tp_kind\n"
         "\tldr w16, [x16, #:lo12:bcn_so_tp_kind]\n"
-        "\tcbnz w16, 1f\n"
+        "\tsub w16, w16, #1\n" /* kind 1: XNU; the flags stay */
+        "\tcbz w16, 1f\n"
         "\tmrs x16, tpidr_el0\n"
         "\thint #0x7f\n" /* fixupobj keeps this mrs */
         "\tb 2f\n"
@@ -2436,7 +2437,7 @@ struct bcn_module *bcn_load_macho(const uint8_t *bytes, size_t size, bcn_lookup_
         }
     }
 #if defined(__aarch64__)
-    bcn_so_tp_kind = IsXnu() ? 1 : 0;
+    bcn_so_tp_kind = so_tp_kind();
     s->stubs = m->data;
 #endif
 

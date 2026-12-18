@@ -2,7 +2,7 @@
 %% libraries"): the library of rusty_csv 0.5.0 for the CPU, as
 %% rustler_precompiled gets it. ABI musl or gnu: the shared object of
 %% Linux, which beam.com loads with c_src/cosmo/beam_com_nif_so.c on
-%% x86_64 on each system, and on aarch64 on Linux. ABI darwin: the dylib of
+%% x86_64 on each system, and on aarch64 on Linux and Windows. ABI darwin: the dylib of
 %% macOS for the CPU, which beam.com loads with
 %% c_src/cosmo/beam_com_nif_macho.c on macOS.
 %%
@@ -52,10 +52,10 @@ main([Abi, Dir]) when Abi =:= "musl"; Abi =:= "gnu" ->
     case {erlang:system_info(system_architecture), os:type()} of
         {"x86_64" ++ _, _} ->
             run("x86_64", Abi, Dir);
-        {"aarch64" ++ _, {unix, linux}} ->
+        {"aarch64" ++ _, {unix, Os}} when Os =:= linux; Os =:= windows ->
             run("aarch64", Abi, Dir);
         _ ->
-            skip(Abi, "the code of aarch64 for Linux runs only on Linux")
+            skip(Abi, "the code of aarch64 for Linux runs only on Linux and Windows")
     end;
 main(["darwin", Dir]) ->
     case {erlang:system_info(system_architecture), os:type()} of

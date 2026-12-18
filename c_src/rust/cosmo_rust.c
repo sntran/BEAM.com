@@ -183,7 +183,9 @@ int beam_rs_pthread_create(pthread_t *t, void *attr, void *(*fn)(void *), void *
   return linux_errno(pthread_create(t, attr ? unbox(attr) : NULL, fn, arg));
 }
 
-/* open() and openat(): the flags of Linux. */
+/* open() and openat(): the flags of Linux. O_DIRECTORY and O_NOFOLLOW
+ * have other values on aarch64, where 0x10000 is O_DIRECT and 0x20000 is
+ * O_LARGEFILE. */
 static int host_oflags(int f) {
   int r = f & 3; /* O_RDONLY, O_WRONLY, O_RDWR */
   if (f & 0x40) r |= O_CREAT;
@@ -191,8 +193,13 @@ static int host_oflags(int f) {
   if (f & 0x200) r |= O_TRUNC;
   if (f & 0x400) r |= O_APPEND;
   if (f & 0x800) r |= O_NONBLOCK;
+#if defined(__aarch64__)
+  if (f & 0x4000) r |= O_DIRECTORY;
+  if (f & 0x8000) r |= O_NOFOLLOW;
+#else
   if (f & 0x10000) r |= O_DIRECTORY;
   if (f & 0x20000) r |= O_NOFOLLOW;
+#endif
   if (f & 0x80000) r |= O_CLOEXEC;
   return r;
 }

@@ -12,7 +12,7 @@ of NIF itself:
 - A precompiled NIF library of Linux: the `.so` file that a package on
   Hex gives for musl or glibc (rustler_precompiled, elixir_make).
   `beam.com` loads it on each x86_64 system, also on macOS and Windows,
-  and on Linux on aarch64. See "Precompiled NIF libraries of Linux"
+  and on Linux and Windows on aarch64. See "Precompiled NIF libraries of Linux"
   below.
 - A precompiled NIF library of macOS: the Mach-O dylib that a package on
   Hex gives for `aarch64-apple-darwin` or `x86_64-apple-darwin`, with the
@@ -27,7 +27,7 @@ it looks for these files, in this order:
 1. `PATH.x86_64.o` or `PATH.aarch64.o` (the CPU of the computer): a
    native NIF object.
 2. `PATH.so`, when it is a shared object of Linux for the CPU (on
-   aarch64: only on Linux), or, on macOS, a dylib of macOS for the CPU. A
+   aarch64: only on Linux and Windows), or, on macOS, a dylib of macOS for the CPU. A
    `PATH.so` of another kind goes to the next step.
 3. `PATH.x86_64.aot` or `PATH.aarch64.aot`: an AOT file, a WebAssembly
    module compiled to machine code. It runs at almost the speed of a
@@ -386,7 +386,7 @@ WebAssembly cannot do this.
 Many packages on Hex give their NIF as a shared object of Linux for each
 CPU, for musl and for glibc (rustler_precompiled, elixir_make).
 `beam.com` loads such a file as it is: on x86_64 on each system (Linux,
-macOS, Windows, and the BSDs), and on aarch64 on Linux. The code of the
+macOS, Windows, and the BSDs), and on aarch64 on Linux and Windows. The code of the
 library has the calling convention of System V (x86_64) or AAPCS64
 (aarch64), as the code of `beam.com` has on each system, and each call
 of the library into the C library goes to `beam.com`.
@@ -428,14 +428,36 @@ of the library into the C library goes to `beam.com`.
   register that a call keeps. The library reaches its thread-local data
   with TLS descriptors and `tpidr_el0`. The trampoline has the CFI of a
   usual frame, so libunwind goes through it.
+- On Windows on ARM64, `x18` holds the address of the TEB of the thread,
+  and each call of Windows reads it. The code of a library of Linux can
+  change `x18`. So each function of the library that the program calls
+  goes through an enter stub and `bcn_so_enter`: `nif_init`, the NIF
+  functions of the entry, `load`, `upgrade` and `unload`, the
+  constructors, and the functions that the library gives to
+  `enif_open_resource_type()`, `enif_open_resource_type_x()`,
+  `enif_init_resource_type()`, `enif_schedule_nif()`,
+  `enif_thread_create()`, `enif_set_option()`, `pthread_create()`,
+  `pthread_once()`, `pthread_key_create()`, `atexit()`, `__cxa_atexit()`,
+  `__cxa_thread_atexit_impl()`, `qsort()`, `bsearch()`,
+  `dl_iterate_phdr()` and `signal()`. The enter stub keeps `x18` in its
+  frame, keeps the `x18` of the thread in a TLS slot, and puts `x28` in
+  `tpidr_el0`, which Windows keeps for each thread. The trampoline of a
+  call into the program then gives `x18` its value from the slot.
+  Cosmopolitan sends a signal to a thread only while the thread runs the
+  code of the program, so no signal comes while `x18` holds a value of
+  the library.
 
 The limits:
 
-- On aarch64, Linux only. The code of aarch64 for Linux uses `x18` as a
-  usual register (the aarch64 build of rusty_csv 0.5.0 writes it 253
-  times), and macOS and Windows reserve `x18`: the system can change it
-  at any time. On macOS and Windows on aarch64, use a native NIF object
-  or WebAssembly.
+- On aarch64, Linux and Windows only. The code of aarch64 for Linux uses
+  `x18` as a usual register (the aarch64 build of rusty_csv 0.5.0 writes
+  it 253 times), and macOS can change `x18` at any time. On macOS, use
+  the dylib of macOS (below), a native NIF object, or WebAssembly.
+- On Windows on ARM64, a function of the library that the program gets
+  in another way does not go through an enter stub: a function in
+  `sigaction()`, `nftw()`, `pthread_atfork()`, or a structure. A call of
+  the program to such a function can find a value of the library in
+  `x18`.
 - The library can need only the C library, `libm`, `libpthread`,
   `libdl`, `librt` and `libgcc_s`. A NIF of C++ that needs
   `libstdc++.so.6` does not load. A name that the table and the shims do
@@ -455,9 +477,13 @@ The limits:
   `TARGET_ABI=gnu` in the environment of `mix compile`: both packages
   then get the shared object of Linux for x86_64.
 - On Windows on ARM64, the native aarch64 half gets the file of Linux for
-  aarch64, which does not load there (`x18`). Set `BEAM_COM_NATIVE=0`:
-  the x86_64 half runs under the emulation of Windows, and it loads the
-  file of Linux for x86_64 ([`PLATFORMS.md`](PLATFORMS.md)).
+  aarch64, and it loads it. With `BEAM_COM_NATIVE=0`, the x86_64 half
+  runs under the emulation of Windows, and it loads the file of Linux for
+  x86_64 ([`PLATFORMS.md`](PLATFORMS.md)).
+- A NIF of C for Linux on Windows takes paths in the form of
+  Cosmopolitan: `/C/Users/me/db.sqlite`, not `C:\Users\me\db.sqlite`.
+  SQLite of Linux takes a path with no `/` at the start as a relative
+  path.
 
 `tests/programs/so_check.erl` loads the builds of rusty_csv 0.5.0 of the
 CPU for musl and glibc from its release, with the checksums of the
@@ -468,6 +494,10 @@ streaming parser (a resource), and 50 processes at a time.
 NIF of C with SQLite) for glibc, and uses it: a database in memory,
 statements with bindings, a file with two connections and a lock, the
 WAL mode, serialize, and 50 processes at a time.
+`tests/programs/so_probe_check.erl` loads `tests/cosmo/so_probe.c`, a
+small NIF library of Linux for aarch64 that puts other values in `x18`
+and `x28`, and calls each kind of function above. `tests/cosmo/nif_so_check.c -w`
+checks the same stubs on Linux, with a value in `x18`.
 `tests/cosmo/nif_so_check.c` loads a library with no ERTS and writes the
 functions of its `nif_init`; with `-n`, it writes each name that the
 library needs and that the program does not have.

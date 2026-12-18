@@ -413,17 +413,26 @@ if (Test-Path "examples") {
     # The socket NIF (C79, O31): TCP, UDP, the select messages, options,
     # and gen_tcp and gen_udp with {inet_backend, socket}.
     Check "beam.com" '(?m)^socket_check: open and close: ok@@(?m)^socket_check: tcp: connect, send and recv: ok@@(?m)^socket_check: nowait: the select messages of accept and recv: ok@@(?m)^socket_check: udp: sendto and recvfrom: ok@@(?m)^socket_check: msg: sendmsg and recvmsg: ok@@(?m)^socket_check: msg: the control message of recvttl: ok@@(?m)^socket_check: msg: sendmsg with a control message, .*: ok@@(?m)^socket_check: options: each value reads back: ok@@(?m)^socket_check: options: type: ok@@(?m)^socket_check: gen_tcp with inet_backend socket: ok@@(?m)^socket_check: gen_udp with inet_backend socket: ok@@(?m)^socket_check: ok' @("tests/programs/socket_check.erl")
-    # A precompiled NIF library from Hex (beam_com_nif_so.c): the x86_64
-    # builds of rusty_csv 0.5.0 for musl and glibc. On arm64 the program
-    # skips them. It skips the build for macOS on each Windows.
-    foreach ($abi in @("musl", "gnu", "darwin")) {
-        Check "beam.com" '(?m)^so_check: (compile and load in [0-9]+ ms: ok|[a-z]+: .*: skip)@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", $abi, (Join-Path $Dir "so-$abi")) -Net
+    # A precompiled NIF library from Hex (beam_com_nif_so.c): the builds
+    # of rusty_csv 0.5.0 for musl and glibc, for the CPU of the process.
+    # On arm64, the stubs of the loader keep x18 (the TEB). The program
+    # skips the build for macOS on each Windows.
+    foreach ($abi in @("musl", "gnu")) {
+        Check "beam.com" '(?m)^so_check: compile and load in [0-9]+ ms: ok@@(?m)^so_check: parse_string_parallel, 200000 rows: ok@@(?m)^so_check: 50 processes at a time: ok@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", $abi, (Join-Path $Dir "so-$abi")) -Net
     }
-    # A precompiled NIF of C from Hex: the x86_64 build of exqlite 0.44.0
-    # (SQLite) for glibc, with the shims of the C library. On arm64 the
-    # program skips it.
-    foreach ($sq in @("linux", "darwin")) {
-        Check "beam.com" '(?m)^exqlite_check: (compile and load in [0-9]+ ms: ok|[a-z]+: .*: skip)@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", $sq, (Join-Path $Dir "exqlite-$sq")) -Net
+    Check "beam.com" '(?m)^so_check: darwin: .*: skip@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", "darwin", (Join-Path $Dir "so-darwin"))
+    # A precompiled NIF of C from Hex: the build of exqlite 0.44.0
+    # (SQLite) for glibc and the CPU, with the shims of the C library.
+    Check "beam.com" '(?m)^exqlite_check: compile and load in [0-9]+ ms: ok@@(?m)^exqlite_check: two connections of a file and its lock: ok@@(?m)^exqlite_check: the WAL mode: ok@@(?m)^exqlite_check: 50 processes at a time: ok@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "linux", (Join-Path $Dir "exqlite-linux")) -Net
+    Check "beam.com" '(?m)^exqlite_check: darwin: .*: skip@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "darwin", (Join-Path $Dir "exqlite-darwin"))
+    # The registers x18 and x28 of a NIF library of Linux for aarch64
+    # (tests/cosmo/so_probe.c, from build.yml). The x86_64 half skips it.
+    if ((Test-Path (Join-Path $Dir "so_probe.so")) -or (Skip "so_probe.so: not in $Dir")) {
+        if ($arm64) {
+            Check "beam.com" '(?m)^so_probe_check: 1000 calls of the program: ok@@(?m)^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok@@(?m)^so_probe_check: qsort of 10000 integers: ok@@(?m)^so_probe_check: 1000 resources and their destructors: ok@@(?m)^so_probe_check: 1000 calls through enif_schedule_nif: ok@@(?m)^so_probe_check: 8 threads of enif_thread_create: ok@@(?m)^so_probe_check: 50 processes at a time: ok@@(?m)^so_probe_check: ok' @("tests/programs/so_probe_check.erl", "--", $Dir)
+        } else {
+            Check "beam.com" '(?m)^so_probe_check: aarch64: .*: skip@@(?m)^so_probe_check: ok' @("tests/programs/so_probe_check.erl", "--", $Dir)
+        }
     }
     if ($arm64) {
         # BEAM_COM_NATIVE=0: the x86_64 half, under the emulation of

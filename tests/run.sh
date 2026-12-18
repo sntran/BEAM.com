@@ -738,6 +738,20 @@ if [ -d examples ]; then
                 tests/programs/so_check.erl -- "$abi" "$dir/so-$abi"
         fi
     done
+    # The registers x18 and x28 of a NIF library of Linux for aarch64
+    # (tests/cosmo/so_probe.c, from build.yml), on aarch64 on Linux.
+    if [ -f "$dir/so_probe.so" ]; then
+        case $os-$(uname -m) in
+        linux-aarch64|linux-arm64)
+            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
+                tests/programs/so_probe_check.erl -- "$dir"
+            ;;
+        *)
+            check beam.com '^so_probe_check: aarch64: .*: skip$@@^so_probe_check: ok$' \
+                tests/programs/so_probe_check.erl -- "$dir"
+            ;;
+        esac
+    fi
     # A precompiled NIF of C from Hex: the builds of exqlite 0.44.0
     # (SQLite) for glibc, on x86_64 on each system and on aarch64 on
     # Linux, and for macOS of the CPU. They need the shims of the C library

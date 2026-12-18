@@ -82,8 +82,9 @@ started 3 times faster (see "Windows on ARM64" in
   native half shows a fault.
 - `erlang:system_info(system_architecture)` starts with `aarch64` in
   the native half and with `x86_64` under the emulation.
-- The native half loads the `aarch64` file of a native NIF object and
-  of an AOT file of WebAssembly ([`NIFS.md`](NIFS.md)).
+- The native half loads the `aarch64` file of a native NIF object, of a
+  precompiled NIF library of Linux, and of an AOT file of WebAssembly
+  ([`NIFS.md`](NIFS.md)).
 - A Phoenix build uses the x64 programs of `tailwind` and `esbuild` for
   Windows. They run under the emulation.
 - In the aarch64 code of a native NIF object, `IsWindows()` of
@@ -119,7 +120,8 @@ give the rule the file of your app, build a native file with `--target`
   (Cosmopolitan cannot make them). The native NIFs are the static NIFs
   in `beam.com` (`crypto`, `asn1`, `wasm`, `esqlite`, and the Elixir
   packages `exqlite`, `bcrypt_elixir` and `argon2_elixir`). Other NIF
-  libraries work as WebAssembly files ([`NIFS.md`](NIFS.md)).
+  libraries work as WebAssembly files, or as the precompiled NIF
+  libraries of Linux and macOS of a package ([`NIFS.md`](NIFS.md)).
 - WebAssembly: the interpreter, and AOT files of WAMR (no JIT), WASI
   preview 1 only, no SIMD, no threads, and no component model yet.
 - Distributed Erlang is tested on Linux, macOS and the BSDs, not on

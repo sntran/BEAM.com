@@ -8,8 +8,10 @@ notes of its release.
 - `erlang:load_nif/2` loads a precompiled NIF library of Linux: the
   `.so` file that a package on Hex gives for musl or glibc
   (rustler_precompiled, elixir_make). On x86_64, the same file runs on
-  Linux, macOS, Windows and the BSDs. On aarch64, it runs on Linux: the
-  code of aarch64 for Linux uses `x18`, which macOS and Windows reserve.
+  Linux, macOS, Windows and the BSDs. On aarch64, it runs on Linux and on
+  Windows: on Windows, stubs keep `x18`, the TEB of the thread, at each
+  call between the library and beam.com. The code of aarch64 for Linux
+  uses `x18`, which macOS can change at any time.
   The precompiled builds of rusty_csv 0.5.0 pass a test of parses,
   threads, a resource and 50 processes at a time. See "Precompiled NIF
   libraries of Linux" in `docs/NIFS.md`.
@@ -27,6 +29,10 @@ notes of its release.
   statements, a file with two connections and a lock, the WAL mode and
   50 processes at a time. On Windows on ARM64, `BEAM_COM_NATIVE=0` loads
   the files of Linux for x86_64.
+- The shims of `open()` of the Rust objects and of the libraries of
+  Linux use the numbers of aarch64 for `O_DIRECTORY` and `O_NOFOLLOW`.
+  Before, `O_NOFOLLOW` of a library for aarch64 had no effect, and
+  `O_DIRECT` became `O_DIRECTORY`.
 - beam.com uses Erlang/OTP 29.2 (ERTS 17.1.3), the newest release of
   OTP. Before, the default was OTP 29.1.2. The default Elixir stays
   1.20.5.

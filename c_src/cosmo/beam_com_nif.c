@@ -2409,6 +2409,8 @@ static ErlNifEntry *native_open(const char *path, char *error, size_t size)
     }
     if (nif_debug)
         fprintf(stderr, "nif_native: %s\n", file);
+    if (kind == 1)
+        return (ErlNifEntry *)bcn_so_nif_entry(fn, error, size);
     return ((ErlNifEntry * (*)(void)) fn)();
 next:
     return wasm_open ? wasm_open(path, error, size) : NULL;

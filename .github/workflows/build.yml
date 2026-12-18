@@ -239,6 +239,10 @@ jobs:
           build/cosmocc/bin/cosmocc -mcosmo -O2 -o build/win_arm64_regs.com \
             tests/programs/win_arm64/regs.c
           zip -qj build/win_arm64_regs.com build/ape-arm64.exe
+          # A NIF library of Linux for aarch64 that changes x18 and x28
+          # (tests/cosmo/so_probe.c): tests/run.sh and tests/run.ps1 load it.
+          build/cosmocc/bin/aarch64-linux-cosmo-gcc -O2 -fPIC -shared -nostdlib -nostdinc \
+            -o build/so_probe.so tests/cosmo/so_probe.c
 
       - name: Upload the check of the pipe writes
         if: matrix.out == 'beam.com'
@@ -252,6 +256,7 @@ jobs:
             build/zipexec_check.com
             build/win_arm64_check.com
             build/win_arm64_regs.com
+            build/so_probe.so
             build/ape-arm64.exe
           if-no-files-found: error
 

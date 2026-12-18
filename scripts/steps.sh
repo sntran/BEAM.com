@@ -2436,6 +2436,27 @@ step_test() {
         cosmocc -O2 -I"$ERL_TOP/erts/emulator/beam" \
             -c "$ROOT/tests/cosmo/nif_so_enif.c" -o "$BUILD/nif_so_enif.o"
         cosmoc++ -o "$BUILD/nif_so_check.com" "$BUILD/nif_so_check.o" "$BUILD/nif_so_enif.o"
+        # A NIF library of Linux for aarch64 that changes x18 and x28
+        # (tests/cosmo/so_probe.c), in the mode of Windows of the loader:
+        # x18 stays the value of the program. On an aarch64 Linux host,
+        # or with qemu-aarch64.
+        "$bin/aarch64-linux-cosmo-gcc" -O2 -fPIC -shared -nostdlib -nostdinc \
+            -o "$BUILD/so_probe.so" "$ROOT/tests/cosmo/so_probe.c"
+        case $(uname -s)-$(uname -m) in
+        Linux-aarch64|Linux-arm64) probe_run="$BUILD/nif_so_check.com" ;;
+        *)
+            qemu=$(command -v qemu-aarch64-static || command -v qemu-aarch64 || true)
+            probe_run=${qemu:+$qemu $BUILD/nif_so_check.aarch64.elf}
+            ;;
+        esac
+        if [ -n "$probe_run" ]; then
+            log "Checking the registers of a NIF library of Linux for aarch64"
+            $probe_run -w -c regs "$BUILD/so_probe.so" | tee "$BUILD/test.out"
+            grep -q ': regs: 0x5eed5eed5eed5eed$' "$BUILD/test.out"
+            grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+        else
+            log "Skipping the check of the registers of aarch64: no aarch64 host or qemu-aarch64"
+        fi
         # A small NIF of macOS with chained fixups (tests/cosmo/macho_probe.c)
         # for the loader of dylibs (c_src/cosmo/beam_com_nif_macho.c), when
         # the host has clang and ld64.lld. The check loads it with the CPU of

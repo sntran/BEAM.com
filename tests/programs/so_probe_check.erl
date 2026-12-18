@@ -1,0 +1,112 @@
+%% The probe of the registers of a precompiled NIF library of Linux for
+%% aarch64 (tests/cosmo/so_probe.c): each function of the library puts
+%% other values in x18 and x28 before it returns, and before its calls of
+%% beam.com. On Windows on ARM64, x18 holds the address of the TEB, so the
+%% loader (c_src/cosmo/beam_com_nif_so.c) must give it back at each call of
+%% the program and at each return to it. On Linux, the same checks run with
+%% the normal stubs.
+%%
+%%   beam.com tests/programs/so_probe_check.erl -- DIR
+%%
+%% DIR has so_probe.so (build.yml builds it). The program makes the module
+%% so_probe with the functions of the NIF and calls them: calls of the
+%% program, threads of pthread_create() with a key destructor and
+%% pthread_once(), qsort() with a function of the library, resources with
+%% a destructor, enif_schedule_nif(), threads of enif_thread_create(), and
+%% 50 processes at a time.
+%%
+%% Each line ends with "ok" (or "skip" on a system that cannot run the
+%% library), and the last line is "so_probe_check: ok".
+-module(so_probe_check).
+-export([main/1]).
+
+-define(M, so_probe).
+
+funcs() ->
+    [{regs, 0}, {threads, 1}, {sort, 1}, {resource, 0}, {dtors, 0}, {schedule, 1},
+     {enif_thread, 1}].
+
+main([Dir]) ->
+    case {erlang:system_info(system_architecture), os:type()} of
+        {"aarch64" ++ _, {unix, Os}} when Os =:= linux; Os =:= windows ->
+            run(Dir);
+        _ ->
+            io:format("so_probe_check: aarch64: the library is for aarch64 on Linux "
+                      "and Windows: skip~n"),
+            io:format("so_probe_check: ok~n")
+    end.
+
+run(Dir) ->
+    Lib = filename:join(Dir, "so_probe"),
+    {module, ?M} = code:load_binary(?M, "so_probe.erl", module(Lib)),
+    check("load", [], true),
+    check("1000 calls of the program", [],
+          lists:usort([?M:regs() || _ <- lists:seq(1, 1000)]) =:= [ok]),
+    {16, Dtors, Onces} = ?M:threads(16),
+    check("16 threads, ~b key destructors, ~b call of pthread_once", [Dtors, Onces],
+          Dtors =:= 16 andalso Onces =:= 1),
+    L = [rand:uniform(1000000) || _ <- lists:seq(1, 10000)],
+    check("qsort of 10000 integers", [], ?M:sort(L) =:= lists:sort(L)),
+    resources(1000),
+    check("1000 calls through enif_schedule_nif", [], ?M:schedule(1000) =:= 1000),
+    check("8 threads of enif_thread_create", [], ?M:enif_thread(8) =:= 8),
+    Self = self(),
+    Pids = [spawn(fun() ->
+                          R = [?M:regs() || _ <- lists:seq(1, 100)],
+                          S = ?M:sort([3, 1, 2]),
+                          T = ?M:schedule(100),
+                          Self ! {done, {lists:usort(R), S, T}}
+                  end) || _ <- lists:seq(1, 50)],
+    Rs = [receive {done, R} -> R after 120000 -> timeout end || _ <- Pids],
+    check("50 processes at a time", [], lists:usort(Rs) =:= [{[ok], [1, 2, 3], 100}]),
+    io:format("so_probe_check: ok~n").
+
+%% N resources: the garbage collection of the process runs their
+%% destructors.
+resources(N) ->
+    Before = ?M:dtors(),
+    Self = self(),
+    Pid = spawn(fun() ->
+                        _ = [?M:resource() || _ <- lists:seq(1, N)],
+                        Self ! made
+                end),
+    receive made -> ok after 60000 -> exit(timeout) end,
+    Ref = monitor(process, Pid),
+    receive {'DOWN', Ref, process, Pid, _} -> ok after 60000 -> exit(timeout) end,
+    erlang:garbage_collect(),
+    check("~b resources and their destructors", [N], wait_dtors(Before + N, 500)).
+
+wait_dtors(Want, 0) ->
+    ?M:dtors() >= Want;
+wait_dtors(Want, Tries) ->
+    case ?M:dtors() >= Want of
+        true -> true;
+        false -> timer:sleep(10), wait_dtors(Want, Tries - 1)
+    end.
+
+check(What, Args, true) ->
+    io:format("so_probe_check: " ++ What ++ ": ok~n", Args);
+check(What, Args, false) ->
+    io:format("so_probe_check: " ++ What ++ ": FAIL~n", Args),
+    halt(1).
+
+%% The module: a stub for each NIF function, and on_load with
+%% erlang:load_nif/2. LIB has no ".so": beam.com tries LIB.so.
+module(Lib) ->
+    Fs = funcs(),
+    Src = ["-module(so_probe).\n",
+           "-export([", lists:join(",", [io_lib:format("~s/~b", [N, A]) || {N, A} <- Fs]), "]).\n",
+           "-on_load(init/0).\n",
+           io_lib:format("init() -> erlang:load_nif(~p, 0).~n", [Lib]),
+           [io_lib:format("~s(~s) -> erlang:nif_error(not_loaded).~n",
+                          [N, lists:join(",", ["_" || _ <- lists:seq(1, A)])])
+            || {N, A} <- Fs]],
+    {ok, Toks, _} = erl_scan:string(lists:flatten(io_lib:format("~s", [Src]))),
+    {ok, _, Bin} = compile:forms(forms(Toks, [], [])),
+    Bin.
+
+forms([], [], Acc) -> lists:reverse(Acc);
+forms([{dot, _} = D | T], Cur, Acc) ->
+    {ok, F} = erl_parse:parse_form(lists:reverse([D | Cur])),
+    forms(T, [], [F | Acc]);
+forms([H | T], Cur, Acc) -> forms(T, [H | Cur], Acc).
