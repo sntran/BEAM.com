@@ -540,6 +540,11 @@ The limits:
   libraries do not have stops the load too, and the error names it.
 - A NIF of C++ needs its `libstdc++.so.6` in its folder: beam.com has
   no libstdc++.
+- On x86_64, the default source of `std::random_device` is the
+  instruction `RDRAND` when the CPU has it. Under the x86_64 emulation of
+  Windows on ARM64 (`BEAM_COM_NATIVE=0`), `RDRAND` failed, and
+  `std::random_device` gave the exception "random_device: rdrand
+  failed". The sources `"getentropy"` and `"arc4random"` work there.
 - The relocations: on x86_64 `R_X86_64_RELATIVE`, `GLOB_DAT`,
   `JUMP_SLOT`, `64`, `DTPMOD64` and `DTPOFF64`; on aarch64
   `R_AARCH64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `ABS64`, `TLSDESC`,

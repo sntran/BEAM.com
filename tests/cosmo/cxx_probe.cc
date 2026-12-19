@@ -6,7 +6,7 @@
  * and gives libstdc++ the names of glibc that it needs.
  *
  * cxx() gives one bit for each part of libstdc++ that works, 32767 for
- * all. With no ERTS (tests/cosmo/nif_so_check.c -c cxx), it gives the
+ * all. An exception of a part gives 0 for that part. With no ERTS (tests/cosmo/nif_so_check.c -c cxx), it gives the
  * same value as an integer:
  *
  *   1      strings, a vector and std::to_string()
@@ -22,7 +22,8 @@
  *   1024   std::filesystem, with space(), in a new folder of the current
  *          folder
  *   2048   std::format() and std::to_chars() of a double
- *   4096   std::cout, std::chrono and std::random_device
+ *   4096   std::cout, std::chrono, and std::random_device of
+ *          getentropy() and arc4random()
  *   8192   std::float128_t: std::from_chars(), std::to_chars() and a
  *          comparison (__float128 on x86_64, long double on aarch64)
  *   16384  std::locale(""), a named locale and std::locale("C"): the
@@ -217,9 +218,11 @@ int misc()
     std::cout << "cxx_probe: std::cout" << std::endl;
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     auto t1 = std::chrono::steady_clock::now();
-    std::random_device rd;
-    unsigned a = rd(), b = rd(), c = rd();
-    return t1 > t0 && std::cout.good() && !(a == b && b == c);
+    // The sources of the loader: the default source of x86_64 is RDRAND,
+    // which failed under the x86_64 emulation of Windows on ARM64.
+    std::random_device e("getentropy"), r("arc4random");
+    unsigned a = e(), b = e(), c = r(), d = r();
+    return t1 > t0 && std::cout.good() && !(a == b && c == d);
 }
 
 int float128()
@@ -265,9 +268,16 @@ term cxx(void *env, int, const term *)
                          condition, thread_locals, regex,             wide,          far_exception,
                          filesystem, format,       misc,              float128,      locales };
     int bits = 0;
-    for (unsigned i = 0; i < sizeof parts / sizeof parts[0]; i++)
-        if (parts[i]())
+    for (unsigned i = 0; i < sizeof parts / sizeof parts[0]; i++) {
+        int ok = 0;
+        try {
+            ok = parts[i]();
+        } catch (...) {
+            // The bit of the part stays 0.
+        }
+        if (ok)
             bits |= 1 << i;
+    }
     return env ? enif_make_int(env, bits) : (term)bits;
 }
 
