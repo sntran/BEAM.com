@@ -409,6 +409,17 @@ of the library into the C library goes to `beam.com`.
   `__isoc23_` names, and the checked functions of `_FORTIFY_SOURCE`
   (`__memcpy_chk`, `__snprintf_chk`, and others). A buffer that is too
   small for a checked function stops the program, as in glibc.
+- The signals have the numbers, the flags and the sets of Linux in
+  `sigaction()`, `signal()`, `raise()`, `kill()`, `pthread_sigmask()`,
+  `sigemptyset()`, `sigfillset()` and `sigaddset()`: Cosmopolitan has
+  other numbers for some signals on some systems. A handler of the
+  library gets the number of Linux, and the `siginfo_t` and the context
+  of Cosmopolitan. `nftw()` gives its callback the `struct stat` and the
+  types of Linux (`FTW_F` is 0 on Linux and 1 in Cosmopolitan).
+- `setjmp()` and `longjmp()`, also with the names of glibc (`_setjmp`,
+  `__sigsetjmp`, `__longjmp_chk`). On aarch64, the library gets its own
+  copies, with no stub: a `longjmp()` through the trampoline (below)
+  returns to a frame that the stack has used again.
 - The stack protector: on aarch64 the guard is `__stack_chk_guard`, one
   random value. On x86_64, glibc reads its guard at `%fs:0x28`, where
   Cosmopolitan has no value. The loader changes each such read to a read
@@ -444,16 +455,24 @@ of the library into the C library goes to `beam.com`.
   constructors, and the functions that the library gives to
   `enif_open_resource_type()`, `enif_open_resource_type_x()`,
   `enif_init_resource_type()`, `enif_schedule_nif()`,
-  `enif_thread_create()`, `enif_set_option()`, `pthread_create()`,
-  `pthread_once()`, `pthread_key_create()`, `atexit()`, `__cxa_atexit()`,
+  `enif_thread_create()`, `enif_set_option()`, `enif_dlopen()`,
+  `enif_dlsym()`, `pthread_create()`, `pthread_once()`,
+  `pthread_key_create()`, `atexit()`, `__cxa_atexit()`,
   `__cxa_thread_atexit_impl()`, `qsort()`, `bsearch()`,
-  `dl_iterate_phdr()` and `signal()`. The enter stub keeps `x18` in its
-  frame, keeps the `x18` of the thread in a TLS slot, and puts `x28` in
-  `tpidr_el0`, which Windows keeps for each thread. The trampoline of a
-  call into the program then gives `x18` its value from the slot.
-  Cosmopolitan sends a signal to a thread only while the thread runs the
-  code of the program. Only a few instructions of the stubs run with a
-  value of the library in `x18`.
+  `dl_iterate_phdr()`, `sigaction()`, `signal()`, `nftw()`,
+  `_Unwind_Backtrace()` and `_Unwind_DeleteException()`. The personality
+  routine of each CIE of the library (`rust_eh_personality`) gets an
+  enter stub in its slot, because libunwind calls it. The enter stub
+  keeps `x18` in its frame, keeps the `x18` of the thread in a TLS slot,
+  and puts `x28` in `tpidr_el0`, which Windows keeps for each thread.
+- Cosmopolitan sends a signal to a thread only while the thread runs the
+  code of the program. So the code that runs with the registers of the
+  library is outside the code of the program: the stubs of the imports
+  load `x18` from the slot before they go to the trampoline, a function
+  of the library returns from an enter stub to a landing in a page of the
+  loader, which loads `x18` again, and `setjmp()`, `longjmp()` and the
+  function of the TLS descriptors are copies in that page. No
+  instruction of the program runs with a value of the library in `x18`.
 
 The limits:
 
@@ -461,11 +480,11 @@ The limits:
   `x18` as a usual register (the aarch64 build of rusty_csv 0.5.0 writes
   it 253 times), and macOS can change `x18` at any time. On macOS, use
   the dylib of macOS (below), a native NIF object, or WebAssembly.
-- On Windows on ARM64, a function of the library that the program gets
-  in another way does not go through an enter stub: a function in
-  `sigaction()`, `nftw()`, `pthread_atfork()`, or a structure. A call of
-  the program to such a function can find a value of the library in
-  `x18`.
+- On Windows on ARM64, a personality routine that a CIE gives with no
+  slot (with no `DW_EH_PE_indirect`) gets no enter stub. The compilers of
+  Rust and GCC give a shared object the slot.
+- `sigsetjmp()` of a library saves no mask of signals on aarch64, so
+  `siglongjmp()` does not put the mask back.
 - The library can need only the C library, `libm`, `libpthread`,
   `libdl`, `librt` and `libgcc_s`. A NIF of C++ that needs
   `libstdc++.so.6` does not load. A name that the table and the shims do
@@ -504,8 +523,10 @@ statements with bindings, a file with two connections and a lock, the
 WAL mode, serialize, and 50 processes at a time.
 `tests/programs/so_probe_check.erl` loads `tests/cosmo/so_probe.c`, a
 small NIF library of Linux for aarch64 that puts other values in `x18`
-and `x28`, and calls each kind of function above. `tests/cosmo/nif_so_check.c -w`
-checks the same stubs on Linux, with a value in `x18`.
+and `x28`, and calls each kind of function above: the threads, the
+callbacks, `setjmp()` and `longjmp()`, the signals, `nftw()`, and the
+unwinder. `tests/cosmo/nif_so_check.c -w` checks the same stubs on
+Linux, with a value in `x18`.
 `tests/cosmo/nif_so_check.c` loads a library with no ERTS and writes the
 functions of its `nif_init`; with `-n`, it writes each name that the
 library needs and that the program does not have.

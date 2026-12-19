@@ -8,12 +8,15 @@
 %%
 %%   beam.com tests/programs/so_probe_check.erl -- DIR
 %%
-%% DIR has so_probe.so (build.yml builds it). The program makes the module
+%% DIR has so_probe.so and so_probe_x86_64.so (build.yml builds them).
+%% The program loads the build of the CPU. It makes the module
 %% so_probe with the functions of the NIF and calls them: calls of the
 %% program, threads of pthread_create() with a key destructor and
 %% pthread_once(), qsort() with a function of the library, resources with
-%% a destructor, enif_schedule_nif(), threads of enif_thread_create(), and
-%% 50 processes at a time.
+%% a destructor, enif_schedule_nif(), threads of enif_thread_create(),
+%% setjmp() and longjmp(), sigaction() and the signals of Linux,
+%% nftw(), the unwinder (a personality routine, the cleanup of an
+%% exception, a backtrace), and 50 processes at a time.
 %%
 %% Each line ends with "ok" (or "skip" on a system that cannot run the
 %% library), and the last line is "so_probe_check: ok".
@@ -24,20 +27,25 @@
 
 funcs() ->
     [{regs, 0}, {threads, 1}, {sort, 1}, {resource, 0}, {dtors, 0}, {schedule, 1},
-     {enif_thread, 1}].
+     {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}].
 
+%% so_probe.so is the build for aarch64, so_probe_x86_64.so the build for
+%% x86_64. beam.com loads a library of Linux on x86_64 on each system,
+%% and on aarch64 on Linux and Windows.
 main([Dir]) ->
     case {erlang:system_info(system_architecture), os:type()} of
         {"aarch64" ++ _, {unix, Os}} when Os =:= linux; Os =:= windows ->
-            run(Dir);
+            run(filename:join(Dir, "so_probe"));
+        {"x86_64" ++ _, _} ->
+            run(filename:join(Dir, "so_probe_x86_64"));
         _ ->
             io:format("so_probe_check: aarch64: the library is for aarch64 on Linux "
                       "and Windows: skip~n"),
             io:format("so_probe_check: ok~n")
     end.
 
-run(Dir) ->
-    Lib = filename:join(Dir, "so_probe"),
+run(Lib) ->
+    Dir = filename:dirname(Lib),
     {module, ?M} = code:load_binary(?M, "so_probe.erl", module(Lib)),
     check("load", [], true),
     check("1000 calls of the program", [],
@@ -50,6 +58,13 @@ run(Dir) ->
     resources(1000),
     check("1000 calls through enif_schedule_nif", [], ?M:schedule(1000) =:= 1000),
     check("8 threads of enif_thread_create", [], ?M:enif_thread(8) =:= 8),
+    check("setjmp and longjmp of the library, 3 forms", [], ?M:jump() =:= 3),
+    check("sigaction, raise and pthread_sigmask of Linux", [], ?M:sig() =:= 4),
+    walk(Dir),
+    {Unwind, Pers, Cleanups, Frames, Stub} = ?M:unwind(),
+    check("the unwinder: a personality routine, a cleanup, and ~b frames", [Frames],
+          Unwind =:= 5 andalso Pers >= 1 andalso Cleanups =:= 1 andalso Frames >= 2
+          andalso Stub =:= stub()),
     Self = self(),
     Pids = [spawn(fun() ->
                           R = [?M:regs() || _ <- lists:seq(1, 100)],
@@ -60,6 +75,34 @@ run(Dir) ->
     Rs = [receive {done, R} -> R after 120000 -> timeout end || _ <- Pids],
     check("50 processes at a time", [], lists:usort(Rs) =:= [{[ok], [1, 2, 3], 100}]),
     io:format("so_probe_check: ok~n").
+
+%% On Windows on ARM64, the slot of the personality routine holds an
+%% enter stub.
+stub() ->
+    case {erlang:system_info(system_architecture), os:type()} of
+        {"aarch64" ++ _, {unix, windows}} -> 1;
+        _ -> 0
+    end.
+
+%% nftw() of a folder with 3 files of 5 bytes and a folder in it.
+walk(Dir) ->
+    W = filename:join(Dir, "walk-" ++ os:getpid()),
+    Files = [filename:join(W, "a"), filename:join(W, "b"), filename:join([W, "sub", "c"])],
+    ok = filelib:ensure_path(filename:join(W, "sub")),
+    [ok = file:write_file(F, <<"12345">>) || F <- Files],
+    R = ?M:walk(unicode:characters_to_binary(cosmo_path(W))),
+    [ok = file:delete(F) || F <- Files],
+    ok = file:del_dir(filename:join(W, "sub")),
+    ok = file:del_dir(W),
+    check("nftw of 3 files and 2 folders", [], R =:= 32).
+
+%% The path of Cosmopolitan for the library on Windows: "/D/a/b" for
+%% "D:\a\b". The C library of Linux takes the second form as a relative
+%% path.
+cosmo_path([D, $: | Rest]) when (D >= $A andalso D =< $Z) orelse (D >= $a andalso D =< $z) ->
+    [$/, D | [case C of $\\ -> $/; _ -> C end || C <- Rest]];
+cosmo_path(Path) ->
+    Path.
 
 %% N resources: the garbage collection of the process runs their
 %% destructors.

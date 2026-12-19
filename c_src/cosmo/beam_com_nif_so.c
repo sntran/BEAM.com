@@ -107,10 +107,12 @@ typedef struct {
 } bcn_dyn;
 
 #include <ctype.h>
+#include <ftw.h>
 #include <stddef.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <sys/random.h>
 #include <sys/time.h>
 
@@ -147,6 +149,10 @@ static void *bcn_so_dlopen(const char *path, int flags)
 #if defined(__aarch64__)
 static void *so_dlstub(void *target, const char *name);
 static void *so_a64_shim(const char *name);
+static void *so_enter(void *target);
+#else
+/* The functions of the library need no enter stub (Windows on ARM64). */
+#define so_enter(f) ((void *)(f))
 #endif
 
 static void *bcn_so_dlsym(void *h, const char *name)
@@ -660,6 +666,332 @@ static int bcn_so_utimes(const char *path, const struct timeval tv[2])
     return r;
 }
 
+/*
+ * The signals of a library of Linux: the numbers, the flags and the masks
+ * of Linux. Cosmopolitan has other numbers for some signals on some
+ * systems. A handler of the library runs through so_sig_entry(), which
+ * gives it the number of Linux, through an enter stub on Windows.
+ */
+struct bcn_linux_sigaction {
+    void *handler;
+    uint64_t mask[16];
+    int flags;
+    void (*restorer)(void);
+};
+
+/* The number of Cosmopolitan of the signal S of Linux, or -1. */
+static int so_sig(int s)
+{
+    int c;
+    switch (s) {
+    case 1: c = SIGHUP; break;
+    case 2: c = SIGINT; break;
+    case 3: c = SIGQUIT; break;
+    case 4: c = SIGILL; break;
+    case 5: c = SIGTRAP; break;
+    case 6: c = SIGABRT; break;
+    case 7: c = SIGBUS; break;
+    case 8: c = SIGFPE; break;
+    case 9: c = SIGKILL; break;
+    case 10: c = SIGUSR1; break;
+    case 11: c = SIGSEGV; break;
+    case 12: c = SIGUSR2; break;
+    case 13: c = SIGPIPE; break;
+    case 14: c = SIGALRM; break;
+    case 15: c = SIGTERM; break;
+    case 16: c = SIGSTKFLT; break;
+    case 17: c = SIGCHLD; break;
+    case 18: c = SIGCONT; break;
+    case 19: c = SIGSTOP; break;
+    case 20: c = SIGTSTP; break;
+    case 21: c = SIGTTIN; break;
+    case 22: c = SIGTTOU; break;
+    case 23: c = SIGURG; break;
+    case 24: c = SIGXCPU; break;
+    case 25: c = SIGXFSZ; break;
+    case 26: c = SIGVTALRM; break;
+    case 27: c = SIGPROF; break;
+    case 28: c = SIGWINCH; break;
+    case 29: c = SIGIO; break;
+    case 30: c = SIGPWR; break;
+    case 31: c = SIGSYS; break;
+    default:
+        /* The real-time signals: 32 to 64 on Linux. */
+        c = s >= 32 && s <= 64 && SIGRTMIN > 0 && SIGRTMIN + (s - 32) <= SIGRTMAX ? SIGRTMIN + (s - 32)
+                                                                                 : -1;
+    }
+    return c > 0 && c <= 64 ? c : -1;
+}
+
+/* The number of Linux of the signal C of Cosmopolitan. */
+static int so_sig_linux(int c)
+{
+    int s;
+    for (s = 1; s <= 64; s++)
+        if (so_sig(s) == c)
+            return s;
+    return c;
+}
+
+/* The flags of Cosmopolitan of the flags F of Linux, with no SA_SIGINFO. */
+static uint64_t so_sa_flags(int f)
+{
+    uint64_t c = 0;
+    if (f & 0x1)
+        c |= SA_NOCLDSTOP;
+    if (f & 0x2)
+        c |= SA_NOCLDWAIT;
+    if (f & 0x08000000)
+        c |= SA_ONSTACK;
+    if (f & 0x10000000)
+        c |= SA_RESTART;
+    if (f & 0x40000000)
+        c |= SA_NODEFER;
+    if (f & 0x80000000u)
+        c |= SA_RESETHAND;
+    return c;
+}
+
+/* The flags of Linux of the flags C of Cosmopolitan. */
+static int so_sa_linux(uint64_t c)
+{
+    int f = 0;
+    if (c & SA_NOCLDSTOP)
+        f |= 0x1;
+    if (c & SA_NOCLDWAIT)
+        f |= 0x2;
+    if (c & SA_SIGINFO)
+        f |= 0x4;
+    if (c & SA_ONSTACK)
+        f |= 0x08000000;
+    if (c & SA_RESTART)
+        f |= 0x10000000;
+    if (c & SA_NODEFER)
+        f |= 0x40000000;
+    if (c & SA_RESETHAND)
+        f |= (int)0x80000000u;
+    return f;
+}
+
+/* A set of signals of Cosmopolitan of the set of Linux L (128 bytes). */
+static void so_sigset(sigset_t *c, const uint64_t *l)
+{
+    int s, cs;
+    sigemptyset(c);
+    for (s = 1; s <= 64; s++)
+        if ((l[(s - 1) / 64] >> ((s - 1) % 64) & 1) && (cs = so_sig(s)) > 0)
+            sigaddset(c, cs);
+}
+
+/* The set of Linux L (128 bytes) of a set of signals C of Cosmopolitan. */
+static void so_sigset_linux(uint64_t *l, const sigset_t *c)
+{
+    int s, cs;
+    memset(l, 0, 128);
+    for (s = 1; s <= 64; s++)
+        if ((cs = so_sig(s)) > 0 && sigismember(c, cs) == 1)
+            l[(s - 1) / 64] |= 1ull << ((s - 1) % 64);
+}
+
+/* For each signal of Cosmopolitan with a handler of a library: the
+ * function to call (an enter stub on Windows), the handler of the
+ * library, and its flags of Linux. */
+static void *_Atomic bcn_so_sigcall[65];
+static void *bcn_so_sighand[65];
+static int bcn_so_sigflags[65];
+static pthread_mutex_t bcn_so_sig_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void so_sig_entry(int sig, siginfo_t *si, void *ctx)
+{
+    void (*h)(int, siginfo_t *, void *) = NULL;
+    if (sig > 0 && sig <= 64)
+        h = (void (*)(int, siginfo_t *, void *))atomic_load(&bcn_so_sigcall[sig]);
+    if (h)
+        h(so_sig_linux(sig), si, ctx);
+}
+
+static int bcn_so_sigaction(int lsig, const struct bcn_linux_sigaction *act,
+                            struct bcn_linux_sigaction *old)
+{
+    struct sigaction c, o;
+    void *call = NULL, *prev_call = NULL, *prev_hand = NULL;
+    int sig = so_sig(lsig), prev_flags = 0, r;
+
+    if (sig < 0 || lsig == 9 || lsig == 19) { /* SIGKILL and SIGSTOP */
+        set_linux_errno(22);
+        return -1;
+    }
+    memset(&c, 0, sizeof(c));
+    if (act) {
+        so_sigset(&c.sa_mask, act->mask);
+        c.sa_flags = so_sa_flags(act->flags);
+        if ((uintptr_t)act->handler <= 1) { /* SIG_DFL and SIG_IGN */
+            c.sa_handler = (sighandler_t)act->handler;
+        } else {
+            if (!(call = so_enter(act->handler))) {
+                set_linux_errno(12);
+                return -1;
+            }
+            c.sa_sigaction = so_sig_entry;
+            c.sa_flags |= SA_SIGINFO;
+        }
+    }
+    pthread_mutex_lock(&bcn_so_sig_lock);
+    prev_call = atomic_load(&bcn_so_sigcall[sig]);
+    prev_hand = bcn_so_sighand[sig];
+    prev_flags = bcn_so_sigflags[sig];
+    if (call) {
+        bcn_so_sighand[sig] = act->handler;
+        bcn_so_sigflags[sig] = act->flags;
+        atomic_store(&bcn_so_sigcall[sig], call);
+    }
+    r = sigaction(sig, act ? &c : NULL, &o);
+    if (r) {
+        atomic_store(&bcn_so_sigcall[sig], prev_call);
+        bcn_so_sighand[sig] = prev_hand;
+        bcn_so_sigflags[sig] = prev_flags;
+    } else if (act && !call) {
+        atomic_store(&bcn_so_sigcall[sig], NULL);
+    }
+    pthread_mutex_unlock(&bcn_so_sig_lock);
+    if (r) {
+        set_linux_errno(linux_errno(errno));
+        return -1;
+    }
+    if (old) {
+        memset(old, 0, sizeof(*old));
+        so_sigset_linux(old->mask, &o.sa_mask);
+        if (o.sa_sigaction == so_sig_entry && prev_call) {
+            old->handler = prev_hand;
+            old->flags = prev_flags;
+        } else {
+            old->handler = (void *)o.sa_handler;
+            old->flags = so_sa_linux(o.sa_flags);
+        }
+    }
+    return 0;
+}
+
+/* signal() of glibc and musl: SA_RESTART, and the handler stays. */
+static void *bcn_so_signal(int lsig, void *h)
+{
+    struct bcn_linux_sigaction a, o;
+    memset(&a, 0, sizeof(a));
+    a.handler = h;
+    a.flags = 0x10000000;
+    if (bcn_so_sigaction(lsig, &a, &o))
+        return (void *)-1; /* SIG_ERR */
+    return o.handler;
+}
+
+static int bcn_so_raise(int lsig)
+{
+    int sig = so_sig(lsig), r;
+    if (sig < 0) {
+        set_linux_errno(22);
+        return -1;
+    }
+    if ((r = raise(sig)))
+        set_linux_errno(linux_errno(errno));
+    return r;
+}
+
+static int bcn_so_kill(int pid, int lsig)
+{
+    int sig = lsig ? so_sig(lsig) : 0, r;
+    if (sig < 0) {
+        set_linux_errno(22);
+        return -1;
+    }
+    if ((r = kill(pid, sig)))
+        set_linux_errno(linux_errno(errno));
+    return r;
+}
+
+/* The sets of signals of Linux: 128 bytes, a bit for each number. */
+static int bcn_so_sigemptyset(uint64_t *set)
+{
+    memset(set, 0, 128);
+    return 0;
+}
+
+static int bcn_so_sigfillset(uint64_t *set)
+{
+    memset(set, 0xff, 128);
+    return 0;
+}
+
+static int bcn_so_sigaddset(uint64_t *set, int s)
+{
+    if (s < 1 || s > 64) {
+        set_linux_errno(22);
+        return -1;
+    }
+    set[(s - 1) / 64] |= 1ull << ((s - 1) % 64);
+    return 0;
+}
+
+static int bcn_so_pthread_sigmask(int how, const uint64_t *set, uint64_t *old)
+{
+    sigset_t c, o;
+    int h, r;
+    switch (how) {
+    case 0: h = SIG_BLOCK; break;
+    case 1: h = SIG_UNBLOCK; break;
+    case 2: h = SIG_SETMASK; break;
+    default: return 22; /* EINVAL of Linux */
+    }
+    if (set)
+        so_sigset(&c, set);
+    if ((r = pthread_sigmask(h, set ? &c : NULL, &o)))
+        return linux_errno(r);
+    if (old)
+        so_sigset_linux(old, &o);
+    return 0;
+}
+
+/* nftw(): the callback of the library gets the struct stat and the types
+ * of Linux (FTW_F is 0 on Linux, 1 in Cosmopolitan). A callback of
+ * nftw() has no argument of the caller, so the function of the library
+ * is in a variable of the thread. */
+static _Thread_local int (*bcn_so_nftw_fn)(const char *, const struct musl_stat *, int,
+                                           struct FTW *);
+
+static int so_nftw_entry(const char *path, const struct stat *st, int type, struct FTW *ftw)
+{
+    struct musl_stat m;
+    memset(&m, 0, sizeof(m));
+    if (st && type != FTW_NS)
+        musl_stat(0, st, &m);
+    return bcn_so_nftw_fn(path, &m, type - 1, ftw);
+}
+
+static int bcn_so_nftw(const char *dir, void *fn, int fds, int flags)
+{
+    int (*prev)(const char *, const struct musl_stat *, int, struct FTW *) = bcn_so_nftw_fn;
+    void *f = so_enter(fn);
+    int r;
+    if (!f) {
+        set_linux_errno(12);
+        return -1;
+    }
+    bcn_so_nftw_fn = (int (*)(const char *, const struct musl_stat *, int, struct FTW *))f;
+    r = nftw(dir, so_nftw_entry, fds, flags & (FTW_PHYS | FTW_MOUNT | FTW_DEPTH));
+    bcn_so_nftw_fn = prev;
+    if (r == -1)
+        set_linux_errno(linux_errno(errno));
+    return r;
+}
+
+#if defined(__x86_64__)
+/* The names of setjmp() and longjmp() of glibc and musl. On aarch64, the
+ * library has its own copies (so_lib()). */
+extern char bcn_c_setjmp[] __asm__("setjmp");
+extern char bcn_c_sigsetjmp[] __asm__("sigsetjmp");
+extern char bcn_c_longjmp[] __asm__("longjmp");
+extern char bcn_c_siglongjmp[] __asm__("siglongjmp");
+#endif
+
 /* The shims, by the name in the library. The names of glibc with "64"
  * have the same structures on x86_64. A NULL address is 0 for the
  * library: the frame registration of crtbegin, because the loader gives
@@ -709,6 +1041,14 @@ static const struct {
     { "__vsprintf_chk", (void *)bcn_vsprintf_chk },
     { "__xstat", (void *)bcn_so_xstat },
     { "__xstat64", (void *)bcn_so_xstat },
+#if defined(__x86_64__)
+    { "__longjmp_chk", (void *)bcn_c_longjmp },
+    { "__sigsetjmp", (void *)bcn_c_sigsetjmp },
+    { "_longjmp", (void *)bcn_c_longjmp },
+    { "_setjmp", (void *)bcn_c_setjmp },
+    { "siglongjmp", (void *)bcn_c_siglongjmp },
+    { "sigsetjmp", (void *)bcn_c_sigsetjmp },
+#endif
     { "clock_gettime", (void *)beam_rs_clock_gettime },
     { "clock_nanosleep", (void *)beam_rs_clock_nanosleep },
     { "dlclose", (void *)bcn_so_dlclose },
@@ -724,12 +1064,14 @@ static const struct {
     { "ftruncate", (void *)bcn_so_ftruncate },
     { "ftruncate64", (void *)bcn_so_ftruncate },
     { "getauxval", (void *)beam_rs_getauxval },
+    { "kill", (void *)bcn_so_kill },
     { "lseek64", (void *)lseek },
     { "lstat", (void *)beam_rs_lstat },
     { "lstat64", (void *)beam_rs_lstat },
     { "mmap", (void *)beam_rs_mmap },
     { "mmap64", (void *)beam_rs_mmap },
     { "mremap", (void *)bcn_so_mremap },
+    { "nftw", (void *)bcn_so_nftw },
     { "open", (void *)beam_rs_open },
     { "open64", (void *)beam_rs_open },
     { "openat", (void *)beam_rs_openat },
@@ -745,9 +1087,16 @@ static const struct {
     { "pthread_getattr_np", (void *)beam_rs_pthread_getattr_np },
     { "pthread_mutexattr_gettype", (void *)bcn_so_mutexattr_gettype },
     { "pthread_mutexattr_settype", (void *)bcn_so_mutexattr_settype },
+    { "pthread_sigmask", (void *)bcn_so_pthread_sigmask },
     { "pwrite64", (void *)pwrite },
+    { "raise", (void *)bcn_so_raise },
     { "sched_getaffinity", (void *)beam_rs_sched_getaffinity },
+    { "sigaction", (void *)bcn_so_sigaction },
+    { "sigaddset", (void *)bcn_so_sigaddset },
     { "sigaltstack", (void *)bcn_so_sigaltstack },
+    { "sigemptyset", (void *)bcn_so_sigemptyset },
+    { "sigfillset", (void *)bcn_so_sigfillset },
+    { "signal", (void *)bcn_so_signal },
     { "stat", (void *)beam_rs_stat },
     { "stat64", (void *)beam_rs_stat },
     { "statx", (void *)bcn_so_statx },
@@ -850,17 +1199,20 @@ static int so_gnu_hash_count(bcn_so_t *s, uint64_t v, size_t *count)
  *     NIF functions, the callbacks) goes through an enter stub and
  *     bcn_so_enter. It keeps x18 in its frame, puts the x18 of the thread
  *     in the TLS slot bcn_so_teb one time, and puts x28, the thread
- *     pointer of the program, in tpidr_el0.
- *   - A call of the library to the program goes through bcn_so_tramp
- *     with bcn_so_tp_kind 2: x28 comes from tpidr_el0, and x18 from the
- *     slot.
+ *     pointer of the program, in tpidr_el0. The function returns to the
+ *     landing of so_lib(), which loads x18 again.
+ *   - A call of the library to the program goes through a stub that
+ *     loads x18 from the slot (so_stub_write()), and then through
+ *     bcn_so_tramp with bcn_so_tp_kind 2: x28 comes from tpidr_el0.
  *
  * The shims of the functions that take a function of the library
- * (pthread_create(), qsort(), enif_open_resource_type(), ...) give the
- * program an enter stub (bcn_so_win_shims, so_thr()). Cosmopolitan sends a signal
- * to a thread only while it runs the code of the program. Only a few
- * instructions of the trampolines and bcn_so_enter run with a value of the
- * library in x18.
+ * (pthread_create(), qsort(), sigaction(), enif_open_resource_type(),
+ * ...) give the program an enter stub (bcn_so_win_shims, so_thr()), and
+ * so_personality() puts one in the slot of each personality routine.
+ * Cosmopolitan sends a signal to a thread only while it runs the code of
+ * the program, and the stubs, the landing, and the copies of setjmp()
+ * and longjmp() are outside that code: no instruction of the program runs
+ * with a value of the library in x18.
  */
 #ifdef BEAM_COM_NIF_TEST
 /* tests/cosmo/nif_so_check.c -w: the mode of Windows on Linux. */
@@ -1028,8 +1380,12 @@ static int so_va_name(const char *name, int apple)
 /* The entry of a function of the library on Windows (above). An enter
  * stub jumps here with x16: the function of the library. The functions
  * of the library that the program calls have 8 arguments or fewer, so no
- * argument is on the stack. */
+ * argument is on the stack. The function returns to the landing of
+ * so_lib() (bcn_so_landing), outside the code of the program, which
+ * gives x18 its value again and jumps to bcn_so_enter_ret. */
 void bcn_so_enter(void);
+void bcn_so_enter_ret(void);
+void *bcn_so_landing __attribute__((visibility("hidden")));
 __asm__(".text\n"
         ".balign 16\n"
         ".globl bcn_so_enter\n"
@@ -1044,6 +1400,7 @@ __asm__(".text\n"
         "\tmov x29, sp\n"
         "\t.cfi_def_cfa x29, 32\n"
         "\tstr x18, [sp, #16]\n"
+        "\t.cfi_offset x18, -16\n"
         "\tadrp x9, bcn_so_teb_off\n"
         "\tldr x9, [x9, #:lo12:bcn_so_teb_off]\n"
         "\tldr x10, [x28, x9]\n"
@@ -1054,16 +1411,182 @@ __asm__(".text\n"
         "\tcmp x10, x28\n"
         "\tb.eq 2f\n"
         "\tmsr tpidr_el0, x28\n"
-        "2:\tblr x16\n"
-        "\tldr x18, [x29, #16]\n"
+        "2:\tadrp x30, bcn_so_landing\n"
+        "\tldr x30, [x30, #:lo12:bcn_so_landing]\n"
+        "\tbr x16\n"
+        ".globl bcn_so_enter_ret\n"
+        ".hidden bcn_so_enter_ret\n"
+        "bcn_so_enter_ret:\n"
         "\t.cfi_def_cfa sp, 32\n"
         "\tldp x29, x30, [sp], #32\n"
         "\t.cfi_restore x29\n"
         "\t.cfi_restore x30\n"
+        "\t.cfi_restore x18\n"
         "\t.cfi_def_cfa_offset 0\n"
         "\tret\n"
         "\t.cfi_endproc\n"
         ".size bcn_so_enter, .-bcn_so_enter\n");
+
+/*
+ * The code that runs with the registers of the library (aarch64):
+ * so_lib() copies it to a page outside the code of the program, because
+ * Cosmopolitan sends a signal to a thread only while the thread runs the
+ * code of the program. No instruction of the program then runs with a
+ * value of the library in x18 or x28:
+ *
+ *   - bcn_so_lib_landing: the return of a function of the library to
+ *     bcn_so_enter, which gives x18 its value from the frame of
+ *     bcn_so_enter.
+ *   - bcn_so_lib_tlsdesc: the function of the TLS descriptors.
+ *   - bcn_so_lib_setjmp and bcn_so_lib_longjmp: setjmp() and longjmp()
+ *     of the library. They save and load the registers of the library
+ *     (x19 to x30, sp, d8 to d15: 168 bytes of the jmp_buf of glibc or
+ *     musl), with no trampoline: a longjmp() through a trampoline returns
+ *     to a frame that the stack used again. sigsetjmp() saves no mask of
+ *     signals.
+ */
+extern const char bcn_so_lib_code[], bcn_so_lib_landing[], bcn_so_lib_landing_ret[],
+    bcn_so_lib_tlsdesc[], bcn_so_lib_setjmp[], bcn_so_lib_longjmp[], bcn_so_lib_code_end[];
+__asm__(".text\n"
+        ".balign 16\n"
+        ".globl bcn_so_lib_code\n"
+        ".hidden bcn_so_lib_code\n"
+        "bcn_so_lib_code:\n"
+        "\tnop\n" /* the unwind entry of the landing starts here */
+        ".globl bcn_so_lib_landing\n"
+        ".hidden bcn_so_lib_landing\n"
+        "bcn_so_lib_landing:\n"
+        "\tldr x18, [x29, #16]\n"
+        "\tldr x17, bcn_so_lib_landing_ret\n"
+        "\tbr x17\n"
+        "\t.balign 8\n"
+        ".globl bcn_so_lib_landing_ret\n"
+        ".hidden bcn_so_lib_landing_ret\n"
+        "bcn_so_lib_landing_ret:\n"
+        "\t.quad 0\n" /* bcn_so_enter_ret, in the copy */
+        ".globl bcn_so_lib_tlsdesc\n"
+        ".hidden bcn_so_lib_tlsdesc\n"
+        "bcn_so_lib_tlsdesc:\n"
+        "\tldr x0, [x0, #8]\n"
+        "\tret\n"
+        ".globl bcn_so_lib_setjmp\n"
+        ".hidden bcn_so_lib_setjmp\n"
+        "bcn_so_lib_setjmp:\n"
+        "\tmov x16, sp\n"
+        "\tstp x19, x20, [x0, #0]\n"
+        "\tstp x21, x22, [x0, #16]\n"
+        "\tstp x23, x24, [x0, #32]\n"
+        "\tstp x25, x26, [x0, #48]\n"
+        "\tstp x27, x28, [x0, #64]\n"
+        "\tstp x29, x30, [x0, #80]\n"
+        "\tstr x16, [x0, #96]\n"
+        "\tstp d8, d9, [x0, #104]\n"
+        "\tstp d10, d11, [x0, #120]\n"
+        "\tstp d12, d13, [x0, #136]\n"
+        "\tstp d14, d15, [x0, #152]\n"
+        "\tmov w0, #0\n"
+        "\tret\n"
+        ".globl bcn_so_lib_longjmp\n"
+        ".hidden bcn_so_lib_longjmp\n"
+        "bcn_so_lib_longjmp:\n"
+        "\tldp x19, x20, [x0, #0]\n"
+        "\tldp x21, x22, [x0, #16]\n"
+        "\tldp x23, x24, [x0, #32]\n"
+        "\tldp x25, x26, [x0, #48]\n"
+        "\tldp x27, x28, [x0, #64]\n"
+        "\tldp x29, x30, [x0, #80]\n"
+        "\tldr x16, [x0, #96]\n"
+        "\tldp d8, d9, [x0, #104]\n"
+        "\tldp d10, d11, [x0, #120]\n"
+        "\tldp d12, d13, [x0, #136]\n"
+        "\tldp d14, d15, [x0, #152]\n"
+        "\tmov sp, x16\n"
+        "\tcmp w1, #0\n"
+        "\tcsinc w0, w1, wzr, ne\n" /* longjmp(env, 0) returns 1 */
+        "\tret\n"
+        ".globl bcn_so_lib_code_end\n"
+        ".hidden bcn_so_lib_code_end\n"
+        "bcn_so_lib_code_end:\n");
+
+/* The copy of the code above, or NULL when there is no memory. */
+static uint8_t *bcn_so_lib;
+static pthread_once_t bcn_so_lib_once = PTHREAD_ONCE_INIT;
+
+/* The address of the copy of SYM (a label of bcn_so_lib_code). */
+#define SO_LIB(SYM) ((void *)(bcn_so_lib + ((SYM) - bcn_so_lib_code)))
+
+/* Puts a CIE and an FDE at P for the code of the landing [START, START +
+ * SIZE): the frame of bcn_so_enter (CFA x29 + 32, x29 at CFA - 32, x30 at
+ * CFA - 24, x18 at CFA - 16), so libunwind goes from a function of the
+ * library to the caller of bcn_so_enter. Gives the FDE. */
+static uint8_t *so_lib_fde(uint8_t *p, uintptr_t start, uint64_t size)
+{
+    static const uint8_t cie[32] = {
+        28, 0, 0, 0,           /* the length */
+        0, 0, 0, 0,            /* a CIE */
+        1, 'z', 'R', 0,        /* version 1, augmentation "zR" */
+        4, 0x78, 30,           /* code alignment 4, data alignment -8, x30 */
+        1, 0x00,               /* the FDE pointers: DW_EH_PE_absptr */
+        0x0c, 29, 32,          /* DW_CFA_def_cfa x29, 32 */
+        0x80 | 29, 4,          /* DW_CFA_offset x29, -32 */
+        0x80 | 30, 3,          /* DW_CFA_offset x30, -24 */
+        0x80 | 18, 2,          /* DW_CFA_offset x18, -16 */
+        0, 0, 0, 0, 0, 0,      /* DW_CFA_nop */
+    };
+    uint8_t *fde = p + sizeof(cie);
+    memcpy(p, cie, sizeof(cie));
+    memset(fde, 0, 32);
+    fde[0] = 28;                                   /* the length */
+    put32(fde + 4, (uint32_t)(fde + 4 - p));       /* the CIE */
+    put64(fde + 8, (uint64_t)start);               /* the start */
+    put64(fde + 16, size);                         /* the size */
+    return fde;                                    /* then no augmentation, DW_CFA_nop */
+}
+
+static void so_lib_make(void)
+{
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), n = (size_t)(bcn_so_lib_code_end - bcn_so_lib_code);
+    size_t at = (n + 15) & ~(size_t)15;
+    uint8_t *p, *fde;
+    if (at + 64 > page)
+        return;
+    p = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED)
+        return;
+    memcpy(p, bcn_so_lib_code, n);
+    put64(p + (bcn_so_lib_landing_ret - bcn_so_lib_code), (uint64_t)(uintptr_t)bcn_so_enter_ret);
+    fde = so_lib_fde(p + at, (uintptr_t)p, (uint64_t)(bcn_so_lib_landing_ret - bcn_so_lib_code));
+    __builtin___clear_cache((char *)p, (char *)p + n);
+    if (mprotect(p, page, PROT_READ | PROT_EXEC)) {
+        munmap(p, page);
+        return;
+    }
+    __unw_add_dynamic_fde((uintptr_t)fde);
+    bcn_so_lib = p;
+    bcn_so_landing = SO_LIB(bcn_so_lib_landing);
+}
+
+static uint8_t *so_lib(void)
+{
+    pthread_once(&bcn_so_lib_once, so_lib_make);
+    return bcn_so_lib;
+}
+
+/* The copy of setjmp() or longjmp() for the function NAME of the
+ * library, or NULL. *KNOWN is 1 for these names. */
+static void *so_lib_jmp(const char *name, int *known)
+{
+    static const char *const set[] = { "setjmp", "_setjmp", "__sigsetjmp", "sigsetjmp" };
+    static const char *const jmp[] = { "longjmp", "_longjmp", "siglongjmp", "__longjmp_chk" };
+    size_t i;
+    for (i = 0; i < 4; i++) {
+        if (!strcmp(name, set[i]))
+            return *known = 1, so_lib() ? SO_LIB(bcn_so_lib_setjmp) : NULL;
+        if (!strcmp(name, jmp[i]))
+            return *known = 1, so_lib() ? SO_LIB(bcn_so_lib_longjmp) : NULL;
+    }
+    return *known = 0, NULL;
+}
 
 /* The kind of the thread pointer of this system (bcn_so_tramp). */
 static int so_tp_kind(void)
@@ -1071,42 +1594,70 @@ static int so_tp_kind(void)
     return IsXnu() ? 1 : so_win() ? 2 : 0;
 }
 
-/* A stub of the imports of a library: "ldr x16, target; ldr x17, via;
- * br x17", the two addresses after it. VIA is bcn_so_tramp_va when VA
- * (so_va_name()), else bcn_so_tramp. */
-#define BCN_SO_STUB 32
+/* The instructions of the stubs. */
+#define BCN_A64_NOP 0xd503201fu
+#define BCN_A64_MRS_X17_TPIDR 0xd53bd051u /* mrs x17, tpidr_el0 */
+#define BCN_A64_LDR_X18_X17_X16 0xf8706a32u /* ldr x18, [x17, x16] */
+#define BCN_A64_BR_X17 0xd61f0220u
+/* ldr xRT, [pc + OFF] */
+#define BCN_A64_LDR_LIT(RT, OFF) (0x58000000u | (uint32_t)((OFF) / 4) << 5 | (RT))
+
+/* A stub of the imports of a library, 48 bytes: on Windows "mrs x17,
+ * tpidr_el0; ldr x16, teb_off; ldr x18, [x17, x16]" (else three nops),
+ * then "ldr x16, target; ldr x17, via; br x17", then the target, the
+ * trampoline and the offset of the slot bcn_so_teb. The stub is outside
+ * the code of the program, so x18 has its value again before the
+ * program runs. VIA is bcn_so_tramp_va when VA (so_va_name()), else
+ * bcn_so_tramp. */
+#define BCN_SO_STUB 48
 
 static void so_stub_write(uint8_t *at, uintptr_t target, int va)
 {
-    static const uint32_t insns[4] = { 0x58000090u, 0x580000b1u, 0xd61f0220u, 0xd503201fu };
-    memcpy(at, insns, sizeof(insns));
-    put64(at + 16, (uint64_t)target);
-    put64(at + 24, (uint64_t)(uintptr_t)(va ? bcn_so_tramp_va : bcn_so_tramp));
+    int win = so_win();
+    uint32_t w[6] = {
+        win ? BCN_A64_MRS_X17_TPIDR : BCN_A64_NOP,
+        win ? BCN_A64_LDR_LIT(16, 40 - 4) : BCN_A64_NOP,
+        win ? BCN_A64_LDR_X18_X17_X16 : BCN_A64_NOP,
+        BCN_A64_LDR_LIT(16, 24 - 12),
+        BCN_A64_LDR_LIT(17, 32 - 16),
+        BCN_A64_BR_X17,
+    };
+    memcpy(at, w, sizeof(w));
+    put64(at + 24, (uint64_t)target);
+    put64(at + 32, (uint64_t)(uintptr_t)(va ? bcn_so_tramp_va : bcn_so_tramp));
+    put64(at + 40, (uint64_t)bcn_so_teb_off);
 }
 
-/* The pool of the stubs of dlsym() and of the enter stubs. A chunk has
- * the code of BCN_POOL_N stubs, then their data. The stub I is "ldr x16,
- * data I; ldr x17, data I + 8; br x17; nop", and the data I holds the
- * function and the trampoline. The code of a chunk is executable from
- * the start: a new stub writes only its data, so no code changes while a
- * thread runs it. */
-#define BCN_POOL_N 4096
-#define BCN_POOL_CODE ((size_t)BCN_POOL_N * 16)
+/* The pools of the stubs of dlsym() (kind 0, to the program) and of the
+ * enter stubs (kind 1, to the library). A chunk has the code of
+ * BCN_POOL_N stubs of 32 bytes, then their data, 32 bytes each: the
+ * function, the trampoline, and the offset of the slot bcn_so_teb.
+ *
+ *   - Kind 0 is the stub of the imports above: "mrs x17, tpidr_el0; ldr
+ *     x16, data I + 16; ldr x18, [x17, x16]" on Windows (else three nops),
+ *     then "ldr x16, data I; ldr x17, data I + 8; br x17".
+ *   - Kind 1: "ldr x16, data I; ldr x17, data I + 8; br x17".
+ *
+ * The code of a chunk is executable from the start: a new stub writes
+ * only its data, so no code changes while a thread runs it. */
+#define BCN_POOL_N 2048
+#define BCN_POOL_CODE ((size_t)BCN_POOL_N * 32)
 
 struct bcn_pool {
     struct bcn_pool *next;
     uint8_t *code; /* BCN_POOL_CODE bytes of code, then the data */
     size_t used;
 };
-static struct bcn_pool *bcn_pools;
+static struct bcn_pool *bcn_pools[2];
 static pthread_mutex_t bcn_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static struct bcn_pool *so_pool_new(void)
+static struct bcn_pool *so_pool_new(int kind)
 {
     struct bcn_pool *p = malloc(sizeof(*p));
+    int win = kind == 0 && so_win();
     uint32_t *c;
     uint8_t *m;
-    size_t i;
+    size_t i, k;
     if (!p)
         return NULL;
     m = mmap(NULL, 2 * BCN_POOL_CODE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -1114,11 +1665,22 @@ static struct bcn_pool *so_pool_new(void)
         free(p);
         return NULL;
     }
-    for (i = 0, c = (uint32_t *)m; i < BCN_POOL_N; i++, c += 4) {
-        c[0] = 0x58000010u | (uint32_t)(BCN_POOL_CODE / 4) << 5;       /* ldr x16, data I */
-        c[1] = 0x58000011u | (uint32_t)(BCN_POOL_CODE / 4 + 1) << 5;   /* ldr x17, data I + 8 */
-        c[2] = 0xd61f0220u;                                            /* br x17 */
-        c[3] = 0xd503201fu;                                            /* nop */
+    for (i = 0, c = (uint32_t *)m; i < BCN_POOL_N; i++, c += 8) {
+        /* The data of the stub is BCN_POOL_CODE bytes after its code. */
+        for (k = 0; k < 8; k++)
+            c[k] = BCN_A64_NOP;
+        k = 0;
+        if (kind == 0) {
+            if (win) {
+                c[0] = BCN_A64_MRS_X17_TPIDR;
+                c[1] = BCN_A64_LDR_LIT(16, BCN_POOL_CODE + 16 - 4);
+                c[2] = BCN_A64_LDR_X18_X17_X16;
+            }
+            k = 3;
+        }
+        c[k] = BCN_A64_LDR_LIT(16, BCN_POOL_CODE - 4 * k);
+        c[k + 1] = BCN_A64_LDR_LIT(17, BCN_POOL_CODE + 8 - 4 * (k + 1));
+        c[k + 2] = BCN_A64_BR_X17;
     }
     __builtin___clear_cache((char *)m, (char *)m + BCN_POOL_CODE);
     if (mprotect(m, BCN_POOL_CODE, PROT_READ | PROT_EXEC)) {
@@ -1128,15 +1690,16 @@ static struct bcn_pool *so_pool_new(void)
     }
     p->code = m;
     p->used = 0;
-    p->next = bcn_pools;
-    bcn_pools = p;
+    p->next = bcn_pools[kind];
+    bcn_pools[kind] = p;
     return p;
 }
 
-/* The stub of TARGET through VIA (bcn_so_tramp or bcn_so_enter), or NULL
- * when there is no memory. The same pair gives the same stub. */
+/* The stub of TARGET through VIA (a trampoline, or bcn_so_enter), or
+ * NULL when there is no memory. The same pair gives the same stub. */
 static void *so_pool_stub(void *target, void (*via)(void))
 {
+    int kind = via == bcn_so_enter;
     struct bcn_pool *p;
     uint64_t *d;
     void *r = NULL;
@@ -1144,21 +1707,22 @@ static void *so_pool_stub(void *target, void (*via)(void))
     if (!target)
         return NULL;
     pthread_mutex_lock(&bcn_pool_lock);
-    for (p = bcn_pools; p; p = p->next) {
+    for (p = bcn_pools[kind]; p; p = p->next) {
         d = (uint64_t *)(p->code + BCN_POOL_CODE);
         for (i = 0; i < p->used; i++)
-            if (d[2 * i] == (uintptr_t)target && d[2 * i + 1] == (uintptr_t)via) {
-                r = p->code + 16 * i;
+            if (d[4 * i] == (uintptr_t)target && d[4 * i + 1] == (uintptr_t)via) {
+                r = p->code + 32 * i;
                 goto out;
             }
     }
-    if (!(p = bcn_pools) || p->used == BCN_POOL_N)
-        if (!(p = so_pool_new()))
+    if (!(p = bcn_pools[kind]) || p->used == BCN_POOL_N)
+        if (!(p = so_pool_new(kind)))
             goto out;
     d = (uint64_t *)(p->code + BCN_POOL_CODE);
-    d[2 * p->used] = (uintptr_t)target;
-    d[2 * p->used + 1] = (uintptr_t)via;
-    r = p->code + 16 * p->used++;
+    d[4 * p->used] = (uintptr_t)target;
+    d[4 * p->used + 1] = (uintptr_t)via;
+    d[4 * p->used + 2] = (uint64_t)bcn_so_teb_off;
+    r = p->code + 32 * p->used++;
 out:
     pthread_mutex_unlock(&bcn_pool_lock);
     return r;
@@ -1177,6 +1741,8 @@ static void *so_enter(void *target)
 {
     if (!target || !so_win())
         return target;
+    if (!so_lib())
+        return NULL;
     return so_pool_stub(target, bcn_so_enter);
 }
 
@@ -1320,16 +1886,6 @@ static int bcn_win_dl_iterate_phdr(int (*cb)(void *, size_t, void *), void *data
     return bcn_dl_iterate_phdr((int (*)(void *, size_t, void *))so_enter_or((void *)cb), data);
 }
 
-static void (*bcn_win_signal(int sig, void (*h)(int)))(int)
-{
-    void *f = h;
-    if ((uintptr_t)h > 1 && h != SIG_ERR && !(f = so_enter((void *)h))) {
-        set_linux_errno(12);
-        return SIG_ERR;
-    }
-    return signal(sig, (void (*)(int))f);
-}
-
 /* ErlNifResourceTypeInit of erl_nif.h (its layout is the ABI). */
 struct bcn_rt_init {
     void *dtor, *stop, *down;
@@ -1428,16 +1984,60 @@ static int bcn_win_set_option(void *env, int opt, void *fn)
     return ((int (*)(void *, int, ...))real)(env, opt, f);
 }
 
+/* The unwinder calls the callback of _Unwind_Backtrace(), and the
+ * function exception_cleanup of an exception (_Unwind_DeleteException()). */
+int bcn_unwind_backtrace(int (*)(void *, void *), void *) __asm__("_Unwind_Backtrace");
+void bcn_unwind_delete_exception(void *) __asm__("_Unwind_DeleteException");
+
+static int bcn_win_unwind_backtrace(int (*fn)(void *, void *), void *arg)
+{
+    void *f = so_enter((void *)fn);
+    if (!f)
+        return 3; /* _URC_FATAL_PHASE1_ERROR */
+    return bcn_unwind_backtrace((int (*)(void *, void *))f, arg);
+}
+
+static void bcn_win_unwind_delete_exception(void *exc)
+{
+    void **cleanup = (void **)((char *)exc + 8); /* _Unwind_Exception */
+    if (*cleanup)
+        *cleanup = so_enter_or(*cleanup);
+    bcn_unwind_delete_exception(exc);
+}
+
+/* The error handler of enif_dlopen() and enif_dlsym(). */
+static void *bcn_win_dlopen(const char *lib, void (*err)(void *, const char *), void *arg)
+{
+    static void *real;
+    void *f = so_enter((void *)err);
+    if ((err && !f) || !so_erts("enif_dlopen", &real))
+        return NULL;
+    return ((void *(*)(const char *, void *, void *))real)(lib, f, arg);
+}
+
+static void *bcn_win_dlsym(void *h, const char *sym, void (*err)(void *, const char *), void *arg)
+{
+    static void *real;
+    void *f = so_enter((void *)err);
+    if ((err && !f) || !so_erts("enif_dlsym", &real))
+        return NULL;
+    return ((void *(*)(void *, const char *, void *, void *))real)(h, sym, f, arg);
+}
+
 static const struct {
     const char *name;
     void *addr;
 } bcn_so_win_shims[] = {
+    { "_Unwind_Backtrace", (void *)bcn_win_unwind_backtrace },
+    { "_Unwind_DeleteException", (void *)bcn_win_unwind_delete_exception },
     { "__cxa_atexit", (void *)bcn_win_cxa_atexit },
     { "__cxa_thread_atexit", (void *)bcn_win_cxa_thread_atexit },
     { "__cxa_thread_atexit_impl", (void *)bcn_win_cxa_thread_atexit_impl },
     { "atexit", (void *)bcn_win_atexit },
     { "bsearch", (void *)bcn_win_bsearch },
     { "dl_iterate_phdr", (void *)bcn_win_dl_iterate_phdr },
+    { "enif_dlopen", (void *)bcn_win_dlopen },
+    { "enif_dlsym", (void *)bcn_win_dlsym },
     { "enif_init_resource_type", (void *)bcn_win_init_resource_type },
     { "enif_open_resource_type", (void *)bcn_win_open_resource_type },
     { "enif_open_resource_type_x", (void *)bcn_win_open_resource_type_x },
@@ -1446,7 +2046,6 @@ static const struct {
     { "pthread_key_create", (void *)bcn_win_pthread_key_create },
     { "pthread_once", (void *)bcn_win_pthread_once },
     { "qsort", (void *)bcn_win_qsort },
-    { "signal", (void *)bcn_win_signal },
 };
 
 /* The shim of aarch64 of NAME (a thread of the library, and on Windows
@@ -1550,6 +2149,17 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     if (!(name = so_name(s, i)))
         return fail(&s->l, "a symbol has no name");
 #if defined(__aarch64__)
+    {
+        /* setjmp() and longjmp() of the library: no stub, because they
+         * run with the registers of the library (so_lib()). */
+        int known;
+        if ((a = so_lib_jmp(name, &known))) {
+            *out = (uintptr_t)a;
+            return 1;
+        }
+        if (known)
+            return fail(&s->l, "no memory for setjmp() of the library");
+    }
     if ((a = so_a64_shim(name)))
         return so_import(s, i, (uintptr_t)a, out);
 #endif
@@ -1641,7 +2251,11 @@ static int so_relocate(bcn_so_t *s, uint64_t v, uint64_t bytes)
                 return fail(&s->l, "a relocation is outside the library");
             if (!so_tpoff(s, si, r[i].r_addend, &off))
                 return 0;
-            put64(p, (uint64_t)(uintptr_t)bcn_tlsdesc);
+            /* The copy of so_lib(): the function runs with the registers
+             * of the library. */
+            if (!so_lib())
+                return fail(&s->l, "no memory for the TLS descriptors");
+            put64(p, (uint64_t)(uintptr_t)SO_LIB(bcn_so_lib_tlsdesc));
             put64(p + 8, off);
             break;
         }
@@ -1671,6 +2285,106 @@ static int so_relocate(bcn_so_t *s, uint64_t v, uint64_t bytes)
     }
     return 1;
 }
+
+#if defined(__aarch64__)
+static uint64_t get64(const uint8_t *p)
+{
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+/* The value of the pointer at P with the encoding ENC of DWARF (absolute
+ * or relative to P; 4 or 8 bytes). 0 when the loader does not read the
+ * encoding. */
+static uintptr_t so_eh_pointer(const uint8_t *p, int enc)
+{
+    int64_t v;
+    switch (enc & 0x0f) {
+    case 0x00: case 0x04: case 0x0c: v = (int64_t)get64(p); break; /* 8 bytes */
+    case 0x03: v = (int64_t)get32(p); break;                       /* udata4 */
+    case 0x0b: v = (int32_t)get32(p); break;                       /* sdata4 */
+    default: return 0;
+    }
+    switch (enc & 0x70) {
+    case 0x00: return (uintptr_t)v;
+    case 0x10: return (uintptr_t)p + (uintptr_t)v; /* pcrel */
+    default: return 0;
+    }
+}
+
+static const uint8_t *so_uleb(const uint8_t *p, const uint8_t *end)
+{
+    while (p < end && (*p & 0x80))
+        p++;
+    return p < end ? p + 1 : end;
+}
+
+/* Windows: the unwinder of the program calls the personality routine of
+ * each CIE of the library (rust_eh_personality, __gcc_personality_v0),
+ * so its slot gets an enter stub. The compilers give a shared object the
+ * routine through a slot (DW_EH_PE_indirect, as DW.ref.rust_eh_personality).
+ * A routine with no slot stays as it is. It runs after the relocations,
+ * while each page is writable. */
+static int so_personality(bcn_so_t *s, const bcn_phdr *ehfp)
+{
+    const uint8_t *hdr, *p, *end;
+    int32_t rel;
+    if (!ehfp || ehfp->p_memsz < 8 || !so_in(s, ehfp->p_vaddr, 8))
+        return 1;
+    hdr = s->base + ehfp->p_vaddr;
+    if (hdr[0] != 1 || hdr[1] != 0x1b)
+        return 1; /* the load fails later */
+    memcpy(&rel, hdr + 4, 4);
+    p = hdr + 4 + rel;
+    end = s->base + s->hi;
+    if (p < s->base + s->lo || p > end)
+        return 1;
+    while (end - p >= 8) {
+        uint32_t len = get32(p);
+        const uint8_t *body = p + 4, *next, *q, *nul;
+        const char *aug, *c;
+        if (len == 0 || len == 0xffffffffu || len > (size_t)(end - body))
+            break;
+        next = body + len;
+        if (len >= 6 && get32(body) == 0) { /* a CIE */
+            aug = (const char *)body + 5;
+            if (!(nul = memchr(aug, 0, (size_t)(next - (const uint8_t *)aug))))
+                break;
+            if (aug[0] == 'z' && strchr(aug, 'P')) {
+                q = so_uleb(nul + 1, next);  /* the code alignment */
+                q = so_uleb(q, next);        /* the data alignment */
+                q = body[4] == 1 ? q + 1 : so_uleb(q, next); /* the register of the return */
+                q = so_uleb(q, next);        /* the length of the data */
+                for (c = aug + 1; *c && q < next; c++) {
+                    if (*c == 'P') {
+                        int enc = *q++;
+                        uintptr_t a, f;
+                        void *e;
+                        if (!(enc & 0x80) || q + 8 > next || !(a = so_eh_pointer(q, enc)))
+                            break;
+                        if (a < (uintptr_t)s->base + s->lo || a + 8 > (uintptr_t)s->base + s->hi)
+                            break;
+                        f = (uintptr_t)get64((const uint8_t *)a);
+                        if (f < (uintptr_t)s->base + s->lo || f >= (uintptr_t)s->base + s->hi)
+                            break; /* not a function of the library, or a stub already */
+                        if (!(e = so_enter((void *)f)))
+                            return fail(&s->l, "no memory for the stub of a personality routine");
+                        put64((uint8_t *)a, (uint64_t)(uintptr_t)e);
+                        break;
+                    } else if (*c == 'L' || *c == 'R') {
+                        q++;
+                    } else if (*c != 'S' && *c != 'B') {
+                        break;
+                    }
+                }
+            }
+        }
+        p = next;
+    }
+    return 1;
+}
+#endif
 
 /* The constructors: DT_INIT, then DT_INIT_ARRAY, with the arguments of
  * glibc (argc, argv, envp). std of Rust for glibc reads them. */
@@ -1938,6 +2652,9 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     for (i = 0; i < eh->e_phnum; i++)
         if (ph[i].p_type == BCN_PT_LOAD && (ph[i].p_flags & BCN_PF_X) && ph[i].p_filesz)
             so_morph_guard(s.base + ph[i].p_vaddr, (size_t)ph[i].p_filesz);
+#else
+    if (so_win() && !so_personality(&s, ehfp))
+        goto out;
 #endif
 
     /* The protection of each page: the union of the flags of its

@@ -2442,6 +2442,16 @@ step_test() {
         # or with qemu-aarch64.
         "$bin/aarch64-linux-cosmo-gcc" -O2 -fPIC -shared -nostdlib -nostdinc \
             -o "$BUILD/so_probe.so" "$ROOT/tests/cosmo/so_probe.c"
+        "$bin/x86_64-linux-cosmo-gcc" -O2 -fPIC -shared -nostdlib -nostdinc \
+            -o "$BUILD/so_probe_x86_64.so" "$ROOT/tests/cosmo/so_probe.c"
+        if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+            log "Checking the shims with a NIF library of Linux for x86_64"
+            for probe in jump:3 sig:4 unwind:1; do
+                "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
+                grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
+                grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+            done
+        fi
         case $(uname -s)-$(uname -m) in
         Linux-aarch64|Linux-arm64) probe_run="$BUILD/nif_so_check.com" ;;
         *)
@@ -2451,9 +2461,14 @@ step_test() {
         esac
         if [ -n "$probe_run" ]; then
             log "Checking the registers of a NIF library of Linux for aarch64"
-            $probe_run -w -c regs "$BUILD/so_probe.so" | tee "$BUILD/test.out"
-            grep -q ': regs: 0x5eed5eed5eed5eed$' "$BUILD/test.out"
-            grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+            # regs: x18 in the program; jump: setjmp(); sig: the signals of
+            # Linux; unwind: 1 + 10 when the personality routine has an
+            # enter stub.
+            for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0xb; do
+                $probe_run -w -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
+                grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
+                grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+            done
         else
             log "Skipping the check of the registers of aarch64: no aarch64 host or qemu-aarch64"
         fi

@@ -212,7 +212,7 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if (!x18_kept()) {
+        if (so && !x18_kept()) {
             printf("nif_so_check: %s: x18 changed after a call of the library\n", argv[i]);
             status = 1;
         }

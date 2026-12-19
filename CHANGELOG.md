@@ -33,6 +33,22 @@ notes of its release.
   Linux use the numbers of aarch64 for `O_DIRECTORY` and `O_NOFOLLOW`.
   Before, `O_NOFOLLOW` of a library for aarch64 had no effect, and
   `O_DIRECT` became `O_DIRECTORY`.
+- A precompiled NIF library of Linux gets the signals of Linux: the
+  numbers, the flags and the sets in `sigaction()`, `signal()`, `raise()`,
+  `kill()` and `pthread_sigmask()`. Before, `sigaction()` read the
+  `struct sigaction` of the library as the structure of Cosmopolitan, and
+  the numbers of some signals were wrong on macOS and the BSDs. `nftw()`
+  gives the callback the `struct stat` and the types of Linux.
+- `setjmp()` and `longjmp()` of a precompiled NIF library work on
+  aarch64. Before, `longjmp()` went back through the trampoline to a
+  frame that the stack had used again, and the program could crash (a
+  NIF with libpng or libjpeg, for example). The names of glibc
+  (`_setjmp`, `__sigsetjmp`, `__longjmp_chk`) load too.
+- On Windows on ARM64, no instruction of beam.com runs with a value of a
+  library in `x18`, so a signal always finds the TEB there. The
+  personality routine of Rust, the callback of `_Unwind_Backtrace()`, the
+  cleanup of an exception, and the handlers of `sigaction()` and `nftw()`
+  get `x18` back too.
 - beam.com uses Erlang/OTP 29.2 (ERTS 17.1.3), the newest release of
   OTP. Before, the default was OTP 29.1.2. The default Elixir stays
   1.20.5.

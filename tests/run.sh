@@ -738,12 +738,19 @@ if [ -d examples ]; then
                 tests/programs/so_check.erl -- "$abi" "$dir/so-$abi"
         fi
     done
-    # The registers x18 and x28 of a NIF library of Linux for aarch64
-    # (tests/cosmo/so_probe.c, from build.yml), on aarch64 on Linux.
+    # A small NIF library of Linux (tests/cosmo/so_probe.c, from build.yml)
+    # for the CPU: the registers x18 and x28 on aarch64, the threads, the
+    # callbacks, setjmp(), the signals of Linux, nftw() and the unwinder.
+    # On x86_64 on each system, and on aarch64 on Linux.
+    case $os-$(uname -m) in
+    linux-aarch64|linux-arm64) so_probe=so_probe.so ;;
+    *-x86_64|*-amd64) so_probe=so_probe_x86_64.so ;;
+    *) so_probe= ;;
+    esac
     if [ -f "$dir/so_probe.so" ]; then
-        case $os-$(uname -m) in
-        linux-aarch64|linux-arm64)
-            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
+        case $so_probe in
+        ?*)
+            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the unwinder: a personality routine, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
                 tests/programs/so_probe_check.erl -- "$dir"
             ;;
         *)
