@@ -422,6 +422,36 @@ of the library into the C library goes to `beam.com`.
   unique name of GCC (`STB_GNU_UNIQUE`, for example a static member of a
   template) is one object: the copy of a library that the library needs
   wins over its own copy.
+- A NIF of C++ can have the `libstdc++.so.6` of GCC in its folder, as
+  a NIF of C++ that a package gives with its `libstdc++.so.6`. libstdc++
+  uses names of glibc that Cosmopolitan does not have in the same form,
+  and `c_src/cosmo/beam_com_nif_glibc.c` gives them:
+  - The locales of glibc (the GNU model of libstdc++): each locale is
+    the C locale. `newlocale()` gives the C locale for each name, so
+    `std::locale("")` works with each value of `LANG`, and
+    `nl_langinfo_l()` gives the values of the C locale of glibc. The
+    codeset is UTF-8, as the multibyte functions of Cosmopolitan.
+  - `gettext()` and `dgettext()` give each message as it is: the
+    messages of the exceptions stay in English.
+  - The checked functions of the wide characters, `fchmodat()`,
+    `unlinkat()` and `statvfs()` with the numbers and the structure of
+    Linux, `get_nprocs()`, `arc4random()`, and `__libc_single_threaded`
+    (0: libstdc++ always uses atomic operations).
+  - On x86_64, the comparisons of `__float128`, `strtof128()` and
+    `strfromf128()`. The two conversions go through `long double`: 64
+    bits of precision, not 113.
+  - On aarch64, `strtold()`: the `strtold()` of Cosmopolitan writes the
+    format of x87 in a `long double` of aarch64, which is binary128.
+  The functions of POSIX with a locale (`newlocale()`, `uselocale()`)
+  stay the functions of Cosmopolitan for a NIF of C.
+- On aarch64, the GCC of Ubuntu and other systems signs the return
+  addresses (`-mbranch-protection=standard`): `PACIASP` and `AUTIASP`,
+  and the CFI `DW_CFA_AARCH64_negate_ra_state`. The unwinder of
+  Cosmopolitan does not authenticate a return address, so an exception
+  stopped at the first signed frame. The loader removes the signatures:
+  each such instruction becomes `NOP` (`RETAA` becomes `RET`), and each
+  `DW_CFA_AARCH64_negate_ra_state` becomes `DW_CFA_nop`. Thus the
+  library has no protection of its return addresses in beam.com.
 - A NIF of C needs more of the C library. Shims give it `fcntl()` with
   the commands and the locks of Linux, the mutex types of Linux,
   `mremap()`, `utimes()`, the ctype tables of glibc, the `__isoc99_` and
@@ -504,11 +534,8 @@ The limits:
 - A library that the NIF needs and that is not in its folder stops the
   load, and the error names it. A name that the table, the shims and the
   libraries do not have stops the load too, and the error names it.
-- The `libstdc++.so.6` of GCC does not load yet: it needs about 60 names
-  of glibc that the program does not have, for example the locales of
-  glibc, `gettext()` and the functions of `__float128`. Thus a NIF of C++
-  for Linux with its `libstdc++.so.6` gets an error that names the first
-  of them.
+- A NIF of C++ needs its `libstdc++.so.6` in its folder: beam.com has
+  no libstdc++.
 - The relocations: on x86_64 `R_X86_64_RELATIVE`, `GLOB_DAT`,
   `JUMP_SLOT`, `64`, `DTPMOD64` and `DTPOFF64`; on aarch64
   `R_AARCH64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `ABS64`, `TLSDESC`,
@@ -550,8 +577,15 @@ unwinder with a personality routine in a slot and one with no slot.
 Its libraries (`tests/cosmo/so_probe_dep.c`, from
 `tests/cosmo/so_probe.sh`) check the libraries in the folder of a NIF: a
 chain of two, a constructor, calls in both directions, data,
-thread-local data with a pointer in a new thread, and unique objects. `tests/cosmo/nif_so_check.c -w` checks the same stubs
-on Linux, with a value in `x18`.
+thread-local data with a pointer in a new thread, and unique objects.
+`tests/cosmo/nif_so_check.c -w` checks the same stubs on Linux, with a
+value in `x18`. `tests/programs/cxx_check.erl` loads
+`tests/cosmo/cxx_probe.cc`, a NIF of C++ that g++ builds with the
+`libstdc++.so.6` of g++ in its folder (`tests/cosmo/cxx_probe.sh`). The
+NIF uses 15 parts of libstdc++: exceptions of the NIF and of libstdc++,
+threads, a condition variable, `thread_local`, regular expressions, wide
+streams, `std::async`, `std::filesystem`, `std::format`,
+`std::float128_t`, and `std::locale("")`.
 `tests/cosmo/nif_so_check.c` loads a library with no ERTS and writes the
 functions of its `nif_init`; with `-n`, it writes each name that the
 library needs and that the program does not have.

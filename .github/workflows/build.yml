@@ -245,6 +245,26 @@ jobs:
           # the build of the CPU.
           sh tests/cosmo/so_probe.sh build/cosmocc/bin build
 
+      # A NIF library of Linux in C++ for x86_64 and aarch64, each with the
+      # libstdc++.so.6 of its g++ in its folder (tests/cosmo/cxx_probe.sh):
+      # tests/run.sh and tests/run.ps1 load the build of the CPU. The g++
+      # for aarch64 comes from the Ubuntu archives, with time limits.
+      - name: Build the C++ probe
+        if: matrix.out == 'beam.com'
+        run: |
+          for try in 1 2; do
+            sudo timeout 120 apt-get update -q &&
+              sudo timeout 600 apt-get install -y -q -o Acquire::Retries=3 --no-install-recommends \
+                g++-aarch64-linux-gnu &&
+              break
+            echo "Try $try to install g++-aarch64-linux-gnu failed."
+            [ "$try" = 2 ] && exit 1
+            sleep 10
+          done
+          sh tests/cosmo/cxx_probe.sh build
+          test -f build/cxx_probe-x86_64/cxx_probe.so
+          test -f build/cxx_probe-aarch64/cxx_probe.so
+
       - name: Upload the check of the pipe writes
         if: matrix.out == 'beam.com'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -263,6 +283,8 @@ jobs:
             build/libso_probe_dep2.so
             build/libso_probe_dep_x86_64.so
             build/libso_probe_dep2_x86_64.so
+            build/cxx_probe-x86_64/
+            build/cxx_probe-aarch64/
             build/ape-arm64.exe
           if-no-files-found: error
 

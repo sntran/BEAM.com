@@ -1108,6 +1108,9 @@ static const struct {
     { "utimes", (void *)bcn_so_utimes },
 };
 
+/* The names of glibc that libstdc++.so.6 needs (bcn_so_glibc). */
+#include "beam_com_nif_glibc.c"
+
 /* The libraries that a NIF library can need: their functions are in the
  * table of the program. */
 static int bcn_so_needed_ok(const char *name)
@@ -2445,6 +2448,9 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     for (k = 0; k < sizeof(bcn_so_shims) / sizeof(bcn_so_shims[0]); k++)
         if (!strcmp(name, bcn_so_shims[k].name))
             return so_import(s, i, (uintptr_t)bcn_so_shims[k].addr, out);
+    for (k = 0; k < sizeof(bcn_so_glibc) / sizeof(bcn_so_glibc[0]); k++)
+        if (!strcmp(name, bcn_so_glibc[k].name))
+            return so_import(s, i, (uintptr_t)bcn_so_glibc[k].addr, out);
     /* The program, and the libraries that the library needs: a name of
      * the C++ runtime comes from these libraries first. A function of
      * such a library needs no stub: it runs with the registers of the
@@ -2740,6 +2746,209 @@ static int so_personality(bcn_so_t *s, const bcn_phdr *ehfp)
 }
 #endif
 
+#if defined(__aarch64__)
+/*
+ * Signed return addresses (pointer authentication of ARMv8.3). The GCC of
+ * Ubuntu and of other systems compiles aarch64 code with
+ * -mbranch-protection=standard: a function signs its return address with
+ * PACIASP, and the CFI marks the signed part (DW_CFA_AARCH64_negate_ra_state).
+ * The unwinder of Cosmopolitan does not authenticate a return address,
+ * and it stops at such a frame: an exception of C++ never gets to its
+ * handler. The loader removes the signatures from the library. Each
+ * instruction that signs or authenticates the return address becomes NOP
+ * (RETAA and RETAB become RET), and each DW_CFA_AARCH64_negate_ra_state
+ * becomes DW_CFA_nop. A CPU with no pointer authentication runs these
+ * instructions as NOP already. It runs after the relocations, while each
+ * page is writable.
+ */
+static void so_pac_code(uint8_t *p, size_t n)
+{
+    uint32_t *w = (uint32_t *)(void *)p, *end = w + n / 4;
+    for (; w < end; w++) {
+        uint32_t v = *w;
+        /* HINT #24 to #31: PACIAZ, PACIASP, PACIBZ, PACIBSP, AUTIAZ,
+         * AUTIASP, AUTIBZ, AUTIBSP. */
+        if ((v & ~(7u << 5)) == 0xd503231fu)
+            *w = 0xd503201fu; /* nop */
+        else if (v == 0xd65f0bffu || v == 0xd65f0fffu) /* retaa, retab */
+            *w = 0xd65f03c0u;                          /* ret */
+    }
+}
+
+/* The size of a pointer of the encoding ENC of the CFI, or -1 for a
+ * variable size (LEB128), or -2 for an encoding that the loader does not
+ * know. */
+static int so_eh_size(int enc)
+{
+    switch (enc & 0x0f) {
+    case 0x00: case 0x04: case 0x0c: return 8;
+    case 0x02: case 0x0a: return 2;
+    case 0x03: case 0x0b: return 4;
+    case 0x01: case 0x09: return -1;
+    default: return -2;
+    }
+}
+
+/* The ULEB128 at P in *V, and the byte after it. */
+static const uint8_t *so_uleb_val(const uint8_t *p, const uint8_t *end, uint64_t *v)
+{
+    unsigned shift = 0;
+    *v = 0;
+    while (p < end) {
+        uint8_t b = *p++;
+        if (shift < 64)
+            *v |= (uint64_t)(b & 0x7f) << shift;
+        shift += 7;
+        if (!(b & 0x80))
+            break;
+    }
+    return p;
+}
+
+static const uint8_t *so_eh_skip(const uint8_t *p, const uint8_t *end, int enc)
+{
+    int n = so_eh_size(enc);
+    if (n == -1)
+        return so_uleb(p, end);
+    if (n < 0 || n > end - p)
+        return end;
+    return p + n;
+}
+
+/* The instructions of the CFI in [P, END): each
+ * DW_CFA_AARCH64_negate_ra_state becomes DW_CFA_nop. An instruction that
+ * the loader does not know stops the walk. */
+static void so_pac_cfi(uint8_t *p, uint8_t *end, int enc)
+{
+    while (p < end) {
+        uint8_t op = *p++;
+        const uint8_t *q = p;
+        uint64_t len;
+        switch (op >> 6) {
+        case 1: continue;                      /* DW_CFA_advance_loc */
+        case 2: p = (uint8_t *)so_uleb(p, end); continue; /* DW_CFA_offset */
+        case 3: continue;                      /* DW_CFA_restore */
+        }
+        switch (op) {
+        case 0x00: case 0x0a: case 0x0b: break; /* nop, remember and restore the state */
+        case 0x2d: p[-1] = 0x00; break;          /* DW_CFA_AARCH64_negate_ra_state */
+        case 0x01: q = so_eh_skip(p, end, enc); break; /* DW_CFA_set_loc */
+        case 0x02: q = p + 1; break;
+        case 0x03: q = p + 2; break;
+        case 0x04: q = p + 4; break;
+        case 0x06: case 0x07: case 0x08: case 0x0d: case 0x0e: case 0x13: case 0x2e:
+            q = so_uleb(p, end); /* one LEB128 */
+            break;
+        case 0x05: case 0x09: case 0x0c: case 0x11: case 0x12: case 0x14: case 0x15: case 0x2f:
+            q = so_uleb(so_uleb(p, end), end); /* two LEB128 */
+            break;
+        case 0x0f: case 0x10: case 0x16: /* expressions: (a register,) a length, the bytes */
+            if (op != 0x0f)
+                p = (uint8_t *)so_uleb(p, end);
+            p = (uint8_t *)so_uleb_val(p, end, &len);
+            q = len <= (uint64_t)(end - p) ? p + len : end;
+            break;
+        default:
+            return;
+        }
+        if (q > end)
+            return;
+        p = (uint8_t *)q;
+    }
+}
+
+/* The CIE at C: its encoding of pointers (R), and 1 when it has
+ * augmentation data (z). The start of its instructions goes to *INSN.
+ * 0 for a CIE that the loader does not read. */
+static int so_pac_cie(const uint8_t *c, const uint8_t *next, int *enc, int *z, const uint8_t **insn)
+{
+    const char *aug = (const char *)c + 5, *a;
+    const uint8_t *nul = memchr(aug, 0, (size_t)(next - (const uint8_t *)aug)), *q, *data_end;
+    uint64_t len;
+    if (!nul || strchr(aug, 'e')) /* "eh": an old form */
+        return 0;
+    q = so_uleb(nul + 1, next);                  /* the code alignment */
+    q = so_uleb(q, next);                        /* the data alignment */
+    q = c[4] == 1 ? q + 1 : so_uleb(q, next);   /* the register of the return */
+    *enc = 0;
+    *z = aug[0] == 'z';
+    if (!*z) {
+        *insn = q;
+        return q <= next;
+    }
+    q = so_uleb_val(q, next, &len);
+    if (len > (uint64_t)(next - q))
+        return 0;
+    data_end = q + len;
+    for (a = aug + 1; *a && q < data_end; a++) {
+        if (*a == 'R')
+            *enc = *q++;
+        else if (*a == 'L')
+            q++;
+        else if (*a == 'P')
+            q = so_eh_skip(q + 1, data_end, q[0]);
+        else if (*a != 'S' && *a != 'B' && *a != 'G')
+            return 0;
+    }
+    *insn = data_end;
+    return 1;
+}
+
+static void so_pac(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, const bcn_phdr *ehfp)
+{
+    const uint8_t *hdr;
+    uint8_t *p, *end;
+    unsigned i;
+    int32_t rel;
+
+    for (i = 0; i < phnum; i++)
+        if (ph[i].p_type == BCN_PT_LOAD && (ph[i].p_flags & BCN_PF_X) && ph[i].p_filesz &&
+            so_in(s, ph[i].p_vaddr, ph[i].p_filesz))
+            so_pac_code(s->base + ph[i].p_vaddr, (size_t)ph[i].p_filesz);
+    if (!ehfp || ehfp->p_memsz < 8 || !so_in(s, ehfp->p_vaddr, 8))
+        return;
+    hdr = s->base + ehfp->p_vaddr;
+    if (hdr[0] != 1 || hdr[1] != 0x1b)
+        return;
+    memcpy(&rel, hdr + 4, 4);
+    p = (uint8_t *)hdr + 4 + rel;
+    end = s->base + s->hi;
+    if (p < s->base + s->lo || p > end)
+        return;
+    while (end - p >= 8) {
+        uint32_t len = get32(p), id;
+        uint8_t *body = p + 4, *next;
+        const uint8_t *insn, *cie;
+        int enc, z;
+        if (len == 0 || len == 0xffffffffu || len < 4 || len > (size_t)(end - body))
+            break;
+        next = body + len;
+        id = get32(body);
+        if (id == 0) { /* a CIE */
+            if (len >= 6 && so_pac_cie(body, next, &enc, &z, &insn))
+                so_pac_cfi((uint8_t *)insn, next, enc);
+        } else if (id <= (size_t)(body - (s->base + s->lo))) { /* an FDE */
+            const uint8_t *q;
+            uint32_t clen;
+            cie = body - id;
+            clen = get32(cie);
+            if (clen >= 6 && clen <= (size_t)(end - cie - 4) && get32(cie + 4) == 0 &&
+                so_pac_cie(cie + 4, cie + 4 + clen, &enc, &z, &insn)) {
+                q = so_eh_skip(body + 4, next, enc);   /* the start */
+                q = so_eh_skip(q, next, enc & 0x0f);   /* the size */
+                if (z) {                               /* the augmentation data */
+                    uint64_t alen;
+                    q = so_uleb_val(q, next, &alen);
+                    q = alen <= (uint64_t)(next - q) ? q + alen : next;
+                }
+                so_pac_cfi((uint8_t *)q, next, enc);
+            }
+        }
+        p = next;
+    }
+}
+#endif
+
 /* The constructors: DT_INIT, then DT_INIT_ARRAY, with the arguments of
  * glibc (argc, argv, envp). std of Rust for glibc reads them. */
 typedef void (*bcn_so_init_fn)(int, char **, char **);
@@ -3028,6 +3237,7 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     if (!so_relocate(&s, rela, relasz) || !so_relocate(&s, jmprel, pltrelsz))
         goto out;
 #if defined(__aarch64__)
+    so_pac(&s, ph, eh->e_phnum, ehfp);
     __builtin___clear_cache((char *)m->data, (char *)m->data + m->data_size);
     __builtin___clear_cache((char *)map, (char *)map + total);
     if (mprotect(m->data, m->data_size, PROT_READ | PROT_EXEC)) {

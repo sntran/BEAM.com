@@ -759,6 +759,20 @@ if [ -d examples ]; then
             ;;
         esac
     fi
+    # A NIF library of Linux in C++ with the libstdc++.so.6 of GCC in its
+    # folder (tests/cosmo/cxx_probe.cc, from build.yml), for the CPU.
+    if [ -d "$dir/cxx_probe-x86_64" ]; then
+        case $so_probe in
+        ?*)
+            check beam.com '^cxx_check: load with libstdc++.so.6 of its folder: ok$@@^cxx_check: 15 parts of libstdc++: ok$@@^cxx_check: 20 processes at a time: ok$@@^cxx_check: ok$' \
+                tests/programs/cxx_check.erl -- "$dir"
+            ;;
+        *)
+            check beam.com '^cxx_check: aarch64: .*: skip$@@^cxx_check: ok$' \
+                tests/programs/cxx_check.erl -- "$dir"
+            ;;
+        esac
+    fi
     # A precompiled NIF of C from Hex: the builds of exqlite 0.44.0
     # (SQLite) for glibc, on x86_64 on each system and on aarch64 on
     # Linux, and for macOS of the CPU. They need the shims of the C library

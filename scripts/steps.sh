@@ -635,6 +635,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_seatbelt.h "$ROOT"/c_src/cosmo/beam_com_nif.c \
        "$ROOT"/c_src/cosmo/beam_com_nif.h "$ROOT"/c_src/cosmo/beam_com_nif_syms.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_so.c "$ROOT"/c_src/cosmo/beam_com_nif_macho.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_glibc.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_libc.h "$ROOT"/c_src/cosmo/beam_com_nif_cxx.h \
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
@@ -2441,6 +2442,10 @@ step_test() {
         # x18 stays the value of the program. On an aarch64 Linux host,
         # or with qemu-aarch64.
         sh "$ROOT/tests/cosmo/so_probe.sh" "$bin" "$BUILD"
+        # A NIF library of Linux in C++ with the libstdc++.so.6 of GCC in its
+        # folder (tests/cosmo/cxx_probe.sh), for each CPU with a g++ here.
+        # cxx: 32767 when each part of libstdc++ works.
+        sh "$ROOT/tests/cosmo/cxx_probe.sh" "$BUILD"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
             log "Checking the shims with a NIF library of Linux for x86_64"
             for probe in jump:3 sig:4 unwind:1 mask:2 deps:12; do
@@ -2448,6 +2453,11 @@ step_test() {
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
             done
+            if [ -f "$BUILD/cxx_probe-x86_64/cxx_probe.so" ]; then
+                "$BUILD/nif_so_check.com" -c cxx "$BUILD/cxx_probe-x86_64/cxx_probe.so" | tee "$BUILD/test.out"
+                grep -q ': cxx: 32767$' "$BUILD/test.out"
+                grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+            fi
         fi
         case $(uname -s)-$(uname -m) in
         Linux-aarch64|Linux-arm64) probe_run="$BUILD/nif_so_check.com" ;;
@@ -2468,6 +2478,15 @@ step_test() {
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
             done
+            # The C++ library, with the signed return addresses of the g++
+            # of Ubuntu, in the modes of Linux and of Windows.
+            if [ -f "$BUILD/cxx_probe-aarch64/cxx_probe.so" ]; then
+                for mode in "" -w; do
+                    $probe_run $mode -c cxx "$BUILD/cxx_probe-aarch64/cxx_probe.so" | tee "$BUILD/test.out"
+                    grep -q ': cxx: \(32767\|0x7fff\)$' "$BUILD/test.out"
+                    grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+                done
+            fi
         else
             log "Skipping the check of the registers of aarch64: no aarch64 host or qemu-aarch64"
         fi

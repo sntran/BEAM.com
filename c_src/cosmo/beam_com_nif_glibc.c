@@ -1,0 +1,623 @@
+/*
+ * BEAM.com: the names of glibc that the libstdc++.so.6 of GCC needs, and
+ * that Cosmopolitan does not have in the form of glibc
+ * (beam_com_nif_so.c includes this file). A NIF in C++ for Linux can have
+ * libstdc++.so.6 in its folder (so_needed()). libstdc++ uses the locales
+ * of glibc (its GNU model), the messages of gettext, the checked
+ * functions of _FORTIFY_SOURCE, some numbers and structures of Linux,
+ * and on x86_64 the functions of __float128.
+ *
+ * Each locale is the C locale. newlocale() gives the C locale for each
+ * name, in the layout of glibc, so std::locale("") works with each value
+ * of LANG. nl_langinfo_l() gives the values of the C locale of glibc, by
+ * the item numbers of glibc. The multibyte functions of Cosmopolitan use
+ * UTF-8, so the codeset is UTF-8.
+ */
+
+#include <sys/statvfs.h>
+#include <wctype.h>
+
+/* The struct __locale_struct of glibc: libstdc++ reads the three tables
+ * of ctype from it (the layout of __ctype_b_loc()). */
+struct bcn_glibc_locale {
+    void *data[13];
+    const unsigned short *ctype_b;
+    const int32_t *ctype_tolower;
+    const int32_t *ctype_toupper;
+    const char *names[13];
+};
+#define BCN_GLIBC_GLOBAL ((void *)-1L) /* LC_GLOBAL_LOCALE */
+
+static struct bcn_glibc_locale bcn_glibc_c;
+static pthread_once_t bcn_glibc_once = PTHREAD_ONCE_INIT;
+static _Thread_local void *bcn_glibc_current = BCN_GLIBC_GLOBAL;
+
+static void bcn_glibc_c_init(void)
+{
+    int i;
+    bcn_glibc_c.ctype_b = *bcn_ctype_b_loc();
+    bcn_glibc_c.ctype_tolower = *bcn_ctype_tolower_loc();
+    bcn_glibc_c.ctype_toupper = *bcn_ctype_toupper_loc();
+    for (i = 0; i < 13; i++)
+        bcn_glibc_c.names[i] = "C";
+}
+
+static void *bcn_glibc_c_locale(void)
+{
+    pthread_once(&bcn_glibc_once, bcn_glibc_c_init);
+    return &bcn_glibc_c;
+}
+
+/* newlocale(): the C locale for each name. */
+static void *bcn_glibc_newlocale(int mask, const char *name, void *base)
+{
+    (void)mask, (void)base;
+    if (!name) {
+        errno = EINVAL;
+        return NULL;
+    }
+    return bcn_glibc_c_locale();
+}
+
+static void *bcn_glibc_duplocale(void *l)
+{
+    (void)l;
+    return bcn_glibc_c_locale();
+}
+
+static void bcn_glibc_freelocale(void *l)
+{
+    (void)l;
+}
+
+/* uselocale(): the locale of the thread. NULL changes nothing. */
+static void *bcn_glibc_uselocale(void *l)
+{
+    void *old = bcn_glibc_current;
+    if (l)
+        bcn_glibc_current = l;
+    return old;
+}
+
+/* The items of LC_TIME of glibc from ABDAY_1 (0x20000) to T_FMT_AMPM
+ * (0x2002b), in the C locale. The wide items (_NL_WABDAY_1, 0x20034, to
+ * _NL_WT_FMT_AMPM) have the same values. */
+#define BCN_GLIBC_TIME(X)                                                                          \
+    X("Sun") X("Mon") X("Tue") X("Wed") X("Thu") X("Fri") X("Sat") X("Sunday") X("Monday")        \
+        X("Tuesday") X("Wednesday") X("Thursday") X("Friday") X("Saturday") X("Jan") X("Feb")       \
+            X("Mar") X("Apr") X("May") X("Jun") X("Jul") X("Aug") X("Sep") X("Oct") X("Nov")        \
+                X("Dec") X("January") X("February") X("March") X("April") X("May") X("June")       \
+                    X("July") X("August") X("September") X("October") X("November")              \
+                        X("December") X("AM") X("PM") X("%a %b %e %H:%M:%S %Y") X("%m/%d/%y")    \
+                            X("%H:%M:%S") X("%I:%M:%S %p")
+#define BCN_GLIBC_NARROW(S) S,
+#define BCN_GLIBC_WIDE(S) L"" S,
+static const char *const bcn_glibc_time[] = { BCN_GLIBC_TIME(BCN_GLIBC_NARROW) };
+static const wchar_t *const bcn_glibc_wtime[] = { BCN_GLIBC_TIME(BCN_GLIBC_WIDE) };
+#define BCN_GLIBC_NTIME (sizeof(bcn_glibc_time) / sizeof(bcn_glibc_time[0]))
+
+/* nl_langinfo_l(): the values of the C locale of glibc. An item of the
+ * form _WC gives a wide character in the place of the pointer, as glibc
+ * does: libstdc++ reads it through a union. */
+static char *bcn_glibc_nl_langinfo_l(int item, void *l)
+{
+    static const char char_max[] = "\377";
+    unsigned n = (unsigned)item & 0xffff;
+    (void)l;
+    switch ((unsigned)item >> 16) {
+    case 0: /* LC_CTYPE */
+        if (n == 14)       /* CODESET */
+            return "UTF-8";
+        break;
+    case 1: /* LC_NUMERIC */
+        if (n == 0)        /* RADIXCHAR */
+            return ".";
+        if (n == 3)        /* _NL_NUMERIC_DECIMAL_POINT_WC */
+            return (char *)(uintptr_t)L'.';
+        if (n == 4)        /* _NL_NUMERIC_THOUSANDS_SEP_WC */
+            return NULL;
+        if (n == 5)        /* _NL_NUMERIC_CODESET */
+            return "UTF-8";
+        break;             /* THOUSEP and GROUPING: "" */
+    case 2: /* LC_TIME */
+        if (n < BCN_GLIBC_NTIME)
+            return (char *)bcn_glibc_time[n];
+        if (n == 0x32)     /* _NL_TIME_ERA_NUM_ENTRIES: 0 */
+            return NULL;
+        if (n >= 0x34 && n < 0x34 + BCN_GLIBC_NTIME)
+            return (char *)bcn_glibc_wtime[n - 0x34];
+        if (n >= 0x60 && n <= 0x64) /* the wide items of the era */
+            return (char *)L"";
+        break;
+    case 4: /* LC_MONETARY */
+        if (n >= 7 && n <= 0x15 && n != 0xf) /* the numbers: CHAR_MAX */
+            return (char *)char_max;
+        if (n == 0xf)      /* CRNCYSTR */
+            return "-";
+        if (n == 0x2b || n == 0x2c) /* the wide decimal point and separator */
+            return NULL;
+        break;
+    case 5: /* LC_MESSAGES */
+        if (n == 0)
+            return "^[yY]";
+        if (n == 1)
+            return "^[nN]";
+        break;
+    }
+    return "";
+}
+
+/* The multibyte functions of Cosmopolitan write UTF-8. */
+static size_t bcn_glibc_mb_cur_max(void)
+{
+    return MB_CUR_MAX;
+}
+
+/* The functions with a locale: the locale is always C. */
+static int bcn_glibc_strcoll_l(const char *a, const char *b, void *l)
+{
+    (void)l;
+    return strcoll(a, b);
+}
+
+static size_t bcn_glibc_strxfrm_l(char *d, const char *s, size_t n, void *l)
+{
+    (void)l;
+    return strxfrm(d, s, n);
+}
+
+static size_t bcn_glibc_strftime_l(char *d, size_t n, const char *f, const struct tm *t, void *l)
+{
+    (void)l;
+    return strftime(d, n, f, t);
+}
+
+static double bcn_glibc_strtod_l(const char *s, char **e, void *l)
+{
+    (void)l;
+    return strtod(s, e);
+}
+
+static float bcn_glibc_strtof_l(const char *s, char **e, void *l)
+{
+    (void)l;
+    return strtof(s, e);
+}
+
+static int bcn_glibc_wcscoll_l(const wchar_t *a, const wchar_t *b, void *l)
+{
+    (void)l;
+    return wcscoll(a, b);
+}
+
+static size_t bcn_glibc_wcsxfrm_l(wchar_t *d, const wchar_t *s, size_t n, void *l)
+{
+    (void)l;
+    return wcsxfrm(d, s, n);
+}
+
+static size_t bcn_glibc_wcsftime_l(wchar_t *d, size_t n, const wchar_t *f, const struct tm *t,
+                                   void *l)
+{
+    (void)l;
+    return wcsftime(d, n, f, t);
+}
+
+static wint_t bcn_glibc_towlower_l(wint_t c, void *l)
+{
+    (void)l;
+    return towlower(c);
+}
+
+static wint_t bcn_glibc_towupper_l(wint_t c, void *l)
+{
+    (void)l;
+    return towupper(c);
+}
+
+/* The wctype_t of glibc is an unsigned long; that of Cosmopolitan fits in
+ * it. */
+static unsigned long bcn_glibc_wctype_l(const char *name, void *l)
+{
+    (void)l;
+    return (unsigned long)wctype(name);
+}
+
+static int bcn_glibc_iswctype_l(wint_t c, unsigned long t, void *l)
+{
+    (void)l;
+    return iswctype(c, (wctype_t)t);
+}
+
+/* gettext: libstdc++ gives each message of an exception to dgettext().
+ * There is no catalog: each message stays in English. */
+static char *bcn_glibc_gettext(const char *msg)
+{
+    return (char *)msg;
+}
+
+static char *bcn_glibc_dgettext(const char *domain, const char *msg)
+{
+    (void)domain;
+    return (char *)msg;
+}
+
+static char *bcn_glibc_bindtextdomain(const char *domain, const char *dir)
+{
+    (void)domain;
+    return (char *)dir;
+}
+
+static char *bcn_glibc_bind_codeset(const char *domain, const char *codeset)
+{
+    (void)domain;
+    return (char *)codeset;
+}
+
+/* The checked functions of _FORTIFY_SOURCE: the size of the buffer is in
+ * wide characters for the wide functions. */
+static size_t bcn_glibc_mbsnrtowcs_chk(wchar_t *d, const char **s, size_t nms, size_t n,
+                                       mbstate_t *ps, size_t dn)
+{
+    if (d && n > dn)
+        bcn_chk_fail();
+    return mbsnrtowcs(d, s, nms, n, ps);
+}
+
+static size_t bcn_glibc_mbsrtowcs_chk(wchar_t *d, const char **s, size_t n, mbstate_t *ps,
+                                      size_t dn)
+{
+    if (d && n > dn)
+        bcn_chk_fail();
+    return mbsrtowcs(d, s, n, ps);
+}
+
+static ssize_t bcn_glibc_read_chk(int fd, void *b, size_t n, size_t bn)
+{
+    if (n > bn)
+        bcn_chk_fail();
+    return read(fd, b, n);
+}
+
+static wchar_t *bcn_glibc_wmemcpy_chk(wchar_t *d, const wchar_t *s, size_t n, size_t dn)
+{
+    if (n > dn)
+        bcn_chk_fail();
+    return wmemcpy(d, s, n);
+}
+
+static wchar_t *bcn_glibc_wmemset_chk(wchar_t *d, wchar_t c, size_t n, size_t dn)
+{
+    if (n > dn)
+        bcn_chk_fail();
+    return wmemset(d, c, n);
+}
+
+/* openat() with no mode: the flags of Linux (beam_rs_openat()). */
+static int bcn_glibc_openat_2(int dir, const char *path, int flags)
+{
+    return beam_rs_openat(dir, path, flags);
+}
+
+/* 0: the process can have threads, so libstdc++ always uses atomic
+ * operations. */
+static char bcn_glibc_single_threaded = 0;
+
+static uint32_t bcn_glibc_arc4random(void)
+{
+    uint32_t r;
+    if (getentropy(&r, sizeof(r)))
+        abort(); /* as glibc, with no source of entropy */
+    return r;
+}
+
+static int bcn_glibc_get_nprocs(void)
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int)n : 1;
+}
+
+/* The numbers of Linux for the folder of the process (AT_FDCWD) and the
+ * flags of fchmodat() and unlinkat(). */
+#define BCN_LINUX_AT_FDCWD (-100)
+#define BCN_LINUX_AT_SYMLINK_NOFOLLOW 0x100
+#define BCN_LINUX_AT_REMOVEDIR 0x200
+
+static int bcn_glibc_fchmodat(int dir, const char *path, mode_t mode, int flags)
+{
+    if (flags & ~BCN_LINUX_AT_SYMLINK_NOFOLLOW) {
+        errno = EINVAL;
+        return -1;
+    }
+    return fchmodat(dir == BCN_LINUX_AT_FDCWD ? AT_FDCWD : dir, path, mode,
+                    flags ? AT_SYMLINK_NOFOLLOW : 0);
+}
+
+static int bcn_glibc_unlinkat(int dir, const char *path, int flags)
+{
+    if (flags & ~BCN_LINUX_AT_REMOVEDIR) {
+        errno = EINVAL;
+        return -1;
+    }
+    return unlinkat(dir == BCN_LINUX_AT_FDCWD ? AT_FDCWD : dir, path, flags ? AT_REMOVEDIR : 0);
+}
+
+/* The struct statvfs of glibc on x86_64 and aarch64 (112 bytes). */
+struct bcn_glibc_statvfs {
+    unsigned long bsize, frsize, blocks, bfree, bavail, files, ffree, favail, fsid, flag, namemax;
+    unsigned type;
+    int spare[5];
+};
+_Static_assert(sizeof(struct bcn_glibc_statvfs) == 112, "the struct statvfs of glibc");
+
+static int bcn_glibc_statvfs(const char *path, struct bcn_glibc_statvfs *g)
+{
+    struct statvfs h;
+    if (statvfs(path, &h))
+        return -1;
+    memset(g, 0, sizeof(*g));
+    g->bsize = h.f_bsize;
+    g->frsize = h.f_frsize;
+    g->blocks = h.f_blocks;
+    g->bfree = h.f_bfree;
+    g->bavail = h.f_bavail;
+    g->files = h.f_files;
+    g->ffree = h.f_ffree;
+    g->favail = h.f_favail;
+    g->fsid = h.f_fsid;
+    g->flag = h.f_flag;
+    g->namemax = h.f_namemax;
+    return 0;
+}
+
+#if defined(__x86_64__)
+/* The functions of __float128 (binary128) of libgcc. GCC calls these
+ * same functions for each operation of __float128, so the code reads the
+ * bits only: two words, as in the registers of the SSE unit. */
+typedef struct {
+    uint64_t lo, hi;
+} bcn_q;
+
+static bcn_q bcn_q_bits(__float128 x)
+{
+    bcn_q q;
+    memcpy(&q, &x, sizeof(q));
+    return q;
+}
+
+static int bcn_q_nan(bcn_q a)
+{
+    return ((a.hi >> 48) & 0x7fff) == 0x7fff && ((a.hi << 16) | a.lo);
+}
+
+/* -1, 0 or 1; 2 when A or B is a NaN. */
+static int bcn_q_cmp(__float128 x, __float128 y)
+{
+    bcn_q a = bcn_q_bits(x), b = bcn_q_bits(y);
+    uint64_t ha = a.hi & ~(1ull << 63), hb = b.hi & ~(1ull << 63);
+    int sa = (int)(a.hi >> 63), sb = (int)(b.hi >> 63), greater;
+    if (bcn_q_nan(a) || bcn_q_nan(b))
+        return 2;
+    if (!ha && !a.lo && !hb && !b.lo) /* +0 and -0 */
+        return 0;
+    if (sa != sb)
+        return sa ? -1 : 1;
+    if (ha == hb && a.lo == b.lo)
+        return 0;
+    greater = ha > hb || (ha == hb && a.lo > b.lo);
+    return greater ^ sa ? 1 : -1;
+}
+
+/* The results of libgcc: a NaN gives "not equal" and "not less". The
+ * type of the result is a word (long) on x86_64: the caller reads all of
+ * the register. */
+static long bcn_q_eqtf2(__float128 a, __float128 b)
+{
+    int c = bcn_q_cmp(a, b);
+    return c == 2 ? 1 : c != 0;
+}
+
+static long bcn_q_letf2(__float128 a, __float128 b)
+{
+    int c = bcn_q_cmp(a, b);
+    return c == 2 ? 1 : c;
+}
+
+static long bcn_q_getf2(__float128 a, __float128 b)
+{
+    int c = bcn_q_cmp(a, b);
+    return c == 2 ? -1 : c;
+}
+
+static long bcn_q_unordtf2(__float128 a, __float128 b)
+{
+    return bcn_q_cmp(a, b) == 2;
+}
+
+/* long double of x86_64 (64 bits of precision) to binary128: exact. */
+static __float128 bcn_q_from_ld(long double x)
+{
+    unsigned char b[16];
+    uint64_t m;
+    uint16_t se;
+    bcn_q q;
+    __float128 r;
+    memcpy(b, &x, 10);
+    memcpy(&m, b, 8);
+    memcpy(&se, b + 8, 2);
+    m &= ~(1ull << 63); /* the explicit bit */
+    q.hi = ((uint64_t)se << 48) | (m >> 15);
+    q.lo = m << 49;
+    memcpy(&r, &q, sizeof(r));
+    return r;
+}
+
+/* binary128 to long double of x86_64, rounded to the nearest value (ties
+ * to even). */
+static long double bcn_q_to_ld(__float128 x)
+{
+    bcn_q q = bcn_q_bits(x);
+    unsigned char b[16] = { 0 };
+    uint16_t se = (uint16_t)(q.hi >> 48), e = se & 0x7fff;
+    uint64_t f = (q.hi << 15) | (q.lo >> 49), rest = q.lo & ((1ull << 49) - 1);
+    uint64_t half = 1ull << 48, m;
+    long double r;
+    f &= ~(1ull << 63);
+    if (e == 0x7fff) { /* infinity or NaN */
+        m = (1ull << 63) | f;
+        if (((q.hi << 16) | q.lo) && !f)
+            m |= 1ull << 62; /* a quiet NaN */
+    } else {
+        m = (e ? 1ull << 63 : 0) | f;
+        if (rest > half || (rest == half && (m & 1))) {
+            if (++m == 0) { /* 0xffff...ffff + 1 */
+                m = 1ull << 63;
+                e++;
+            } else if (!e && (m >> 63)) {
+                e = 1; /* a subnormal that becomes normal */
+            }
+            if (e == 0x7fff)
+                m = 1ull << 63; /* infinity */
+        }
+        se = (uint16_t)((se & 0x8000) | e);
+    }
+    memcpy(b, &m, 8);
+    memcpy(b + 8, &se, 2);
+    memcpy(&r, b, sizeof(r));
+    return r;
+}
+
+/* strtof128() and strfromf128() of glibc, through long double: 64 bits of
+ * precision, not 113. */
+static __float128 bcn_q_strtof128(const char *s, char **end)
+{
+    return bcn_q_from_ld(strtold(s, end));
+}
+
+static int bcn_q_strfromf128(char *d, size_t n, const char *format, __float128 x)
+{
+    char f[32];
+    size_t k = strlen(format);
+    /* "%[.PRECISION]CONVERSION": the same with L before the conversion. */
+    if (k < 2 || k + 2 > sizeof(f) || format[0] != '%') {
+        errno = EINVAL;
+        return -1;
+    }
+    memcpy(f, format, k - 1);
+    f[k - 1] = 'L';
+    f[k] = format[k - 1];
+    f[k + 1] = 0;
+    return snprintf(d, n, f, bcn_q_to_ld(x));
+}
+#endif
+
+#if defined(__aarch64__)
+/* long double of aarch64 is binary128, but strtold() of Cosmopolitan
+ * writes the format of x87 there (strtorx() of gdtoa): 64 bits of
+ * mantissa with its explicit bit, then the sign and the exponent. The
+ * library gets a strtold() that changes this format to binary128, with
+ * no loss. When strtold() of Cosmopolitan gives binary128, the library
+ * gets its value as it is. */
+static pthread_once_t bcn_ld_once = PTHREAD_ONCE_INIT;
+static int bcn_ld_x87;
+
+static void bcn_ld_check(void)
+{
+    uint64_t w[2];
+    long double t = strtold("1.5", NULL);
+    memcpy(w, &t, sizeof(w));
+    bcn_ld_x87 = w[0] == 0xc000000000000000ull && (w[1] & 0xffff) == 0x3fff;
+}
+
+static long double bcn_glibc_strtold(const char *s, char **end)
+{
+    long double x = strtold(s, end);
+    uint64_t w[2], m, f, out[2];
+    unsigned e, se;
+    pthread_once(&bcn_ld_once, bcn_ld_check);
+    if (!bcn_ld_x87)
+        return x;
+    memcpy(w, &x, sizeof(w));
+    m = w[0];
+    se = (unsigned)(w[1] & 0xffff);
+    e = se & 0x7fff;
+    f = m & ~(1ull << 63); /* the explicit bit goes */
+    if (!e && (m >> 63))
+        e = 1; /* a pseudo-subnormal of x87 */
+    out[1] = ((uint64_t)((se & 0x8000) | e) << 48) | (f >> 15);
+    out[0] = f << 49;
+    memcpy(&x, out, sizeof(x));
+    return x;
+}
+
+static long double bcn_glibc_strtold_l(const char *s, char **end, void *l)
+{
+    (void)l;
+    return bcn_glibc_strtold(s, end);
+}
+#endif
+
+/* The names, by the name in the library. The table of the program keeps
+ * newlocale(), uselocale() and the other names of POSIX: a NIF of C gives
+ * their locales to the functions of Cosmopolitan. libstdc++ calls only
+ * the names of glibc with "__". */
+static const struct {
+    const char *name;
+    void *addr;
+} bcn_so_glibc[] = {
+    { "__ctype_get_mb_cur_max", (void *)bcn_glibc_mb_cur_max },
+    { "__duplocale", (void *)bcn_glibc_duplocale },
+    { "__freelocale", (void *)bcn_glibc_freelocale },
+    { "__getauxval", (void *)beam_rs_getauxval },
+    { "__iswctype_l", (void *)bcn_glibc_iswctype_l },
+    { "__libc_single_threaded", (void *)&bcn_glibc_single_threaded },
+    { "__mbsnrtowcs_chk", (void *)bcn_glibc_mbsnrtowcs_chk },
+    { "__mbsrtowcs_chk", (void *)bcn_glibc_mbsrtowcs_chk },
+    { "__newlocale", (void *)bcn_glibc_newlocale },
+    { "__nl_langinfo_l", (void *)bcn_glibc_nl_langinfo_l },
+    { "__openat_2", (void *)bcn_glibc_openat_2 },
+    { "__read_chk", (void *)bcn_glibc_read_chk },
+    { "__strcoll_l", (void *)bcn_glibc_strcoll_l },
+    { "__strftime_l", (void *)bcn_glibc_strftime_l },
+    { "__strtod_l", (void *)bcn_glibc_strtod_l },
+    { "__strtof_l", (void *)bcn_glibc_strtof_l },
+    { "__strxfrm_l", (void *)bcn_glibc_strxfrm_l },
+    { "__towlower_l", (void *)bcn_glibc_towlower_l },
+    { "__towupper_l", (void *)bcn_glibc_towupper_l },
+    { "__uselocale", (void *)bcn_glibc_uselocale },
+    { "__wcscoll_l", (void *)bcn_glibc_wcscoll_l },
+    { "__wcsftime_l", (void *)bcn_glibc_wcsftime_l },
+    { "__wcsxfrm_l", (void *)bcn_glibc_wcsxfrm_l },
+    { "__wctype_l", (void *)bcn_glibc_wctype_l },
+    { "__wmemcpy_chk", (void *)bcn_glibc_wmemcpy_chk },
+    { "__wmemset_chk", (void *)bcn_glibc_wmemset_chk },
+    { "arc4random", (void *)bcn_glibc_arc4random },
+    { "bind_textdomain_codeset", (void *)bcn_glibc_bind_codeset },
+    { "bindtextdomain", (void *)bcn_glibc_bindtextdomain },
+    { "dgettext", (void *)bcn_glibc_dgettext },
+    { "fchmodat", (void *)bcn_glibc_fchmodat },
+    { "fseeko64", (void *)fseeko },
+    { "ftello64", (void *)ftello },
+    { "get_nprocs", (void *)bcn_glibc_get_nprocs },
+    { "get_nprocs_conf", (void *)bcn_glibc_get_nprocs },
+    { "gettext", (void *)bcn_glibc_gettext },
+    { "statvfs", (void *)bcn_glibc_statvfs },
+    { "statvfs64", (void *)bcn_glibc_statvfs },
+    { "unlinkat", (void *)bcn_glibc_unlinkat },
+#if defined(__aarch64__)
+    { "__strtold_l", (void *)bcn_glibc_strtold_l },
+    { "strtold", (void *)bcn_glibc_strtold },
+    { "strtold_l", (void *)bcn_glibc_strtold_l },
+#endif
+#if defined(__x86_64__)
+    { "__eqtf2", (void *)bcn_q_eqtf2 },
+    { "__getf2", (void *)bcn_q_getf2 },
+    { "__gttf2", (void *)bcn_q_getf2 },
+    { "__letf2", (void *)bcn_q_letf2 },
+    { "__lttf2", (void *)bcn_q_letf2 },
+    { "__netf2", (void *)bcn_q_eqtf2 },
+    { "__unordtf2", (void *)bcn_q_unordtf2 },
+    { "strfromf128", (void *)bcn_q_strfromf128 },
+    { "strtof128", (void *)bcn_q_strtof128 },
+#endif
+};

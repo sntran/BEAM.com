@@ -52,9 +52,17 @@ notes of its release.
   runtime comes from these libraries first. Their thread-local data, the
   versions of their names and the unique objects of GCC work as on Linux.
   A library that is not in the folder stops the load, and the error names
-  it. The `libstdc++.so.6` of GCC does not load yet. The initial values of
-  the thread-local data come from a library after its relocations, so a
-  pointer there is correct in each thread.
+  it. The initial values of the thread-local data come from a library
+  after its relocations, so a pointer there is correct in each thread.
+- A precompiled NIF of C++ for Linux loads with the `libstdc++.so.6` of
+  GCC in its folder: the loader gives libstdc++ the names of glibc that
+  it needs (the locales, gettext, `__float128` and other names). On
+  aarch64, the loader removes the signatures of the return addresses
+  (`-mbranch-protection`), because the unwinder of Cosmopolitan does not
+  authenticate them.
+  `strtold()` of a NIF of Linux for aarch64 gives binary128. A NIF of
+  C++ with 15 parts of libstdc++ passes on x86_64 and aarch64. See
+  "Precompiled NIF libraries of Linux" in `docs/NIFS.md`.
 - On Windows on ARM64, no instruction of beam.com runs with a value of a
   library in `x18`, so a signal always finds the TEB there. The
   personality routine of a library (in a slot or not), the callback of

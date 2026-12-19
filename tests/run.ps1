@@ -431,6 +431,13 @@ if (Test-Path "examples") {
     if ((Test-Path (Join-Path $Dir $soProbe)) -or (Skip "${soProbe}: not in $Dir")) {
         Check "beam.com" '(?m)^so_probe_check: 1000 calls of the program: ok@@(?m)^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok@@(?m)^so_probe_check: qsort of 10000 integers: ok@@(?m)^so_probe_check: 1000 resources and their destructors: ok@@(?m)^so_probe_check: 1000 calls through enif_schedule_nif: ok@@(?m)^so_probe_check: 8 threads of enif_thread_create: ok@@(?m)^so_probe_check: setjmp and longjmp of the library, 3 forms: ok@@(?m)^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok@@(?m)^so_probe_check: nftw of 3 files and 2 folders: ok@@(?m)^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok@@(?m)^so_probe_check: 2 libraries in the folder of the NIF: ok@@(?m)^so_probe_check: a library that is not in the folder: an error that names it: ok@@(?m)^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]+ frames: ok@@(?m)^so_probe_check: 50 processes at a time: ok@@(?m)^so_probe_check: ok' @("tests/programs/so_probe_check.erl", "--", $Dir)
     }
+    # A NIF library of Linux in C++ with the libstdc++.so.6 of GCC in its
+    # folder (tests/cosmo/cxx_probe.cc, from build.yml), for the CPU of the
+    # process.
+    $cxxProbe = if ($arm64) { "cxx_probe-aarch64" } else { "cxx_probe-x86_64" }
+    if ((Test-Path (Join-Path $Dir $cxxProbe)) -or (Skip "${cxxProbe}: not in $Dir")) {
+        Check "beam.com" '(?m)^cxx_check: load with libstdc\+\+\.so\.6 of its folder: ok@@(?m)^cxx_check: 15 parts of libstdc\+\+: ok@@(?m)^cxx_check: 20 processes at a time: ok@@(?m)^cxx_check: ok' @("tests/programs/cxx_check.erl", "--", $Dir)
+    }
     if ($arm64) {
         # BEAM_COM_NATIVE=0: the x86_64 half, under the emulation of
         # Windows, loads the x86_64 files of Linux (docs/NIFS.md).
@@ -439,6 +446,9 @@ if (Test-Path "examples") {
         Check "beam.com" '(?m)^exqlite_check: compile and load in [0-9]+ ms: ok@@(?m)^exqlite_check: the WAL mode: ok@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "linux", (Join-Path $Dir "exqlite-x64")) -Net
         if (Test-Path (Join-Path $Dir "so_probe_x86_64.so")) {
             Check "beam.com" '(?m)^so_probe_check: setjmp and longjmp of the library, 3 forms: ok@@(?m)^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok@@(?m)^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok@@(?m)^so_probe_check: 2 libraries in the folder of the NIF: ok@@(?m)^so_probe_check: a library that is not in the folder: an error that names it: ok@@(?m)^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]+ frames: ok@@(?m)^so_probe_check: ok' @("tests/programs/so_probe_check.erl", "--", $Dir)
+        }
+        if (Test-Path (Join-Path $Dir "cxx_probe-x86_64")) {
+            Check "beam.com" '(?m)^cxx_check: load with libstdc\+\+\.so\.6 of its folder: ok@@(?m)^cxx_check: 15 parts of libstdc\+\+: ok@@(?m)^cxx_check: 20 processes at a time: ok@@(?m)^cxx_check: ok' @("tests/programs/cxx_check.erl", "--", $Dir)
         }
         Remove-Item Env:BEAM_COM_NATIVE
     }
