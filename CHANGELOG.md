@@ -60,8 +60,11 @@ notes of its release.
   aarch64, the loader removes the signatures of the return addresses
   (`-mbranch-protection`), because the unwinder of Cosmopolitan does not
   authenticate them.
-  `strtold()` of a NIF of Linux for aarch64 gives binary128. A NIF of
-  C++ with 15 parts of libstdc++ passes on x86_64 and aarch64. See
+  `strtold()` of a NIF of Linux for aarch64 gives binary128. The timed
+  waits of pthread with a clock of Linux load, so
+  `std::condition_variable::wait_for()` and `std::timed_mutex` work, and
+  the functions of pthread give the error numbers of Linux. A NIF of C++
+  with 18 parts of libstdc++ passes on x86_64 and aarch64. See
   "Precompiled NIF libraries of Linux" in `docs/NIFS.md`.
 - On Windows on ARM64, no instruction of beam.com runs with a value of a
   library in `x18`, so a signal always finds the TEB there. The

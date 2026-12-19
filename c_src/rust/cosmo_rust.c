@@ -98,7 +98,12 @@ int beam_rs_clock_nanosleep(int clock, int flags, const struct timespec *t, stru
 long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
   if (n == SYS_FUTEX) {
     int op = b & ~128; /* FUTEX_PRIVATE_FLAG */
-    if (op == 0 || op == 9) { /* FUTEX_WAIT, FUTEX_WAIT_BITSET (absolute, monotonic) */
+    int clock = CLOCK_MONOTONIC;
+    if (op == (9 | 256)) { /* FUTEX_WAIT_BITSET with FUTEX_CLOCK_REALTIME */
+      op = 9;
+      clock = CLOCK_REALTIME;
+    }
+    if (op == 0 || op == 9) { /* FUTEX_WAIT, FUTEX_WAIT_BITSET (absolute) */
       struct timespec abs, *t = (struct timespec *)d;
       if (t && op == 0) { /* FUTEX_WAIT has a relative time */
         clock_gettime(CLOCK_MONOTONIC, &abs);
@@ -107,11 +112,11 @@ long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
         if (abs.tv_nsec >= 1000000000) abs.tv_sec++, abs.tv_nsec -= 1000000000;
         t = &abs;
       }
-      int r = cosmo_futex_wait((_Atomic(int) *)a, (int)c, 0, CLOCK_MONOTONIC, t);
+      int r = cosmo_futex_wait((_Atomic(int) *)a, (int)c, 0, clock, t);
       if (r < 0) return set_linux_errno(linux_errno(-r)), -1;
       return 0;
     }
-    if (op == 1) { /* FUTEX_WAKE */
+    if (op == 1 || op == 10) { /* FUTEX_WAKE, FUTEX_WAKE_BITSET */
       int r = cosmo_futex_wake((_Atomic(int) *)a, (int)c, 0);
       return r < 0 ? 0 : r;
     }

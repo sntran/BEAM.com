@@ -436,7 +436,7 @@ if (Test-Path "examples") {
     # process.
     $cxxProbe = if ($arm64) { "cxx_probe-aarch64" } else { "cxx_probe-x86_64" }
     if ((Test-Path (Join-Path $Dir $cxxProbe)) -or (Skip "${cxxProbe}: not in $Dir")) {
-        Check "beam.com" '(?m)^cxx_check: load with libstdc\+\+\.so\.6 of its folder: ok@@(?m)^cxx_check: 15 parts of libstdc\+\+: ok@@(?m)^cxx_check: 20 processes at a time: ok@@(?m)^cxx_check: ok' @("tests/programs/cxx_check.erl", "--", $Dir)
+        Check "beam.com" '(?m)^cxx_check: load with libstdc\+\+\.so\.6 of its folder: ok@@(?m)^cxx_check: 18 parts of libstdc\+\+: ok@@(?m)^cxx_check: 20 processes at a time: ok@@(?m)^cxx_check: ok' @("tests/programs/cxx_check.erl", "--", $Dir)
     }
     if ($arm64) {
         # BEAM_COM_NATIVE=0: the x86_64 half, under the emulation of
@@ -448,7 +448,7 @@ if (Test-Path "examples") {
             Check "beam.com" '(?m)^so_probe_check: setjmp and longjmp of the library, 3 forms: ok@@(?m)^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok@@(?m)^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok@@(?m)^so_probe_check: 2 libraries in the folder of the NIF: ok@@(?m)^so_probe_check: a library that is not in the folder: an error that names it: ok@@(?m)^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]+ frames: ok@@(?m)^so_probe_check: ok' @("tests/programs/so_probe_check.erl", "--", $Dir)
         }
         if (Test-Path (Join-Path $Dir "cxx_probe-x86_64")) {
-            Check "beam.com" '(?m)^cxx_check: load with libstdc\+\+\.so\.6 of its folder: ok@@(?m)^cxx_check: 15 parts of libstdc\+\+: ok@@(?m)^cxx_check: 20 processes at a time: ok@@(?m)^cxx_check: ok' @("tests/programs/cxx_check.erl", "--", $Dir)
+            Check "beam.com" '(?m)^cxx_check: load with libstdc\+\+\.so\.6 of its folder: ok@@(?m)^cxx_check: 18 parts of libstdc\+\+: ok@@(?m)^cxx_check: 20 processes at a time: ok@@(?m)^cxx_check: ok' @("tests/programs/cxx_check.erl", "--", $Dir)
         }
         Remove-Item Env:BEAM_COM_NATIVE
     }

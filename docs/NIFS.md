@@ -444,6 +444,17 @@ of the library into the C library goes to `beam.com`.
     bits of precision, not 113.
   - On aarch64, `strtold()`: the `strtold()` of Cosmopolitan writes the
     format of x87 in a `long double` of aarch64, which is binary128.
+  - The timed waits of pthread with a clock of Linux, which the headers
+    of libstdc++ use for `std::condition_variable::wait_for()`,
+    `std::timed_mutex` and `std::shared_timed_mutex`:
+    `pthread_cond_clockwait()`, `pthread_mutex_clocklock()` and
+    `timedlock()`, the timed locks of a read-write lock, and the clock of
+    `pthread_condattr_setclock()`. Cosmopolitan has no timed lock of a
+    mutex or of a read-write lock: such a lock tries again after a sleep
+    that doubles, up to 1 ms. The functions of pthread with a timeout and
+    the `trylock` functions give the error numbers of Linux
+    (`ETIMEDOUT`, `EBUSY`). The futex of `syscall()` takes
+    `FUTEX_CLOCK_REALTIME` too.
   A library gets these functions for the names of glibc (`__newlocale`)
   and of POSIX (`newlocale`), because libstdc++ uses both. A function of
   Cosmopolitan with a locale (`strtod_l()`) reads such a locale as the C
@@ -591,10 +602,11 @@ thread-local data with a pointer in a new thread, and unique objects.
 value in `x18`. `tests/programs/cxx_check.erl` loads
 `tests/cosmo/cxx_probe.cc`, a NIF of C++ that g++ builds with the
 `libstdc++.so.6` of g++ in its folder (`tests/cosmo/cxx_probe.sh`). The
-NIF uses 15 parts of libstdc++: exceptions of the NIF and of libstdc++,
+NIF uses 18 parts of libstdc++: exceptions of the NIF and of libstdc++,
 threads, a condition variable, `thread_local`, regular expressions, wide
 streams, `std::async`, `std::filesystem`, `std::format`,
-`std::float128_t`, and `std::locale("")`.
+`std::float128_t`, `std::locale("")`, timed waits, `std::latch`,
+`std::barrier`, the waits of a `std::future`, and file streams.
 `tests/cosmo/nif_so_check.c` loads a library with no ERTS and writes the
 functions of its `nif_init`; with `-n`, it writes each name that the
 library needs and that the program does not have.

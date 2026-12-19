@@ -17,13 +17,14 @@
 -export([main/1]).
 
 -define(M, cxx_probe).
--define(ALL, 32767).
+-define(ALL, 262143).
 
 parts() ->
     ["strings", "an exception of the NIF", "an exception of libstdc++", "a string stream",
      "std::thread", "a condition variable", "thread_local", "std::regex", "a wide stream",
      "an exception_ptr and std::async", "std::filesystem", "std::format",
-     "std::cout and std::random_device", "std::float128_t", "std::locale(\"\")"].
+     "std::cout and std::random_device", "std::float128_t", "std::locale(\"\")",
+     "timed waits", "latch, barrier and future waits", "file streams"].
 
 main([Dir]) ->
     case {erlang:system_info(system_architecture), os:type()} of

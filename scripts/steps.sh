@@ -2444,7 +2444,7 @@ step_test() {
         sh "$ROOT/tests/cosmo/so_probe.sh" "$bin" "$BUILD"
         # A NIF library of Linux in C++ with the libstdc++.so.6 of GCC in its
         # folder (tests/cosmo/cxx_probe.sh), for each CPU with a g++ here.
-        # cxx: 32767 when each part of libstdc++ works.
+        # cxx: 262143 when each part of libstdc++ works.
         sh "$ROOT/tests/cosmo/cxx_probe.sh" "$BUILD"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
             log "Checking the shims with a NIF library of Linux for x86_64"
@@ -2455,7 +2455,7 @@ step_test() {
             done
             if [ -f "$BUILD/cxx_probe-x86_64/cxx_probe.so" ]; then
                 "$BUILD/nif_so_check.com" -c cxx "$BUILD/cxx_probe-x86_64/cxx_probe.so" | tee "$BUILD/test.out"
-                grep -q ': cxx: 32767$' "$BUILD/test.out"
+                grep -q ': cxx: 262143$' "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
             fi
         fi
@@ -2483,7 +2483,7 @@ step_test() {
             if [ -f "$BUILD/cxx_probe-aarch64/cxx_probe.so" ]; then
                 for mode in "" -w; do
                     $probe_run $mode -c cxx "$BUILD/cxx_probe-aarch64/cxx_probe.so" | tee "$BUILD/test.out"
-                    grep -q ': cxx: \(32767\|0x7fff\)$' "$BUILD/test.out"
+                    grep -q ': cxx: \(262143\|0x3ffff\)$' "$BUILD/test.out"
                     grep -q '^nif_so_check: ok$' "$BUILD/test.out"
                 done
             fi

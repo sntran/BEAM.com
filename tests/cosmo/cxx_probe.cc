@@ -5,9 +5,10 @@
  * (c_src/cosmo/beam_com_nif_so.c) loads libstdc++.so.6 before the NIF,
  * and gives libstdc++ the names of glibc that it needs.
  *
- * cxx() gives one bit for each part of libstdc++ that works, 32767 for
- * all. An exception of a part gives 0 for that part. With no ERTS (tests/cosmo/nif_so_check.c -c cxx), it gives the
- * same value as an integer:
+ * cxx() gives one bit for each part of libstdc++ that works. An
+ * exception of a part gives 0 for that part. With no ERTS
+ * (tests/cosmo/nif_so_check.c -c cxx), it gives the same value as an
+ * integer:
  *
  *   1      strings, a vector and std::to_string()
  *   2      an exception of the NIF, caught in the NIF
@@ -28,8 +29,18 @@
  *          comparison (__float128 on x86_64, long double on aarch64)
  *   16384  std::locale(""), a named locale and std::locale("C"): the
  *          formats of the C locale
+ *   32768  timed waits with the clocks of Linux: a condition variable, a
+ *          timed mutex, a shared timed mutex, a semaphore, and
+ *          pthread_cond_timedwait() on CLOCK_MONOTONIC with ETIMEDOUT
+ *   65536  std::latch, std::barrier, std::atomic::wait(), and the waits
+ *          of a std::future on the steady and the system clocks
+ *   131072 std::ofstream and std::ifstream
+ *
+ * All the parts give 262143.
  */
 #include <atomic>
+#include <barrier>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -39,12 +50,17 @@
 #include <filesystem>
 #include <format>
 #include <future>
+#include <fstream>
 #include <iostream>
+#include <latch>
 #include <locale>
 #include <map>
 #include <mutex>
 #include <random>
+#include <pthread.h>
 #include <regex>
+#include <semaphore>
+#include <shared_mutex>
 #include <sstream>
 #include <stdexcept>
 #include <stdfloat>
@@ -262,11 +278,123 @@ int locales()
     }
 }
 
+using namespace std::chrono_literals;
+
+// The time of F: at least 30 ms, and less than 2 s.
+template <class F> bool waits_30ms(F f)
+{
+    auto t0 = std::chrono::steady_clock::now();
+    bool timed_out = f();
+    auto dt = std::chrono::steady_clock::now() - t0;
+    return timed_out && dt >= 30ms && dt < 2s;
+}
+
+int timed_waits()
+{
+    int ok = 1;
+    std::mutex m;
+    std::condition_variable cv;
+    {
+        std::unique_lock<std::mutex> l(m);
+        ok &= waits_30ms([&] { return !cv.wait_for(l, 30ms, [] { return false; }); });
+    }
+    std::timed_mutex tm;
+    std::shared_timed_mutex sm;
+    tm.lock();
+    sm.lock();
+    std::thread t([&] {
+        ok &= waits_30ms([&] { return !tm.try_lock_for(30ms); });
+        ok &= waits_30ms([&] { return !sm.try_lock_shared_for(30ms); });
+    });
+    t.join();
+    tm.unlock();
+    sm.unlock();
+    std::counting_semaphore<4> sem(0);
+    ok &= waits_30ms([&] { return !sem.try_acquire_for(30ms); });
+    // The C interface: a condition variable on CLOCK_MONOTONIC, and the
+    // numbers of Linux in the results.
+    pthread_condattr_t ca;
+    pthread_cond_t c;
+    pthread_mutex_t pm = PTHREAD_MUTEX_INITIALIZER;
+    clockid_t id = -1;
+    pthread_condattr_init(&ca);
+    ok &= pthread_condattr_setclock(&ca, CLOCK_MONOTONIC) == 0;
+    ok &= pthread_condattr_getclock(&ca, &id) == 0 && id == CLOCK_MONOTONIC;
+    pthread_cond_init(&c, &ca);
+    pthread_mutex_lock(&pm);
+    ok &= waits_30ms([&] {
+        struct timespec abs;
+        clock_gettime(CLOCK_MONOTONIC, &abs);
+        abs.tv_nsec += 30000000;
+        if (abs.tv_nsec >= 1000000000)
+            abs.tv_sec++, abs.tv_nsec -= 1000000000;
+        int r;
+        while ((r = pthread_cond_timedwait(&c, &pm, &abs)) == 0)
+            ;
+        return r == ETIMEDOUT;
+    });
+    std::thread t2([&] { ok &= pthread_mutex_trylock(&pm) == EBUSY; });
+    t2.join();
+    pthread_mutex_unlock(&pm);
+    pthread_cond_destroy(&c);
+    pthread_condattr_destroy(&ca);
+    return ok;
+}
+
+int waits()
+{
+    std::latch lt(3);
+    std::barrier br(3);
+    std::atomic<int> n{0}, w{0};
+    std::thread a([&] { lt.count_down(); br.arrive_and_wait(); n++; });
+    std::thread b([&] { lt.count_down(); br.arrive_and_wait(); n++; });
+    lt.count_down();
+    lt.wait();
+    br.arrive_and_wait();
+    a.join();
+    b.join();
+    std::thread c([&] { w = 1; w.notify_one(); });
+    w.wait(0);
+    c.join();
+    std::promise<int> p1, p2;
+    auto f1 = p1.get_future(), f2 = p2.get_future();
+    bool steady = f1.wait_for(20ms) == std::future_status::timeout;
+    bool system =
+        f2.wait_until(std::chrono::system_clock::now() + 20ms) == std::future_status::timeout;
+    std::thread d([&] { std::this_thread::sleep_for(10ms); p1.set_value(1); p2.set_value(2); });
+    bool ready = f1.wait_for(2s) == std::future_status::ready &&
+                 f2.wait_until(std::chrono::system_clock::now() + 2s) == std::future_status::ready;
+    d.join();
+    return n == 2 && w == 1 && steady && system && ready && f1.get() == 1 && f2.get() == 2;
+}
+
+int file_streams()
+{
+    std::string path =
+        "cxx_probe-" + std::to_string(getpid()) + "-" + std::to_string(++calls) + ".txt";
+    {
+        std::ofstream o(path);
+        o << "line1\n2.5e3 42\n";
+    }
+    std::ifstream i(path);
+    std::string s;
+    double d = 0;
+    int k = 0;
+    std::getline(i, s);
+    i >> d >> k;
+    i.seekg(0);
+    auto pos = i.tellg();
+    i.close();
+    std::remove(path.c_str());
+    return s == "line1" && d == 2500 && k == 42 && pos == 0;
+}
+
 term cxx(void *env, int, const term *)
 {
     int (*parts[])() = { strings,  own_exception, library_exception, string_stream, thread,
                          condition, thread_locals, regex,             wide,          far_exception,
-                         filesystem, format,       misc,              float128,      locales };
+                         filesystem, format,       misc,              float128,      locales,
+                         timed_waits, waits,       file_streams };
     int bits = 0;
     for (unsigned i = 0; i < sizeof parts / sizeof parts[0]; i++) {
         int ok = 0;

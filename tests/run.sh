@@ -764,7 +764,7 @@ if [ -d examples ]; then
     if [ -d "$dir/cxx_probe-x86_64" ]; then
         case $so_probe in
         ?*)
-            check beam.com '^cxx_check: load with libstdc++.so.6 of its folder: ok$@@^cxx_check: 15 parts of libstdc++: ok$@@^cxx_check: 20 processes at a time: ok$@@^cxx_check: ok$' \
+            check beam.com '^cxx_check: load with libstdc++.so.6 of its folder: ok$@@^cxx_check: 18 parts of libstdc++: ok$@@^cxx_check: 20 processes at a time: ok$@@^cxx_check: ok$' \
                 tests/programs/cxx_check.erl -- "$dir"
             ;;
         *)

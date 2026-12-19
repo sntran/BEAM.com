@@ -1,11 +1,12 @@
 /*
- * BEAM.com: the names of glibc that the libstdc++.so.6 of GCC needs, and
- * that Cosmopolitan does not have in the form of glibc
+ * BEAM.com: the names of glibc that the libstdc++.so.6 of GCC and a NIF
+ * in C++ need, and that Cosmopolitan does not have in the form of glibc
  * (beam_com_nif_so.c includes this file). A NIF in C++ for Linux can have
  * libstdc++.so.6 in its folder (so_needed()). libstdc++ uses the locales
  * of glibc (its GNU model), the messages of gettext, the checked
  * functions of _FORTIFY_SOURCE, some numbers and structures of Linux,
- * and on x86_64 the functions of __float128.
+ * and on x86_64 the functions of __float128. The inline code of its
+ * headers uses the timed waits of pthread with a clock of Linux.
  *
  * Each locale is the C locale. newlocale() gives the C locale for each
  * name, in the layout of glibc, so std::locale("") works with each value
@@ -565,6 +566,160 @@ static long double bcn_glibc_strtold_l(const char *s, char **end, void *l)
 }
 #endif
 
+/*
+ * The timed waits of glibc 2.30 and later take a clock of Linux
+ * (CLOCK_REALTIME 0 or CLOCK_MONOTONIC 1), and the functions of pthread
+ * give an error number of Linux. A condition variable and a mutex of C++
+ * with a timeout use them (std::condition_variable::wait_for,
+ * std::timed_mutex). Cosmopolitan has no pthread_cond_clockwait() and no
+ * timed lock of a mutex or of a read-write lock: a timed lock tries the
+ * lock again after a sleep that doubles, from 1 microsecond to 1
+ * millisecond, until the time ends.
+ */
+static int bcn_glibc_clock(int clock)
+{
+    return clock == 0 || clock == 1 ? host_clock(clock) : -1;
+}
+
+/* The absolute time ABS of the clock FROM, as a time of the clock TO. */
+static struct timespec bcn_glibc_abs(int from, int to, const struct timespec *abs)
+{
+    struct timespec a, b, r;
+    int64_t ns;
+    if (from == to)
+        return *abs;
+    clock_gettime(from, &a);
+    clock_gettime(to, &b);
+    ns = (int64_t)(abs->tv_sec - a.tv_sec) * 1000000000 + (abs->tv_nsec - a.tv_nsec);
+    if (ns < 0)
+        ns = 0;
+    ns += (int64_t)b.tv_nsec;
+    r.tv_sec = b.tv_sec + ns / 1000000000;
+    r.tv_nsec = ns % 1000000000;
+    return r;
+}
+
+static int bcn_glibc_valid(const struct timespec *abs)
+{
+    return abs && abs->tv_nsec >= 0 && abs->tv_nsec < 1000000000;
+}
+
+static int bcn_glibc_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m,
+                                    const struct timespec *abs)
+{
+    return linux_errno(pthread_cond_timedwait(c, m, abs));
+}
+
+static int bcn_glibc_cond_clockwait(pthread_cond_t *c, pthread_mutex_t *m, int clock,
+                                    const struct timespec *abs)
+{
+    struct timespec t;
+    int host = bcn_glibc_clock(clock);
+    if (host < 0 || !bcn_glibc_valid(abs))
+        return 22; /* EINVAL */
+    t = bcn_glibc_abs(host, c->_clock, abs);
+    return linux_errno(pthread_cond_timedwait(c, m, &t));
+}
+
+static int bcn_glibc_condattr_setclock(pthread_condattr_t *a, int clock)
+{
+    int host = bcn_glibc_clock(clock);
+    if (host < 0)
+        return 22;
+    return linux_errno(pthread_condattr_setclock(a, host));
+}
+
+static int bcn_glibc_condattr_getclock(const pthread_condattr_t *a, int *clock)
+{
+    *clock = a->_clock == CLOCK_MONOTONIC ? 1 : 0;
+    return 0;
+}
+
+/* The timed lock of TRY (a mutex or a read-write lock) on the clock of
+ * Linux CLOCK. */
+static int bcn_glibc_timed(int (*try)(void *), void *lock, int clock, const struct timespec *abs)
+{
+    long ns = 1000;
+    int host = bcn_glibc_clock(clock), r;
+    if (host < 0 || !bcn_glibc_valid(abs))
+        return 22;
+    for (;;) {
+        struct timespec now, s;
+        int64_t left;
+        if ((r = try(lock)) != EBUSY)
+            return linux_errno(r);
+        clock_gettime(host, &now);
+        left = (int64_t)(abs->tv_sec - now.tv_sec) * 1000000000 + (abs->tv_nsec - now.tv_nsec);
+        if (left <= 0)
+            return 110; /* ETIMEDOUT */
+        s.tv_sec = 0;
+        s.tv_nsec = left < ns ? (long)left : ns;
+        nanosleep(&s, NULL);
+        if (ns < 1000000)
+            ns *= 2;
+    }
+}
+
+static int bcn_glibc_try_mutex(void *m)
+{
+    return pthread_mutex_trylock(m);
+}
+
+static int bcn_glibc_try_rd(void *l)
+{
+    return pthread_rwlock_tryrdlock(l);
+}
+
+static int bcn_glibc_try_wr(void *l)
+{
+    return pthread_rwlock_trywrlock(l);
+}
+
+static int bcn_glibc_mutex_trylock(pthread_mutex_t *m)
+{
+    return linux_errno(pthread_mutex_trylock(m));
+}
+
+static int bcn_glibc_mutex_clocklock(pthread_mutex_t *m, int clock, const struct timespec *abs)
+{
+    return bcn_glibc_timed(bcn_glibc_try_mutex, m, clock, abs);
+}
+
+static int bcn_glibc_mutex_timedlock(pthread_mutex_t *m, const struct timespec *abs)
+{
+    return bcn_glibc_timed(bcn_glibc_try_mutex, m, 0, abs);
+}
+
+static int bcn_glibc_rwlock_tryrdlock(pthread_rwlock_t *l)
+{
+    return linux_errno(pthread_rwlock_tryrdlock(l));
+}
+
+static int bcn_glibc_rwlock_trywrlock(pthread_rwlock_t *l)
+{
+    return linux_errno(pthread_rwlock_trywrlock(l));
+}
+
+static int bcn_glibc_rwlock_clockrdlock(pthread_rwlock_t *l, int clock, const struct timespec *abs)
+{
+    return bcn_glibc_timed(bcn_glibc_try_rd, l, clock, abs);
+}
+
+static int bcn_glibc_rwlock_clockwrlock(pthread_rwlock_t *l, int clock, const struct timespec *abs)
+{
+    return bcn_glibc_timed(bcn_glibc_try_wr, l, clock, abs);
+}
+
+static int bcn_glibc_rwlock_timedrdlock(pthread_rwlock_t *l, const struct timespec *abs)
+{
+    return bcn_glibc_timed(bcn_glibc_try_rd, l, 0, abs);
+}
+
+static int bcn_glibc_rwlock_timedwrlock(pthread_rwlock_t *l, const struct timespec *abs)
+{
+    return bcn_glibc_timed(bcn_glibc_try_wr, l, 0, abs);
+}
+
 /* nl_langinfo(): the items of glibc, in the C locale. */
 static char *bcn_glibc_nl_langinfo(int item)
 {
@@ -617,6 +772,19 @@ static const struct {
     { "newlocale", (void *)bcn_glibc_newlocale },
     { "nl_langinfo", (void *)bcn_glibc_nl_langinfo },
     { "nl_langinfo_l", (void *)bcn_glibc_nl_langinfo_l },
+    { "pthread_cond_clockwait", (void *)bcn_glibc_cond_clockwait },
+    { "pthread_cond_timedwait", (void *)bcn_glibc_cond_timedwait },
+    { "pthread_condattr_getclock", (void *)bcn_glibc_condattr_getclock },
+    { "pthread_condattr_setclock", (void *)bcn_glibc_condattr_setclock },
+    { "pthread_mutex_clocklock", (void *)bcn_glibc_mutex_clocklock },
+    { "pthread_mutex_timedlock", (void *)bcn_glibc_mutex_timedlock },
+    { "pthread_mutex_trylock", (void *)bcn_glibc_mutex_trylock },
+    { "pthread_rwlock_clockrdlock", (void *)bcn_glibc_rwlock_clockrdlock },
+    { "pthread_rwlock_clockwrlock", (void *)bcn_glibc_rwlock_clockwrlock },
+    { "pthread_rwlock_timedrdlock", (void *)bcn_glibc_rwlock_timedrdlock },
+    { "pthread_rwlock_timedwrlock", (void *)bcn_glibc_rwlock_timedwrlock },
+    { "pthread_rwlock_tryrdlock", (void *)bcn_glibc_rwlock_tryrdlock },
+    { "pthread_rwlock_trywrlock", (void *)bcn_glibc_rwlock_trywrlock },
     { "statvfs", (void *)bcn_glibc_statvfs },
     { "statvfs64", (void *)bcn_glibc_statvfs },
     { "unlinkat", (void *)bcn_glibc_unlinkat },
