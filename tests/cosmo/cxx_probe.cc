@@ -25,7 +25,8 @@
  *   4096   std::cout, std::chrono and std::random_device
  *   8192   std::float128_t: std::from_chars(), std::to_chars() and a
  *          comparison (__float128 on x86_64, long double on aarch64)
- *   16384  std::locale("") and std::locale("C")
+ *   16384  std::locale(""), a named locale and std::locale("C"): the
+ *          formats of the C locale
  */
 #include <atomic>
 #include <charconv>
@@ -237,11 +238,25 @@ int float128()
 
 int locales()
 {
-    std::locale a(""), c("C");
-    std::ostringstream os;
-    os.imbue(c);
-    os << 1234567;
-    return os.str() == "1234567" && a.name() == "C";
+    // Each locale is the C locale: the locale of the environment (LANG)
+    // and a named locale give the formats of the C locale.
+    try {
+        std::locale e(""), n("en_US.UTF-8"), c("C");
+        int ok = 1;
+        for (const std::locale &l : { e, n, c }) {
+            std::ostringstream os;
+            std::wostringstream ws;
+            os.imbue(l);
+            ws.imbue(l);
+            os << 1234567 << ' ' << 3.5;
+            ws << 2.5;
+            ok &= os.str() == "1234567 3.5" && ws.str() == L"2.5" &&
+                  std::use_facet<std::numpunct<char>>(l).decimal_point() == '.';
+        }
+        return ok;
+    } catch (...) {
+        return 0;
+    }
 }
 
 term cxx(void *env, int, const term *)
