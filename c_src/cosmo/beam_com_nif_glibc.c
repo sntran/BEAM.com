@@ -23,6 +23,11 @@
  * pointers as the categories, and a NULL category is the C locale.
  */
 
+#include <dirent.h>
+#include <libc/sysv/consts/madv.h>
+#include <sys/file.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/statvfs.h>
 #include <wctype.h>
 
@@ -720,6 +725,240 @@ static int bcn_glibc_rwlock_timedwrlock(pthread_rwlock_t *l, const struct timesp
     return bcn_glibc_timed(bcn_glibc_try_wr, l, 0, abs);
 }
 
+/*
+ * The names that the std of Rust for glibc and other libraries need (the
+ * builds of explorer, wasmex, ex_secp256k1, resvg and other packages of
+ * Hex; tests/programs/keccak_check.erl). A library often only names them: a function that a NIF does
+ * not call still must have an address for the load. The numbers of Linux
+ * become the numbers of the system; a function of Linux that the system
+ * does not have (epoll, eventfd, waitid, mkfifo) fails with ENOSYS.
+ */
+static int bcn_glibc_dir(int dir)
+{
+    return dir == BCN_LINUX_AT_FDCWD ? AT_FDCWD : dir;
+}
+
+static int bcn_glibc_enosys(void)
+{
+    errno = ENOSYS;
+    return -1;
+}
+
+/* flock(): LOCK_SH 1, LOCK_EX 2, LOCK_NB 4 and LOCK_UN 8 of Linux. */
+static int bcn_glibc_flock(int fd, int op)
+{
+    int h = 0;
+    if (op & ~15) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (op & 1)
+        h |= LOCK_SH;
+    if (op & 2)
+        h |= LOCK_EX;
+    if (op & 4)
+        h |= LOCK_NB;
+    if (op & 8)
+        h |= LOCK_UN;
+    return flock(fd, h);
+}
+
+/* futimens(): UTIME_NOW and UTIME_OMIT of Linux in tv_nsec. */
+static int bcn_glibc_futimens(int fd, const struct timespec *t)
+{
+    struct timespec h[2];
+    int i;
+    if (!t)
+        return futimens(fd, NULL);
+    for (i = 0; i < 2; i++) {
+        h[i] = t[i];
+        if (t[i].tv_nsec == (1l << 30) - 1)
+            h[i].tv_nsec = UTIME_NOW;
+        else if (t[i].tv_nsec == (1l << 30) - 2)
+            h[i].tv_nsec = UTIME_OMIT;
+    }
+    return futimens(fd, h);
+}
+
+/* linkat(): AT_SYMLINK_FOLLOW (0x400) of Linux. */
+static int bcn_glibc_linkat(int od, const char *op, int nd, const char *np, int flags)
+{
+    if (flags & ~0x400) {
+        errno = EINVAL;
+        return -1;
+    }
+    return linkat(bcn_glibc_dir(od), op, bcn_glibc_dir(nd), np, flags ? AT_SYMLINK_FOLLOW : 0);
+}
+
+static int bcn_glibc_mkdirat(int dir, const char *path, mode_t mode)
+{
+    return mkdirat(bcn_glibc_dir(dir), path, mode);
+}
+
+static int bcn_glibc_renameat(int od, const char *op, int nd, const char *np)
+{
+    return renameat(bcn_glibc_dir(od), op, bcn_glibc_dir(nd), np);
+}
+
+/* madvise(): the advice of Linux. MADV_DONTNEED of Linux gives pages of
+ * zeros on the next read, and an allocator (jemalloc, mimalloc) can count
+ * on it: on another system, the pages get zeros first. An advice that the
+ * system does not have does nothing. */
+int madvise(void *, uint64_t, int); /* <sys/mman.h> has it only with _GNU_SOURCE */
+
+static int bcn_glibc_madvise(void *a, size_t n, int advice)
+{
+    switch (advice) {
+    case 0: return madvise(a, n, MADV_NORMAL);
+    case 1: return madvise(a, n, MADV_RANDOM);
+    case 2: return madvise(a, n, MADV_SEQUENTIAL);
+    case 3: return madvise(a, n, MADV_WILLNEED);
+    case 4:
+        if (!IsLinux())
+            memset(a, 0, n);
+        return madvise(a, n, MADV_DONTNEED);
+    default: return 0;
+    }
+}
+
+/* getrlimit() and getrusage(): the resources of Linux. */
+static int bcn_glibc_getrlimit(int r, struct rlimit *l)
+{
+    static const unsigned *const host[] = {
+        &RLIMIT_CPU,  &RLIMIT_FSIZE,   &RLIMIT_DATA, &RLIMIT_STACK,
+        &RLIMIT_CORE, &RLIMIT_RSS,     &RLIMIT_NPROC, &RLIMIT_NOFILE,
+        &RLIMIT_MEMLOCK, &RLIMIT_AS,
+    };
+    if (r < 0 || r >= (int)(sizeof(host) / sizeof(host[0]))) {
+        errno = EINVAL;
+        return -1;
+    }
+    return getrlimit(*host[r], l);
+}
+
+static int bcn_glibc_getrusage(int who, struct rusage *u)
+{
+    return getrusage(who == 1 ? RUSAGE_THREAD : who, u);
+}
+
+/* The flags of the messages of Linux (MSG_PEEK, MSG_DONTWAIT,
+ * MSG_WAITALL, MSG_NOSIGNAL): the address of a message keeps its form. */
+static int bcn_glibc_msg(int f)
+{
+    int h = 0;
+    if (f & 0x1)
+        h |= MSG_OOB;
+    if (f & 0x2)
+        h |= MSG_PEEK;
+    if (f & 0x4)
+        h |= MSG_DONTROUTE;
+    if (f & 0x40)
+        h |= MSG_DONTWAIT;
+    if (f & 0x100)
+        h |= MSG_WAITALL;
+    if (f & 0x4000)
+        h |= MSG_NOSIGNAL;
+    return h;
+}
+
+static ssize_t bcn_glibc_send(int fd, const void *b, size_t n, int f)
+{
+    return send(fd, b, n, bcn_glibc_msg(f));
+}
+
+static ssize_t bcn_glibc_recv(int fd, void *b, size_t n, int f)
+{
+    return recv(fd, b, n, bcn_glibc_msg(f));
+}
+
+static ssize_t bcn_glibc_sendto(int fd, const void *b, size_t n, int f, const struct sockaddr *a,
+                                socklen_t al)
+{
+    return sendto(fd, b, n, bcn_glibc_msg(f), a, al);
+}
+
+static ssize_t bcn_glibc_recvfrom(int fd, void *b, size_t n, int f, struct sockaddr *a,
+                                  socklen_t *al)
+{
+    return recvfrom(fd, b, n, bcn_glibc_msg(f), a, al);
+}
+
+/* socketpair(): SOCK_STREAM 1, SOCK_DGRAM 2, SOCK_SEQPACKET 5,
+ * SOCK_NONBLOCK 0x800 and SOCK_CLOEXEC 0x80000 of Linux. */
+static int bcn_glibc_socketpair(int d, int type, int p, int sv[2])
+{
+    int t;
+    switch (type & 0xf) {
+    case 1: t = SOCK_STREAM; break;
+    case 2: t = SOCK_DGRAM; break;
+    case 5: t = SOCK_SEQPACKET; break;
+    default: errno = EINVAL; return -1;
+    }
+    if (type & 0x800)
+        t |= SOCK_NONBLOCK;
+    if (type & 0x80000)
+        t |= SOCK_CLOEXEC;
+    return socketpair(d, t, p, sv);
+}
+
+/* __register_frame() of libgcc takes all the records of a section of
+ * .eh_frame, and that of libunwind one FDE: a record with the identifier
+ * 0 is a CIE, the start of a section. wasmtime gives the form of libgcc. */
+extern void bcn_unw_add_section(const void *) __asm__("__unw_add_dynamic_eh_frame_section");
+extern void bcn_unw_remove_section(const void *) __asm__("__unw_remove_dynamic_eh_frame_section");
+extern void bcn_unw_register(const void *) __asm__("__register_frame");
+extern void bcn_unw_deregister(const void *) __asm__("__deregister_frame");
+
+static int bcn_glibc_is_cie(const void *p)
+{
+    uint32_t w[2];
+    memcpy(w, p, sizeof(w));
+    return w[0] && w[0] != 0xffffffffu && w[1] == 0;
+}
+
+static void bcn_glibc_register_frame(const void *p)
+{
+    if (p && bcn_glibc_is_cie(p))
+        bcn_unw_add_section(p);
+    else if (p)
+        bcn_unw_register(p);
+}
+
+static void bcn_glibc_deregister_frame(const void *p)
+{
+    if (p && bcn_glibc_is_cie(p))
+        bcn_unw_remove_section(p);
+    else if (p)
+        bcn_unw_deregister(p);
+}
+
+static int bcn_glibc_register_atfork(void (*prepare)(void), void (*parent)(void),
+                                     void (*child)(void), void *dso)
+{
+    (void)dso;
+    return linux_errno(pthread_atfork(prepare, parent, child));
+}
+
+static int bcn_glibc_res_init(void)
+{
+    return 0;
+}
+
+static const char *bcn_glibc_version(void)
+{
+    return "2.39";
+}
+
+static int bcn_glibc_sigrtmax(void)
+{
+    return 64;
+}
+
+static int bcn_glibc_sigrtmin(void)
+{
+    return 34;
+}
+
 /* nl_langinfo(): the items of glibc, in the C locale. */
 static char *bcn_glibc_nl_langinfo(int item)
 {
@@ -732,10 +971,13 @@ static const struct {
     void *addr;
 } bcn_so_glibc[] = {
     { "__ctype_get_mb_cur_max", (void *)bcn_glibc_mb_cur_max },
+    { "__deregister_frame", (void *)bcn_glibc_deregister_frame },
     { "__duplocale", (void *)bcn_glibc_duplocale },
     { "__freelocale", (void *)bcn_glibc_freelocale },
     { "__getauxval", (void *)beam_rs_getauxval },
     { "__iswctype_l", (void *)bcn_glibc_iswctype_l },
+    { "__libc_current_sigrtmax", (void *)bcn_glibc_sigrtmax },
+    { "__libc_current_sigrtmin", (void *)bcn_glibc_sigrtmin },
     { "__libc_single_threaded", (void *)&bcn_glibc_single_threaded },
     { "__mbsnrtowcs_chk", (void *)bcn_glibc_mbsnrtowcs_chk },
     { "__mbsrtowcs_chk", (void *)bcn_glibc_mbsrtowcs_chk },
@@ -743,6 +985,9 @@ static const struct {
     { "__nl_langinfo_l", (void *)bcn_glibc_nl_langinfo_l },
     { "__openat_2", (void *)bcn_glibc_openat_2 },
     { "__read_chk", (void *)bcn_glibc_read_chk },
+    { "__register_atfork", (void *)bcn_glibc_register_atfork },
+    { "__register_frame", (void *)bcn_glibc_register_frame },
+    { "__res_init", (void *)bcn_glibc_res_init },
     { "__strcoll_l", (void *)bcn_glibc_strcoll_l },
     { "__strftime_l", (void *)bcn_glibc_strftime_l },
     { "__strtod_l", (void *)bcn_glibc_strtod_l },
@@ -762,13 +1007,29 @@ static const struct {
     { "bindtextdomain", (void *)bcn_glibc_bindtextdomain },
     { "dgettext", (void *)bcn_glibc_dgettext },
     { "duplocale", (void *)bcn_glibc_duplocale },
+    { "epoll_create", (void *)bcn_glibc_enosys },
+    { "epoll_create1", (void *)bcn_glibc_enosys },
+    { "epoll_ctl", (void *)bcn_glibc_enosys },
+    { "epoll_pwait", (void *)bcn_glibc_enosys },
+    { "epoll_wait", (void *)bcn_glibc_enosys },
+    { "eventfd", (void *)bcn_glibc_enosys },
     { "fchmodat", (void *)bcn_glibc_fchmodat },
+    { "flock", (void *)bcn_glibc_flock },
     { "freelocale", (void *)bcn_glibc_freelocale },
     { "fseeko64", (void *)fseeko },
     { "ftello64", (void *)ftello },
+    { "futimens", (void *)bcn_glibc_futimens },
     { "get_nprocs", (void *)bcn_glibc_get_nprocs },
     { "get_nprocs_conf", (void *)bcn_glibc_get_nprocs },
+    { "getrlimit", (void *)bcn_glibc_getrlimit },
+    { "getrlimit64", (void *)bcn_glibc_getrlimit },
+    { "getrusage", (void *)bcn_glibc_getrusage },
     { "gettext", (void *)bcn_glibc_gettext },
+    { "gnu_get_libc_version", (void *)bcn_glibc_version },
+    { "linkat", (void *)bcn_glibc_linkat },
+    { "madvise", (void *)bcn_glibc_madvise },
+    { "mkdirat", (void *)bcn_glibc_mkdirat },
+    { "mkfifo", (void *)bcn_glibc_enosys },
     { "newlocale", (void *)bcn_glibc_newlocale },
     { "nl_langinfo", (void *)bcn_glibc_nl_langinfo },
     { "nl_langinfo_l", (void *)bcn_glibc_nl_langinfo_l },
@@ -785,10 +1046,19 @@ static const struct {
     { "pthread_rwlock_timedwrlock", (void *)bcn_glibc_rwlock_timedwrlock },
     { "pthread_rwlock_tryrdlock", (void *)bcn_glibc_rwlock_tryrdlock },
     { "pthread_rwlock_trywrlock", (void *)bcn_glibc_rwlock_trywrlock },
+    { "readdir64", (void *)readdir },
+    { "recv", (void *)bcn_glibc_recv },
+    { "recvfrom", (void *)bcn_glibc_recvfrom },
+    { "renameat", (void *)bcn_glibc_renameat },
+    { "send", (void *)bcn_glibc_send },
+    { "sendfile64", (void *)sendfile },
+    { "sendto", (void *)bcn_glibc_sendto },
+    { "socketpair", (void *)bcn_glibc_socketpair },
     { "statvfs", (void *)bcn_glibc_statvfs },
     { "statvfs64", (void *)bcn_glibc_statvfs },
     { "unlinkat", (void *)bcn_glibc_unlinkat },
     { "uselocale", (void *)bcn_glibc_uselocale },
+    { "waitid", (void *)bcn_glibc_enosys },
 #if defined(__aarch64__)
     { "__strtold_l", (void *)bcn_glibc_strtold_l },
     { "strtold", (void *)bcn_glibc_strtold },

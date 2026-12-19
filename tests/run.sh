@@ -738,6 +738,18 @@ if [ -d examples ]; then
                 tests/programs/so_check.erl -- "$abi" "$dir/so-$abi"
         fi
     done
+    # A precompiled NIF library of Rust that names much of the std of Rust
+    # for glibc: ex_keccak 0.7.8 for the CPU (beam_com_nif_glibc.c).
+    case $os-$(uname -m) in
+    *-amd64|*-x86_64|linux-aarch64|linux-arm64)
+        net_check beam.com '^keccak_check: load: ok$@@^keccak_check: Keccak-256 of two inputs: ok$@@^keccak_check: 50 processes at a time: ok$@@^keccak_check: ok$' \
+            tests/programs/keccak_check.erl -- "$dir/keccak"
+        ;;
+    *)
+        check beam.com '^keccak_check: aarch64: .*: skip$@@^keccak_check: ok$' \
+            tests/programs/keccak_check.erl -- "$dir/keccak"
+        ;;
+    esac
     # A small NIF library of Linux (tests/cosmo/so_probe.c, from build.yml)
     # for the CPU: the registers x18 and x28 on aarch64, the threads, the
     # callbacks, setjmp(), the signals of Linux, nftw() and the unwinder.

@@ -405,8 +405,8 @@ of the library into the C library goes to `beam.com`.
   `poll()` and `sigaltstack()`. The Rust objects of the store use the same
   shims (`c_src/rust/cosmo_rust.c`). A weak name that the program does not
   have is 0.
-- The C library, `libm`, `libpthread`, `libdl`, `librt` and `libgcc_s`
-  are the program. A package can give its NIF with its own shared
+- The C library, `libm`, `libpthread`, `libdl`, `librt`, `libresolv`,
+  `libutil`, `libanl` and `libgcc_s` are the program. A package can give its NIF with its own shared
   objects next to it: the loader finds each other library of `DT_NEEDED`
   in the folders of `DT_RUNPATH` or `DT_RPATH` that start with
   `$ORIGIN`, and in the folder of the library, and loads it before the
@@ -467,6 +467,19 @@ of the library into the C library goes to `beam.com`.
   each such instruction becomes `NOP` (`RETAA` becomes `RET`), and each
   `DW_CFA_AARCH64_negate_ra_state` becomes `DW_CFA_nop`. Thus the
   library has no protection of its return addresses in beam.com.
+- The std of Rust for glibc names much of the C library, also in a NIF
+  that never calls it: the processes (`execvp()`, `setsid()`,
+  `posix_spawnattr_setpgroup()`), the network (`sendto()`,
+  `socketpair()`), the files (`readdir64()`, `linkat()`, `futimens()`,
+  `flock()`) and the unwinder (`_Unwind_GetCFA()`). The table and the
+  shims give each name, with the numbers of Linux: the flags of
+  `flock()`, of the messages and of `socketpair()`, `UTIME_NOW`, the
+  resources of `getrlimit()`, and the advice of `madvise()`
+  (`MADV_DONTNEED` gives zeros on each system). `__register_frame()`
+  takes a section of `.eh_frame` (libgcc) or one FDE (libunwind), for the
+  code of wasmtime. A function of Linux that the system does not have
+  (`epoll_*`, `eventfd()`, `waitid()`, `mkfifo()`) fails with `ENOSYS`.
+  An address of IPv6 in the network functions works only on Linux.
 - A NIF of C needs more of the C library. Shims give it `fcntl()` with
   the commands and the locks of Linux, the mutex types of Linux,
   `mremap()`, `utimes()`, the ctype tables of glibc, the `__isoc99_` and
@@ -588,6 +601,9 @@ streaming parser (a resource), and 50 processes at a time.
 NIF of C with SQLite) for glibc, and uses it: a database in memory,
 statements with bindings, a file with two connections and a lock, the
 WAL mode, serialize, and 50 processes at a time.
+`tests/programs/keccak_check.erl` loads the build of ex_keccak 0.7.8
+for glibc and the CPU, a NIF of Rust that names much of the std of Rust,
+and checks two hashes and 50 processes at a time.
 `tests/programs/so_probe_check.erl` loads `tests/cosmo/so_probe.c`, a
 small NIF library of Linux for aarch64 and x86_64. On aarch64, it puts
 other values in `x18` and `x28` at each return to the program. It calls

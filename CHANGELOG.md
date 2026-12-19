@@ -54,6 +54,13 @@ notes of its release.
   A library that is not in the folder stops the load, and the error names
   it. The initial values of the thread-local data come from a library
   after its relocations, so a pointer there is correct in each thread.
+- More precompiled NIFs of Rust from Hex load: the std of Rust for glibc
+  names functions of the processes, the network and the files that the
+  program did not have (`readdir64()`, `sendto()`, `flock()`, `waitid()`
+  and about 50 more). A survey of 15 popular packages found them. The
+  builds for glibc of autumn, ex_keccak, ex_secp256k1, resvg, tiktoken
+  and wasmex load now on x86_64 and aarch64, and explorer on aarch64.
+  `libresolv.so.2` is a part of the program, as `libm.so.6` is.
 - A precompiled NIF of C++ for Linux loads with the `libstdc++.so.6` of
   GCC in its folder: the loader gives libstdc++ the names of glibc that
   it needs (the locales, gettext, `__float128` and other names). On

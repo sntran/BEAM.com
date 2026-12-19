@@ -421,6 +421,9 @@ if (Test-Path "examples") {
         Check "beam.com" '(?m)^so_check: compile and load in [0-9]+ ms: ok@@(?m)^so_check: parse_string_parallel, 200000 rows: ok@@(?m)^so_check: 50 processes at a time: ok@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", $abi, (Join-Path $Dir "so-$abi")) -Net
     }
     Check "beam.com" '(?m)^so_check: darwin: .*: skip@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", "darwin", (Join-Path $Dir "so-darwin"))
+    # A precompiled NIF library of Rust that names much of the std of Rust
+    # for glibc: ex_keccak 0.7.8 for the CPU of the process.
+    Check "beam.com" '(?m)^keccak_check: Keccak-256 of two inputs: ok@@(?m)^keccak_check: 50 processes at a time: ok@@(?m)^keccak_check: ok' @("tests/programs/keccak_check.erl", "--", (Join-Path $Dir "keccak")) -Net
     # A precompiled NIF of C from Hex: the build of exqlite 0.44.0
     # (SQLite) for glibc and the CPU, with the shims of the C library.
     Check "beam.com" '(?m)^exqlite_check: compile and load in [0-9]+ ms: ok@@(?m)^exqlite_check: two connections of a file and its lock: ok@@(?m)^exqlite_check: the WAL mode: ok@@(?m)^exqlite_check: 50 processes at a time: ok@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "linux", (Join-Path $Dir "exqlite-linux")) -Net
