@@ -248,20 +248,23 @@ jobs:
       # A NIF library of Linux in C++ for x86_64 and aarch64, each with the
       # libstdc++.so.6 of its g++ in its folder (tests/cosmo/cxx_probe.sh):
       # tests/run.sh and tests/run.ps1 load the build of the CPU. The g++
-      # for aarch64 comes from the Ubuntu archives, with time limits.
+      # for aarch64 comes from the Ubuntu archives, with time limits. The
+      # runner has the libstdc++ of Ubuntu for x86-64-v3 (AVX2), so the
+      # probe gets the one of the cross package, for each x86_64 CPU: a VM
+      # of the job test can have no AVX2.
       - name: Build the C++ probe
         if: matrix.out == 'beam.com'
         run: |
           for try in 1 2; do
             sudo timeout 120 apt-get update -q &&
               sudo timeout 600 apt-get install -y -q -o Acquire::Retries=3 --no-install-recommends \
-                g++-aarch64-linux-gnu &&
+                g++-aarch64-linux-gnu libstdc++6-amd64-cross &&
               break
-            echo "Try $try to install g++-aarch64-linux-gnu failed."
+            echo "Try $try to install the cross packages failed."
             [ "$try" = 2 ] && exit 1
             sleep 10
           done
-          sh tests/cosmo/cxx_probe.sh build
+          LIBSTDCXX_x86_64=/usr/x86_64-linux-gnu/lib/libstdc++.so.6 sh tests/cosmo/cxx_probe.sh build
           test -f build/cxx_probe-x86_64/cxx_probe.so
           test -f build/cxx_probe-aarch64/cxx_probe.so
 

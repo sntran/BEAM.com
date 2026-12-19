@@ -436,14 +436,18 @@ of the library into the C library goes to `beam.com`.
   - The checked functions of the wide characters, `fchmodat()`,
     `unlinkat()` and `statvfs()` with the numbers and the structure of
     Linux, `get_nprocs()`, `arc4random()`, and `__libc_single_threaded`
-    (0: libstdc++ always uses atomic operations).
+    (0: libstdc++ always uses atomic operations). The table of the
+    program also has the helpers of libgcc for 128-bit integers and for
+    `popcount`.
   - On x86_64, the comparisons of `__float128`, `strtof128()` and
     `strfromf128()`. The two conversions go through `long double`: 64
     bits of precision, not 113.
   - On aarch64, `strtold()`: the `strtold()` of Cosmopolitan writes the
     format of x87 in a `long double` of aarch64, which is binary128.
-  The functions of POSIX with a locale (`newlocale()`, `uselocale()`)
-  stay the functions of Cosmopolitan for a NIF of C.
+  A library gets these functions for the names of glibc (`__newlocale`)
+  and of POSIX (`newlocale`), because libstdc++ uses both. A function of
+  Cosmopolitan with a locale (`strtod_l()`) reads such a locale as the C
+  locale.
 - On aarch64, the GCC of Ubuntu and other systems signs the return
   addresses (`-mbranch-protection=standard`): `PACIASP` and `AUTIASP`,
   and the CFI `DW_CFA_AARCH64_negate_ra_state`. The unwinder of

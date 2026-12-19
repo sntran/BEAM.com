@@ -12,6 +12,14 @@
  * of LANG. nl_langinfo_l() gives the values of the C locale of glibc, by
  * the item numbers of glibc. The multibyte functions of Cosmopolitan use
  * UTF-8, so the codeset is UTF-8.
+ *
+ * A library of Linux gets these functions for the names of glibc
+ * (__newlocale) and for the names of POSIX (newlocale): libstdc++ uses
+ * both, and a locale of one must never go to the other. freelocale() of
+ * Cosmopolitan would unmap the locale of this file. The functions of
+ * Cosmopolitan with a locale (strtod_l(), towlower_l()) can get the
+ * locale of this file: the musl code of Cosmopolitan reads its first six
+ * pointers as the categories, and a NULL category is the C locale.
  */
 
 #include <sys/statvfs.h>
@@ -20,7 +28,7 @@
 /* The struct __locale_struct of glibc: libstdc++ reads the three tables
  * of ctype from it (the layout of __ctype_b_loc()). */
 struct bcn_glibc_locale {
-    void *data[13];
+    void *data[13]; /* NULL: the categories of musl read the C locale */
     const unsigned short *ctype_b;
     const int32_t *ctype_tolower;
     const int32_t *ctype_toupper;
@@ -557,10 +565,13 @@ static long double bcn_glibc_strtold_l(const char *s, char **end, void *l)
 }
 #endif
 
-/* The names, by the name in the library. The table of the program keeps
- * newlocale(), uselocale() and the other names of POSIX: a NIF of C gives
- * their locales to the functions of Cosmopolitan. libstdc++ calls only
- * the names of glibc with "__". */
+/* nl_langinfo(): the items of glibc, in the C locale. */
+static char *bcn_glibc_nl_langinfo(int item)
+{
+    return bcn_glibc_nl_langinfo_l(item, NULL);
+}
+
+/* The names, by the name in the library. */
 static const struct {
     const char *name;
     void *addr;
@@ -595,15 +606,21 @@ static const struct {
     { "bind_textdomain_codeset", (void *)bcn_glibc_bind_codeset },
     { "bindtextdomain", (void *)bcn_glibc_bindtextdomain },
     { "dgettext", (void *)bcn_glibc_dgettext },
+    { "duplocale", (void *)bcn_glibc_duplocale },
     { "fchmodat", (void *)bcn_glibc_fchmodat },
+    { "freelocale", (void *)bcn_glibc_freelocale },
     { "fseeko64", (void *)fseeko },
     { "ftello64", (void *)ftello },
     { "get_nprocs", (void *)bcn_glibc_get_nprocs },
     { "get_nprocs_conf", (void *)bcn_glibc_get_nprocs },
     { "gettext", (void *)bcn_glibc_gettext },
+    { "newlocale", (void *)bcn_glibc_newlocale },
+    { "nl_langinfo", (void *)bcn_glibc_nl_langinfo },
+    { "nl_langinfo_l", (void *)bcn_glibc_nl_langinfo_l },
     { "statvfs", (void *)bcn_glibc_statvfs },
     { "statvfs64", (void *)bcn_glibc_statvfs },
     { "unlinkat", (void *)bcn_glibc_unlinkat },
+    { "uselocale", (void *)bcn_glibc_uselocale },
 #if defined(__aarch64__)
     { "__strtold_l", (void *)bcn_glibc_strtold_l },
     { "strtold", (void *)bcn_glibc_strtold },
