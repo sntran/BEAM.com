@@ -1135,6 +1135,8 @@ typedef struct {
     uintptr_t *stub_of;    /* aarch64: the stub of each symbol, or 0 */
     uint8_t *stubs;        /* aarch64: the stubs of the library */
     size_t nstubs, stub_cap;
+    uint8_t *near;         /* Windows on ARM64: a page after the image (so_personality()) */
+    size_t near_used, near_size;
 } bcn_so_t;
 
 /* [V, V + N) is in the image. */
@@ -1438,15 +1440,19 @@ __asm__(".text\n"
  *     bcn_so_enter, which gives x18 its value from the frame of
  *     bcn_so_enter.
  *   - bcn_so_lib_tlsdesc: the function of the TLS descriptors.
- *   - bcn_so_lib_setjmp and bcn_so_lib_longjmp: setjmp() and longjmp()
- *     of the library. They save and load the registers of the library
- *     (x19 to x30, sp, d8 to d15: 168 bytes of the jmp_buf of glibc or
- *     musl), with no trampoline: a longjmp() through a trampoline returns
- *     to a frame that the stack used again. sigsetjmp() saves no mask of
- *     signals.
+ *   - bcn_so_lib_setjmp, bcn_so_lib_sigsetjmp and bcn_so_lib_longjmp:
+ *     setjmp(), sigsetjmp() and longjmp() of the library. They save and
+ *     load the registers of the library (x19 to x30, sp, d8 to d15: the
+ *     first 168 bytes of the jmp_buf of glibc or musl), with no
+ *     trampoline: a longjmp() through a trampoline returns to a frame
+ *     that the stack used again. glibc and musl both keep the flag of the
+ *     saved mask at the offset 176 of the jmp_buf and the mask (128
+ *     bytes) at 184. sigsetjmp(env, 1) calls so_mask_save() through a
+ *     stub, and longjmp() calls so_mask_load() when the flag is set.
  */
 extern const char bcn_so_lib_code[], bcn_so_lib_landing[], bcn_so_lib_landing_ret[],
-    bcn_so_lib_tlsdesc[], bcn_so_lib_setjmp[], bcn_so_lib_longjmp[], bcn_so_lib_code_end[];
+    bcn_so_lib_tlsdesc[], bcn_so_lib_setjmp[], bcn_so_lib_sigsetjmp[], bcn_so_lib_longjmp[],
+    bcn_so_lib_mask_save[], bcn_so_lib_mask_load[], bcn_so_lib_code_end[];
 __asm__(".text\n"
         ".balign 16\n"
         ".globl bcn_so_lib_code\n"
@@ -1472,6 +1478,10 @@ __asm__(".text\n"
         ".globl bcn_so_lib_setjmp\n"
         ".hidden bcn_so_lib_setjmp\n"
         "bcn_so_lib_setjmp:\n"
+        "\tmov w1, #0\n" /* no mask */
+        ".globl bcn_so_lib_sigsetjmp\n"
+        ".hidden bcn_so_lib_sigsetjmp\n"
+        "bcn_so_lib_sigsetjmp:\n"
         "\tmov x16, sp\n"
         "\tstp x19, x20, [x0, #0]\n"
         "\tstp x21, x22, [x0, #16]\n"
@@ -1484,12 +1494,30 @@ __asm__(".text\n"
         "\tstp d10, d11, [x0, #120]\n"
         "\tstp d12, d13, [x0, #136]\n"
         "\tstp d14, d15, [x0, #152]\n"
-        "\tmov w0, #0\n"
+        "\tstr wzr, [x0, #176]\n" /* the flag of the mask */
+        "\tcbz w1, 1f\n"
+        /* so_mask_save(env): x19 and x30 are in the jmp_buf. */
+        "\tmov x19, x0\n"
+        "\tldr x16, bcn_so_lib_mask_save\n"
+        "\tblr x16\n"
+        "\tmov x0, x19\n"
+        "\tldr x19, [x0, #0]\n"
+        "\tldr x30, [x0, #88]\n"
+        "1:\tmov w0, #0\n"
         "\tret\n"
         ".globl bcn_so_lib_longjmp\n"
         ".hidden bcn_so_lib_longjmp\n"
         "bcn_so_lib_longjmp:\n"
-        "\tldp x19, x20, [x0, #0]\n"
+        "\tldr w9, [x0, #176]\n"
+        "\tcbz w9, 1f\n"
+        /* so_mask_load(env): x19 and x20 come from the jmp_buf after it. */
+        "\tmov x19, x0\n"
+        "\tmov w20, w1\n"
+        "\tldr x16, bcn_so_lib_mask_load\n"
+        "\tblr x16\n"
+        "\tmov x0, x19\n"
+        "\tmov w1, w20\n"
+        "1:\tldp x19, x20, [x0, #0]\n"
         "\tldp x21, x22, [x0, #16]\n"
         "\tldp x23, x24, [x0, #32]\n"
         "\tldp x25, x26, [x0, #48]\n"
@@ -1504,6 +1532,15 @@ __asm__(".text\n"
         "\tcmp w1, #0\n"
         "\tcsinc w0, w1, wzr, ne\n" /* longjmp(env, 0) returns 1 */
         "\tret\n"
+        "\t.balign 8\n"
+        ".globl bcn_so_lib_mask_save\n"
+        ".hidden bcn_so_lib_mask_save\n"
+        "bcn_so_lib_mask_save:\n"
+        "\t.quad 0\n" /* the stub of so_mask_save(), in the copy */
+        ".globl bcn_so_lib_mask_load\n"
+        ".hidden bcn_so_lib_mask_load\n"
+        "bcn_so_lib_mask_load:\n"
+        "\t.quad 0\n" /* the stub of so_mask_load(), in the copy */
         ".globl bcn_so_lib_code_end\n"
         ".hidden bcn_so_lib_code_end\n"
         "bcn_so_lib_code_end:\n");
@@ -1543,6 +1580,25 @@ static uint8_t *so_lib_fde(uint8_t *p, uintptr_t start, uint64_t size)
     return fde;                                    /* then no augmentation, DW_CFA_nop */
 }
 
+static void *so_pool_stub(void *target, void (*via)(void));
+
+/* The mask of signals of the jmp_buf ENV of a library: the flag at 176,
+ * and the mask of Linux (128 bytes) at 184. */
+static void so_mask_save(uint8_t *env)
+{
+    sigset_t c;
+    pthread_sigmask(SIG_BLOCK, NULL, &c);
+    so_sigset_linux((uint64_t *)(env + 184), &c);
+    put32(env + 176, 1);
+}
+
+static void so_mask_load(uint8_t *env)
+{
+    sigset_t c;
+    so_sigset(&c, (const uint64_t *)(env + 184));
+    pthread_sigmask(SIG_SETMASK, &c, NULL);
+}
+
 static void so_lib_make(void)
 {
     size_t page = (size_t)sysconf(_SC_PAGESIZE), n = (size_t)(bcn_so_lib_code_end - bcn_so_lib_code);
@@ -1553,8 +1609,14 @@ static void so_lib_make(void)
     p = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED)
         return;
+    void *save = so_pool_stub((void *)so_mask_save, bcn_so_tramp);
+    void *load = so_pool_stub((void *)so_mask_load, bcn_so_tramp);
+    if (!save || !load)
+        return;
     memcpy(p, bcn_so_lib_code, n);
     put64(p + (bcn_so_lib_landing_ret - bcn_so_lib_code), (uint64_t)(uintptr_t)bcn_so_enter_ret);
+    put64(p + (bcn_so_lib_mask_save - bcn_so_lib_code), (uint64_t)(uintptr_t)save);
+    put64(p + (bcn_so_lib_mask_load - bcn_so_lib_code), (uint64_t)(uintptr_t)load);
     fde = so_lib_fde(p + at, (uintptr_t)p, (uint64_t)(bcn_so_lib_landing_ret - bcn_so_lib_code));
     __builtin___clear_cache((char *)p, (char *)p + n);
     if (mprotect(p, page, PROT_READ | PROT_EXEC)) {
@@ -1576,12 +1638,15 @@ static uint8_t *so_lib(void)
  * library, or NULL. *KNOWN is 1 for these names. */
 static void *so_lib_jmp(const char *name, int *known)
 {
-    static const char *const set[] = { "setjmp", "_setjmp", "__sigsetjmp", "sigsetjmp" };
+    static const char *const set[] = { "setjmp", "_setjmp" };
+    static const char *const sigset[] = { "__sigsetjmp", "sigsetjmp" };
     static const char *const jmp[] = { "longjmp", "_longjmp", "siglongjmp", "__longjmp_chk" };
     size_t i;
     for (i = 0; i < 4; i++) {
-        if (!strcmp(name, set[i]))
+        if (i < 2 && !strcmp(name, set[i]))
             return *known = 1, so_lib() ? SO_LIB(bcn_so_lib_setjmp) : NULL;
+        if (i < 2 && !strcmp(name, sigset[i]))
+            return *known = 1, so_lib() ? SO_LIB(bcn_so_lib_sigsetjmp) : NULL;
         if (!strcmp(name, jmp[i]))
             return *known = 1, so_lib() ? SO_LIB(bcn_so_lib_longjmp) : NULL;
     }
@@ -2322,10 +2387,13 @@ static const uint8_t *so_uleb(const uint8_t *p, const uint8_t *end)
 
 /* Windows: the unwinder of the program calls the personality routine of
  * each CIE of the library (rust_eh_personality, __gcc_personality_v0),
- * so its slot gets an enter stub. The compilers give a shared object the
- * routine through a slot (DW_EH_PE_indirect, as DW.ref.rust_eh_personality).
- * A routine with no slot stays as it is. It runs after the relocations,
- * while each page is writable. */
+ * so it must get an enter stub. The compilers give a shared object the
+ * routine through a slot (DW_EH_PE_indirect, as DW.ref.rust_eh_personality):
+ * the slot gets the stub. A CIE with the address of the routine itself
+ * gets the stub in place of the address: an absolute or a relative value
+ * of 8 bytes holds it, and a relative value of 4 bytes becomes the
+ * address of a new slot in the page after the image (s->near). It runs
+ * after the relocations, while each page is writable. */
 static int so_personality(bcn_so_t *s, const bcn_phdr *ehfp)
 {
     const uint8_t *hdr, *p, *end;
@@ -2358,19 +2426,47 @@ static int so_personality(bcn_so_t *s, const bcn_phdr *ehfp)
                 q = so_uleb(q, next);        /* the length of the data */
                 for (c = aug + 1; *c && q < next; c++) {
                     if (*c == 'P') {
-                        int enc = *q++;
+                        uint8_t *encp = (uint8_t *)q++;
+                        int enc = *encp, wide = (enc & 0x0f) == 0x00 || (enc & 0x0f) == 0x04 ||
+                                                (enc & 0x0f) == 0x0c;
                         uintptr_t a, f;
                         void *e;
-                        if (!(enc & 0x80) || q + 8 > next || !(a = so_eh_pointer(q, enc)))
-                            break;
-                        if (a < (uintptr_t)s->base + s->lo || a + 8 > (uintptr_t)s->base + s->hi)
-                            break;
-                        f = (uintptr_t)get64((const uint8_t *)a);
+                        if (q + (wide ? 8 : 4) > next || !(a = so_eh_pointer(q, enc)))
+                            return fail(&s->l, "a personality routine has the pointer encoding "
+                                               "0x%x, which the loader does not read", enc);
+                        if (enc & 0x80) { /* a slot */
+                            if (a < (uintptr_t)s->base + s->lo || a + 8 > (uintptr_t)s->base + s->hi)
+                                break;
+                            f = (uintptr_t)get64((const uint8_t *)a);
+                        } else {
+                            f = a;
+                        }
                         if (f < (uintptr_t)s->base + s->lo || f >= (uintptr_t)s->base + s->hi)
                             break; /* not a function of the library, or a stub already */
                         if (!(e = so_enter((void *)f)))
                             return fail(&s->l, "no memory for the stub of a personality routine");
-                        put64((uint8_t *)a, (uint64_t)(uintptr_t)e);
+                        if (enc & 0x80) {
+                            put64((uint8_t *)a, (uint64_t)(uintptr_t)e);
+                        } else if (wide) {
+                            /* The stub in place of the address. */
+                            put64((uint8_t *)q, (enc & 0x70) == 0x10
+                                                    ? (uint64_t)((uintptr_t)e - (uintptr_t)q)
+                                                    : (uint64_t)(uintptr_t)e);
+                        } else {
+                            /* 4 bytes, relative: a new slot, and the encoding of a slot. */
+                            int64_t d;
+                            uint8_t *slot;
+                            if (!s->near || s->near_used + 8 > s->near_size)
+                                return fail(&s->l, "no room for the slot of a personality routine");
+                            slot = s->near + s->near_used;
+                            d = (int64_t)((uintptr_t)slot - (uintptr_t)q);
+                            if (d != (int32_t)d)
+                                return fail(&s->l, "the slot of a personality routine is too far");
+                            put64(slot, (uint64_t)(uintptr_t)e);
+                            s->near_used += 8;
+                            put32((uint8_t *)q, (uint32_t)(int32_t)d);
+                            *encp = (uint8_t)(0x80 | 0x10 | 0x0b); /* indirect, pcrel, sdata4 */
+                        }
                         break;
                     } else if (*c == 'L' || *c == 'R') {
                         q++;
@@ -2495,13 +2591,22 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     }
     s.hi = (s.hi + page - 1) & ~(page - 1);
     total = s.hi - s.lo;
-    map = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#if defined(__aarch64__)
+    /* Windows: one more page, near the image, for the slots of the
+     * personality routines (so_personality()). */
+    if (so_win())
+        s.near_size = (size_t)page;
+#endif
+    map = mmap(NULL, total + s.near_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1,
+               0);
     if (map == MAP_FAILED) {
         fail(&s.l, "no memory for %llu bytes: %s", (unsigned long long)total, strerror(errno));
         goto out;
     }
     m->code = map;
-    m->code_size = total;
+    m->code_size = total + s.near_size;
+    if (s.near_size)
+        s.near = (uint8_t *)map + total;
     s.base = (uint8_t *)map - s.lo;
     for (i = 0; i < eh->e_phnum; i++)
         if (ph[i].p_type == BCN_PT_LOAD && ph[i].p_filesz)
@@ -2655,6 +2760,10 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
 #else
     if (so_win() && !so_personality(&s, ehfp))
         goto out;
+    if (s.near && mprotect(s.near, s.near_size, PROT_READ)) {
+        fail(&s.l, "the page of the slots cannot be read-only: %s", strerror(errno));
+        goto out;
+    }
 #endif
 
     /* The protection of each page: the union of the flags of its

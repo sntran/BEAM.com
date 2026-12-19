@@ -14,7 +14,8 @@
 %% program, threads of pthread_create() with a key destructor and
 %% pthread_once(), qsort() with a function of the library, resources with
 %% a destructor, enif_schedule_nif(), threads of enif_thread_create(),
-%% setjmp() and longjmp(), sigaction() and the signals of Linux,
+%% setjmp() and longjmp() with the signal mask, sigaction() and the
+%% signals of Linux,
 %% nftw(), the unwinder (a personality routine, the cleanup of an
 %% exception, a backtrace), and 50 processes at a time.
 %%
@@ -27,7 +28,7 @@
 
 funcs() ->
     [{regs, 0}, {threads, 1}, {sort, 1}, {resource, 0}, {dtors, 0}, {schedule, 1},
-     {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}].
+     {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}].
 
 %% so_probe.so is the build for aarch64, so_probe_x86_64.so the build for
 %% x86_64. beam.com loads a library of Linux on x86_64 on each system,
@@ -61,10 +62,11 @@ run(Lib) ->
     check("setjmp and longjmp of the library, 3 forms", [], ?M:jump() =:= 3),
     check("sigaction, raise and pthread_sigmask of Linux", [], ?M:sig() =:= 4),
     walk(Dir),
-    {Unwind, Pers, Cleanups, Frames, Stub} = ?M:unwind(),
-    check("the unwinder: a personality routine, a cleanup, and ~b frames", [Frames],
-          Unwind =:= 5 andalso Pers >= 1 andalso Cleanups =:= 1 andalso Frames >= 2
-          andalso Stub =:= stub()),
+    check("the signal mask of sigsetjmp and siglongjmp", [], ?M:mask() =:= 2),
+    {Unwind, Pers, Cleanups, Frames, Stub, Kept} = ?M:unwind(),
+    check("the unwinder: 2 personality routines, a cleanup, and ~b frames", [Frames],
+          Unwind =:= 5 andalso Pers >= 2 andalso Cleanups =:= 1 andalso Frames >= 2
+          andalso Stub =:= stub() andalso Kept =:= stub()),
     Self = self(),
     Pids = [spawn(fun() ->
                           R = [?M:regs() || _ <- lists:seq(1, 100)],
@@ -77,7 +79,7 @@ run(Lib) ->
     io:format("so_probe_check: ok~n").
 
 %% On Windows on ARM64, the slot of the personality routine holds an
-%% enter stub.
+%% enter stub, and x18 comes back after each personality routine.
 stub() ->
     case {erlang:system_info(system_architecture), os:type()} of
         {"aarch64" ++ _, {unix, windows}} -> 1;

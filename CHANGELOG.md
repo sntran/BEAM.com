@@ -43,12 +43,13 @@ notes of its release.
   aarch64. Before, `longjmp()` went back through the trampoline to a
   frame that the stack had used again, and the program could crash (a
   NIF with libpng or libjpeg, for example). The names of glibc
-  (`_setjmp`, `__sigsetjmp`, `__longjmp_chk`) load too.
+  (`_setjmp`, `__sigsetjmp`, `__longjmp_chk`) load too, and
+  `sigsetjmp(env, 1)` saves the mask of signals for `siglongjmp()`.
 - On Windows on ARM64, no instruction of beam.com runs with a value of a
   library in `x18`, so a signal always finds the TEB there. The
-  personality routine of Rust, the callback of `_Unwind_Backtrace()`, the
-  cleanup of an exception, and the handlers of `sigaction()` and `nftw()`
-  get `x18` back too.
+  personality routine of a library (in a slot or not), the callback of
+  `_Unwind_Backtrace()`, the cleanup of an exception, and the handlers of
+  `sigaction()` and `nftw()` get `x18` back too.
 - beam.com uses Erlang/OTP 29.2 (ERTS 17.1.3), the newest release of
   OTP. Before, the default was OTP 29.1.2. The default Elixir stays
   1.20.5.

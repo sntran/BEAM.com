@@ -18,7 +18,7 @@
  * tests/programs/so_probe_check.erl loads it in beam.com, and
  * tests/cosmo/nif_so_check.c -w calls the functions of arity 0 with no
  * ERTS (with no ERTS, each function gives its number, and unwind() gives
- * 1 + 10 * Stub when each value is right).
+ * 1 + 10 * Stub + 100 * Kept when each value is right).
  * The functions of the NIF:
  *
  *   regs()          ok, after calls of the program and snprintf() with
@@ -36,11 +36,15 @@
  *                   back from sigaction(), and pthread_sigmask() that
  *                   blocks the signal and then lets it come (SIGURG, 23)
  *   walk(Dir)       Files * 10 + Folders of nftw(): the files of 5 bytes
- *   unwind()        {5, Personality, Cleanups, Frames, Stub}: the unwinder
- *                   calls the personality routine of probe_h(), the
- *                   cleanup of the exception, and the callback of
- *                   _Unwind_Backtrace(). Stub is 1 when the slot of the
- *                   personality routine holds an enter stub (Windows).
+ *   unwind()        {5, Personality, Cleanups, Frames, Stub, Kept}: the
+ *                   unwinder calls the personality routine of probe_h()
+ *                   (through a slot) and of probe_h2() (with no slot),
+ *                   the cleanup of the exception, and the callback of
+ *                   _Unwind_Backtrace(). Stub is 1 when the slot holds an
+ *                   enter stub, and Kept is 1 when x18 came back after
+ *                   each search (Windows on ARM64).
+ *   mask()          2: sigsetjmp(env, 1) and siglongjmp() put the mask of
+ *                   signals back; _setjmp() and longjmp() do not
  */
 /* The compiler of cosmocc has no headers for Linux: the types come from
  * the compiler. */
@@ -125,6 +129,16 @@ __attribute__((weak)) uint64_t bcn_probe_x18(void);
 #define CLOBBER() __asm__ volatile("" ::: "memory")
 #endif
 
+/* Gives V with other values in x18 and x28. The program must put back its
+ * own values after each return from the library, also when the last call
+ * of the function went to the program through a stub. */
+#define RET(V)                                                                                     \
+    do {                                                                                           \
+        __typeof__(V) ret_ = (V);                                                                  \
+        CLOBBER();                                                                                 \
+        return ret_;                                                                               \
+    } while (0)
+
 static int atomic_add(int *p, int v)
 {
     return __atomic_add_fetch(p, v, __ATOMIC_SEQ_CST);
@@ -160,10 +174,9 @@ static term regs(env_t *env, int argc, const term *argv)
     usleep(100);
     CLOBBER();
     ok = printf_ok();
-    CLOBBER(); /* the return to the program has other values too */
     if (!env)
-        return ok ? seen : 0;
-    return enif_make_atom(env, ok ? "ok" : "bad_snprintf");
+        RET(ok ? seen : 0);
+    RET(enif_make_atom(env, ok ? "ok" : "bad_snprintf"));
 }
 
 static unsigned key;
@@ -174,19 +187,21 @@ static void key_dtor(void *p)
     CLOBBER();
     if (p)
         atomic_add(&dtors_key, 1);
+    CLOBBER(); /* the last step: no call after it */
 }
 
 static void once_init(void)
 {
     CLOBBER();
     atomic_add(&onces, 1);
+    CLOBBER(); /* the last step: no call after it */
 }
 
 static void *thread_main(void *arg)
 {
     /* A variadic call at the top of the stack of the thread. */
     if (!printf_ok())
-        return NULL;
+        RET(NULL);
     CLOBBER();
     pthread_once(&once, once_init);
     CLOBBER();
@@ -194,7 +209,7 @@ static void *thread_main(void *arg)
     CLOBBER();
     if (key_ok)
         pthread_setspecific(key, arg);
-    return arg;
+    RET(arg);
 }
 
 static term threads(env_t *env, int argc, const term *argv)
@@ -203,7 +218,7 @@ static term threads(env_t *env, int argc, const term *argv)
     int n, i, made = 0;
     (void)argc;
     if (!enif_get_int(env, argv[0], &n) || n < 1 || n > 64)
-        return enif_make_badarg(env);
+        RET(enif_make_badarg(env));
     CLOBBER();
     if (!key_ok)
         key_ok = !pthread_key_create(&key, key_dtor);
@@ -213,16 +228,16 @@ static term threads(env_t *env, int argc, const term *argv)
     CLOBBER();
     for (i = 0; i < made; i++)
         pthread_join(t[i], NULL);
-    return enif_make_tuple(env, 3, enif_make_int(env, made),
+    RET(enif_make_tuple(env, 3, enif_make_int(env, made),
                            enif_make_int(env, __atomic_load_n(&dtors_key, __ATOMIC_SEQ_CST)),
-                           enif_make_int(env, onces));
+                           enif_make_int(env, onces)));
 }
 
 static int cmp(const void *a, const void *b)
 {
     int x = *(const int *)a, y = *(const int *)b;
     CLOBBER();
-    return x < y ? -1 : x > y;
+    RET(x < y ? -1 : x > y);
 }
 
 static term sort(env_t *env, int argc, const term *argv)
@@ -232,13 +247,13 @@ static term sort(env_t *env, int argc, const term *argv)
     int *v;
     (void)argc;
     if (!enif_get_list_length(env, list, &n) || n > 100000)
-        return enif_make_badarg(env);
+        RET(enif_make_badarg(env));
     v = malloc((n ? n : 1) * sizeof(*v));
     out = malloc((n ? n : 1) * sizeof(*out));
     if (!v || !out) {
         free(v);
         free(out);
-        return enif_make_badarg(env);
+        RET(enif_make_badarg(env));
     }
     for (i = 0; i < n && enif_get_list_cell(env, list, &head, &list); i++)
         if (!enif_get_int(env, head, &v[i]))
@@ -246,7 +261,7 @@ static term sort(env_t *env, int argc, const term *argv)
     if (i < n) {
         free(v);
         free(out);
-        return enif_make_badarg(env);
+        RET(enif_make_badarg(env));
     }
     qsort(v, n, sizeof(*v), cmp);
     for (i = 0; i < n; i++)
@@ -254,7 +269,7 @@ static term sort(env_t *env, int argc, const term *argv)
     list = enif_make_list_from_array(env, out, n);
     free(v);
     free(out);
-    return list;
+    RET(list);
 }
 
 static void *rtype;
@@ -265,6 +280,7 @@ static void res_dtor(env_t *env, void *obj)
     (void)env, (void)obj;
     CLOBBER();
     atomic_add(&dtors_res, 1);
+    CLOBBER(); /* the last step: no call after it */
 }
 
 static term resource(env_t *env, int argc, const term *argv)
@@ -273,17 +289,17 @@ static term resource(env_t *env, int argc, const term *argv)
     term t;
     (void)argc, (void)argv;
     if (!rtype || !(r = enif_alloc_resource(rtype, 16)))
-        return enif_make_badarg(env);
+        RET(enif_make_badarg(env));
     t = enif_make_resource(env, r);
     enif_release_resource(r);
     CLOBBER();
-    return t;
+    RET(t);
 }
 
 static term dtors(env_t *env, int argc, const term *argv)
 {
     (void)argc, (void)argv;
-    return enif_make_int(env, __atomic_load_n(&dtors_res, __ATOMIC_SEQ_CST));
+    RET(enif_make_int(env, __atomic_load_n(&dtors_res, __ATOMIC_SEQ_CST)));
 }
 
 static term step(env_t *env, int argc, const term *argv)
@@ -293,12 +309,12 @@ static term step(env_t *env, int argc, const term *argv)
     (void)argc;
     CLOBBER();
     if (!enif_get_int(env, argv[0], &n) || !enif_get_int(env, argv[1], &done))
-        return enif_make_badarg(env);
+        RET(enif_make_badarg(env));
     if (done >= n)
-        return enif_make_int(env, done);
+        RET(enif_make_int(env, done));
     next[0] = argv[0];
     next[1] = enif_make_int(env, done + 1);
-    return enif_schedule_nif(env, "schedule", 0, step, 2, next);
+    RET(enif_schedule_nif(env, "schedule", 0, step, 2, next));
 }
 
 static term schedule(env_t *env, int argc, const term *argv)
@@ -307,7 +323,7 @@ static term schedule(env_t *env, int argc, const term *argv)
     (void)argc;
     args[0] = argv[0];
     args[1] = enif_make_int(env, 0);
-    return enif_schedule_nif(env, "schedule", 0, step, 2, args);
+    RET(enif_schedule_nif(env, "schedule", 0, step, 2, args));
 }
 
 static int ethreads;
@@ -317,7 +333,7 @@ static void *ethread_main(void *arg)
     CLOBBER();
     usleep(1000);
     atomic_add(&ethreads, 1);
-    return arg;
+    RET(arg);
 }
 
 static term enif_thread(env_t *env, int argc, const term *argv)
@@ -326,7 +342,7 @@ static term enif_thread(env_t *env, int argc, const term *argv)
     int n, i, made = 0;
     (void)argc;
     if (!enif_get_int(env, argv[0], &n) || n < 1 || n > 64)
-        return enif_make_badarg(env);
+        RET(enif_make_badarg(env));
     __atomic_store_n(&ethreads, 0, __ATOMIC_SEQ_CST);
     for (i = 0; i < n; i++)
         if (!enif_thread_create("so_probe", &t[made], ethread_main, NULL, NULL))
@@ -334,7 +350,7 @@ static term enif_thread(env_t *env, int argc, const term *argv)
     for (i = 0; i < made; i++)
         enif_thread_join(t[i], NULL);
     CLOBBER();
-    return enif_make_int(env, __atomic_load_n(&ethreads, __ATOMIC_SEQ_CST));
+    RET(enif_make_int(env, __atomic_load_n(&ethreads, __ATOMIC_SEQ_CST)));
 }
 
 static int load(env_t *env, void **priv, term info)
@@ -342,7 +358,7 @@ static int load(env_t *env, void **priv, term info)
     (void)priv, (void)info;
     CLOBBER();
     rtype = enif_open_resource_type(env, NULL, "probe", res_dtor, 1, NULL);
-    return rtype ? 0 : 1;
+    RET(rtype ? 0 : 1);
 }
 
 /* setjmp() and longjmp(): each longjmp() goes back across frames that
@@ -383,7 +399,7 @@ static term jump(env_t *env, int argc, const term *argv)
         deep(4, 2);
     else if (r == 1)
         ok++;
-    return env ? enif_make_int(env, ok) : (term)ok;
+    RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
 /* The signals of Linux: SIGURG (23) does nothing by default. */
@@ -395,6 +411,7 @@ static void on_sig(int s, void *si, void *ctx)
     CLOBBER();
     sig_num = s;
     sig_hits++;
+    CLOBBER(); /* the last step: no call after it */
 }
 
 static term sig(env_t *env, int argc, const term *argv)
@@ -409,7 +426,7 @@ static term sig(env_t *env, int argc, const term *argv)
     a.flags = 4; /* SA_SIGINFO */
     a.restorer = NULL;
     if (sigaction(23, &a, &old))
-        return env ? enif_make_int(env, -1) : (term)-1;
+        RET(env ? enif_make_int(env, -1) : (term)-1);
     sig_hits = 0;
     raise(23);
     if (sig_hits == 1 && sig_num == 23)
@@ -427,7 +444,7 @@ static term sig(env_t *env, int argc, const term *argv)
     if (sig_hits == 1)
         ok++;
     sigaction(23, &old, NULL);
-    return env ? enif_make_int(env, ok) : (term)ok;
+    RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
 /* nftw(): FTW_F is 0 and FTW_D is 1 on Linux, and st_size is at the
@@ -442,7 +459,7 @@ static int on_walk(const char *path, const void *st, int type, struct FTW *f)
         walk_files++;
     if (type == 1)
         walk_dirs++;
-    return 0;
+    RET(0);
 }
 
 static term walk(env_t *env, int argc, const term *argv)
@@ -452,14 +469,14 @@ static term walk(env_t *env, int argc, const term *argv)
     size_t i;
     (void)argc;
     if (!enif_inspect_binary(env, argv[0], &b) || b.size >= sizeof(path))
-        return enif_make_badarg(env);
+        RET(enif_make_badarg(env));
     for (i = 0; i < b.size; i++)
         path[i] = (char)b.data[i];
     path[b.size] = 0;
     walk_files = walk_dirs = 0;
     if (nftw(path, on_walk, 8, 1) != 0) /* FTW_PHYS */
-        return enif_make_int(env, -1);
-    return enif_make_int(env, walk_files * 10 + walk_dirs);
+        RET(enif_make_int(env, -1));
+    RET(enif_make_int(env, walk_files * 10 + walk_dirs));
 }
 
 /* The unwinder: probe_h() has the personality routine
@@ -480,7 +497,7 @@ __attribute__((used)) static int probe_personality(int version, int actions, uin
     (void)version, (void)actions, (void)cls, (void)exc, (void)ctx;
     CLOBBER();
     atomic_add(&pers_calls, 1);
-    return 8; /* _URC_CONTINUE_UNWIND */
+    RET(8); /* _URC_CONTINUE_UNWIND */
 }
 
 static void probe_cleanup(int reason, struct uexc *e)
@@ -488,17 +505,35 @@ static void probe_cleanup(int reason, struct uexc *e)
     (void)reason, (void)e;
     CLOBBER();
     atomic_add(&cleanups, 1);
+    CLOBBER(); /* the last step: no call after it */
 }
+
+/* 1 when x18 after the search had another value than the value of the
+ * personality routine (aarch64): the routine ran through an enter stub,
+ * which put x18 back. */
+static int x18_kept = 1;
 
 __attribute__((used, noinline)) static int raise_it(void)
 {
+    int r;
     probe_exc.cls = 0x50524f4245000000ull; /* "PROBE" */
     probe_exc.cleanup = probe_cleanup;
     CLOBBER();
-    return _Unwind_RaiseException(&probe_exc);
+    r = _Unwind_RaiseException(&probe_exc);
+#if defined(__aarch64__)
+    {
+        uint64_t x18;
+        __asm__ volatile("mov %0, x18" : "=r"(x18));
+        if (x18 == 0x5a5a)
+            x18_kept = 0;
+    }
+#else
+    x18_kept = 0;
+#endif
+    return r;
 }
 
-int probe_h(void);
+int probe_h(void), probe_h2(void);
 #if defined(__aarch64__)
 __asm__(".text\n"
         ".p2align 2\n"
@@ -519,6 +554,26 @@ __asm__(".text\n"
         "\tret\n"
         "\t.cfi_endproc\n"
         ".size probe_h, .-probe_h\n"
+        /* probe_h2: the CIE has the address of the routine itself
+         * (DW_EH_PE_pcrel | DW_EH_PE_sdata4), with no slot. */
+        ".p2align 2\n"
+        ".type probe_h2, %function\n"
+        "probe_h2:\n"
+        "\t.cfi_startproc\n"
+        "\t.cfi_personality 0x1b, probe_personality\n"
+        "\tstp x29, x30, [sp, #-16]!\n"
+        "\t.cfi_def_cfa_offset 16\n"
+        "\t.cfi_offset x29, -16\n"
+        "\t.cfi_offset x30, -8\n"
+        "\tmov x29, sp\n"
+        "\tbl raise_it\n"
+        "\tldp x29, x30, [sp], #16\n"
+        "\t.cfi_restore x29\n"
+        "\t.cfi_restore x30\n"
+        "\t.cfi_def_cfa_offset 0\n"
+        "\tret\n"
+        "\t.cfi_endproc\n"
+        ".size probe_h2, .-probe_h2\n"
         ".data\n"
         ".p2align 3\n"
         "DW.ref.probe_personality:\n"
@@ -542,6 +597,22 @@ __asm__(".text\n"
         "\tret\n"
         "\t.cfi_endproc\n"
         ".size probe_h, .-probe_h\n"
+        ".p2align 4\n"
+        ".type probe_h2, @function\n"
+        "probe_h2:\n"
+        "\t.cfi_startproc\n"
+        "\t.cfi_personality 0x1b, probe_personality\n"
+        "\tpush %rbp\n"
+        "\t.cfi_def_cfa_offset 16\n"
+        "\t.cfi_offset %rbp, -16\n"
+        "\tmov %rsp, %rbp\n"
+        "\t.cfi_def_cfa_register %rbp\n"
+        "\tcall raise_it\n"
+        "\tpop %rbp\n"
+        "\t.cfi_def_cfa %rsp, 8\n"
+        "\tret\n"
+        "\t.cfi_endproc\n"
+        ".size probe_h2, .-probe_h2\n"
         ".data\n"
         ".p2align 3\n"
         "DW.ref.probe_personality:\n"
@@ -554,7 +625,7 @@ static int trace(void *ctx, void *arg)
     (void)ctx;
     CLOBBER();
     (*(int *)arg)++;
-    return 0; /* _URC_NO_REASON */
+    RET(0); /* _URC_NO_REASON */
 }
 
 /* The slot of the personality routine: on Windows, the loader puts an
@@ -563,20 +634,56 @@ extern void *const probe_slot __asm__("DW.ref.probe_personality");
 
 static term unwind(env_t *env, int argc, const term *argv)
 {
-    int r, n = 0, stub = probe_slot != (void *)probe_personality;
+    int r, r2, n = 0, stub = probe_slot != (void *)probe_personality;
     (void)argc, (void)argv;
     pers_calls = cleanups = 0;
+    x18_kept = 1;
     r = probe_h();
+    r2 = probe_h2();
     _Unwind_DeleteException(&probe_exc);
     _Unwind_Backtrace(trace, &n);
+    if (r2 != 5)
+        r = r2;
     if (!env)
-        return r == 5 && pers_calls >= 1 && cleanups == 1 && n >= 2
-                   ? 1 + 10 * (term)stub
+        RET(r == 5 && pers_calls >= 2 && cleanups == 1 && n >= 2
+                   ? 1 + 10 * (term)stub + 100 * (term)x18_kept
                    : (term)r * 1000000 + (term)pers_calls * 10000 + (term)cleanups * 100 +
-                         (term)(n > 99 ? 99 : n);
-    return enif_make_tuple(env, 5, enif_make_int(env, r), enif_make_int(env, pers_calls),
+                         (term)(n > 99 ? 99 : n));
+    RET(enif_make_tuple(env, 6, enif_make_int(env, r), enif_make_int(env, pers_calls),
                            enif_make_int(env, cleanups), enif_make_int(env, n),
-                           enif_make_int(env, stub));
+                           enif_make_int(env, stub), enif_make_int(env, x18_kept)));
+}
+
+/* sigsetjmp(env, 1) saves the mask of signals, and siglongjmp() puts it
+ * back. _setjmp() saves no mask, so longjmp() keeps the blocked signal.
+ * Gives 2. */
+static term mask(env_t *env, int argc, const term *argv)
+{
+    uint64_t set[16], old[16], cur[16];
+    volatile int ok = 0;
+    int r;
+    (void)argc, (void)argv;
+    sigemptyset(set);
+    pthread_sigmask(2, set, old); /* SIG_SETMASK: no signal blocked */
+    if (!(r = __sigsetjmp(jb, 1))) {
+        sigaddset(set, 23);
+        pthread_sigmask(0, set, NULL); /* SIG_BLOCK of SIGURG */
+        deep(4, 1);                    /* siglongjmp(jb, 2) */
+    }
+    pthread_sigmask(0, NULL, cur);
+    if (r == 2 && !(cur[0] >> 22 & 1))
+        ok++;
+    sigemptyset(set);
+    if (!(r = _setjmp(jb))) {
+        sigaddset(set, 23);
+        pthread_sigmask(0, set, NULL);
+        deep(4, 0); /* longjmp(jb, 1) */
+    }
+    pthread_sigmask(0, NULL, cur);
+    if (r == 1 && (cur[0] >> 22 & 1))
+        ok++;
+    pthread_sigmask(2, old, NULL);
+    RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
 /* ErlNifFunc and ErlNifEntry of erl_nif.h, NIF 2.16. */
@@ -592,7 +699,7 @@ static struct func funcs[] = {
     { "dtors", 0, dtors, 0 },       { "schedule", 1, schedule, 0 },
     { "enif_thread", 1, enif_thread, 0 }, { "jump", 0, jump, 0 },
     { "sig", 0, sig, 0 },           { "walk", 1, walk, 0 },
-    { "unwind", 0, unwind, 0 },
+    { "unwind", 0, unwind, 0 },     { "mask", 0, mask, 0 },
 };
 static struct {
     int major, minor;
