@@ -12,8 +12,12 @@
  * scripts/steps.sh and build.yml build it with the compilers of cosmocc,
  * as a shared object of Linux:
  *
- *   aarch64-linux-cosmo-gcc -O2 -fPIC -shared -nostdlib -nostdinc -o so_probe.so so_probe.c
- *   x86_64-linux-cosmo-gcc -O2 -fPIC -shared -nostdlib -nostdinc -o so_probe_x86_64.so so_probe.c
+ *   aarch64-linux-cosmo-gcc -O2 -fPIC -shared -nostdlib -nostdinc -o so_probe.so so_probe.c \
+ *       -L. -lso_probe_dep '-Wl,-rpath,$ORIGIN'
+ *   x86_64-linux-cosmo-gcc -O2 -fPIC -shared -nostdlib -nostdinc -o so_probe_x86_64.so \
+ *       so_probe.c -L. -lso_probe_dep_x86_64 '-Wl,-rpath,$ORIGIN'
+ *
+ * so_probe_dep.c has the commands of the libraries that it needs.
  *
  * tests/programs/so_probe_check.erl loads it in beam.com, and
  * tests/cosmo/nif_so_check.c -w calls the functions of arity 0 with no
@@ -45,6 +49,8 @@
  *                   each search (Windows on ARM64).
  *   mask()          2: sigsetjmp(env, 1) and siglongjmp() put the mask of
  *                   signals back; _setjmp() and longjmp() do not
+ *   deps()          12: the libraries that this library needs, in its
+ *                   folder (tests/cosmo/so_probe_dep.c)
  */
 /* The compiler of cosmocc has no headers for Linux: the types come from
  * the compiler. */
@@ -112,6 +118,25 @@ struct bin {
     void *ref_bin, *spare[2];
 };
 int enif_inspect_binary(env_t *, term, struct bin *);
+/* tests/cosmo/so_probe_dep.c: the library that this library needs. */
+extern int dep_ready, dep_count;
+extern __thread int dep_tls;
+int *dep_tls_ptr_get(void);
+int *dep_shared_addr(void);
+extern int dep_unique, dep_shared;
+/* The copy of the NIF of a unique object of so_probe_dep.c: the copy of
+ * the library wins. It has its own section, so the slot of the
+ * personality routine stays at the start of .data of this file: the
+ * linker of aarch64 drops the offset of a local name in a GOT entry. */
+__asm__(".pushsection .data.dep_shared,\"aw\",%progbits\n\t.balign 4\n\t"
+        ".globl dep_shared\n\t.type dep_shared, %gnu_unique_object\n\t.size dep_shared, 4\n"
+        "dep_shared:\n\t.int 99\n\t.popsection");
+int dep_add(int, int);
+int dep_call(int (*)(int), int);
+int dep_format(char *, size_t, int);
+int dep_mul(int, int);
+int *dep_count_addr(void);
+int dep_tls_get(void);
 int _Unwind_RaiseException(void *);
 void _Unwind_DeleteException(void *);
 int _Unwind_Backtrace(int (*)(void *, void *), void *);
@@ -686,6 +711,61 @@ static term mask(env_t *env, int argc, const term *argv)
     RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
+/* The libraries that this library needs (so_probe_dep.c): their
+ * constructor, functions in both directions, data, thread-local data, and
+ * a library of a library. A pointer in .tdata of a library has its value
+ * after the relocations, in this thread and in a new thread. A unique
+ * object of a library is one object. Gives 12. */
+static int twice(int x)
+{
+    return 2 * x;
+}
+
+static void *tls_ptr_main(void *arg)
+{
+    *(int *)arg = dep_tls_ptr_get() == &dep_count;
+    RET(NULL);
+}
+
+static term deps(env_t *env, int argc, const term *argv)
+{
+    char b[16];
+    int ok = 0;
+    (void)argc, (void)argv;
+    if (dep_ready == 42)
+        ok++;
+    if (dep_add(40, 2) == 42)
+        ok++;
+    if (dep_call(twice, 20) == 41)
+        ok++;
+    if (dep_format(b, sizeof(b), 5) == 5 && b[0] == 'd' && b[4] == '5' && !b[5])
+        ok++;
+    if (dep_mul(6, 7) == 42)
+        ok++;
+    if (dep_count_addr() == &dep_count)
+        ok++;
+    if (dep_tls == 7 || dep_tls == 9)
+        ok++;
+    dep_tls = 9;
+    if (dep_tls_get() == 9)
+        ok++;
+    if (dep_tls_ptr_get() == &dep_count)
+        ok++;
+    {
+        uint64_t t;
+        int in_thread = 0;
+        if (!pthread_create(&t, NULL, tls_ptr_main, &in_thread)) {
+            pthread_join(t, NULL);
+            ok += in_thread;
+        }
+    }
+    if (dep_unique == 5)
+        ok++;
+    if (&dep_shared == dep_shared_addr() && dep_shared == 6)
+        ok++;
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
 /* ErlNifFunc and ErlNifEntry of erl_nif.h, NIF 2.16. */
 struct func {
     const char *name;
@@ -700,6 +780,7 @@ static struct func funcs[] = {
     { "enif_thread", 1, enif_thread, 0 }, { "jump", 0, jump, 0 },
     { "sig", 0, sig, 0 },           { "walk", 1, walk, 0 },
     { "unwind", 0, unwind, 0 },     { "mask", 0, mask, 0 },
+    { "deps", 0, deps, 0 },
 };
 static struct {
     int major, minor;

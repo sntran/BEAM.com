@@ -395,7 +395,9 @@ of the library into the C library goes to `beam.com`.
 
 - The segments go into one mapping, at any address. After the
   relocations, each page gets the protection of its segment, and the
-  part of `PT_GNU_RELRO` becomes read-only.
+  part of `PT_GNU_RELRO` becomes read-only. The initial values of the
+  thread-local data come from the memory of the library after the
+  relocations, so a pointer in `.tdata` is correct in each thread.
 - Each name that the library needs comes from the table of the program
   (`beam_com_nif_syms.c`), through shims for the calls with the numbers
   and the structures of Linux: `errno`, the clocks, the flags of `open()`
@@ -403,6 +405,23 @@ of the library into the C library goes to `beam.com`.
   `poll()` and `sigaltstack()`. The Rust objects of the store use the same
   shims (`c_src/rust/cosmo_rust.c`). A weak name that the program does not
   have is 0.
+- The C library, `libm`, `libpthread`, `libdl`, `librt` and `libgcc_s`
+  are the program. A package can give its NIF with its own shared
+  objects next to it: the loader finds each other library of `DT_NEEDED`
+  in the folders of `DT_RUNPATH` or `DT_RPATH` that start with
+  `$ORIGIN`, and in the folder of the library, and loads it before the
+  library, once for each path. The libraries that it needs load in the
+  same way. A name that a library does not have comes from the program,
+  then from its libraries, in the order of `DT_NEEDED` and then of their
+  own libraries, as the local scope of `dlopen()` on Linux. A name of the
+  C++ runtime (`_Z...`, `__cxa_`, `__gxx_`) comes from the libraries
+  first: on Linux, ERTS has no C++ runtime, so a C++ library uses the
+  libstdc++ of its folder. The thread-local data of a library is
+  available to the libraries that need it. A name with a hidden version
+  (`DT_VERSYM`) is not a name of the library: the default version is. A
+  unique name of GCC (`STB_GNU_UNIQUE`, for example a static member of a
+  template) is one object: the copy of a library that the library needs
+  wins over its own copy.
 - A NIF of C needs more of the C library. Shims give it `fcntl()` with
   the commands and the locks of Linux, the mutex types of Linux,
   `mremap()`, `utimes()`, the ctype tables of glibc, the `__isoc99_` and
@@ -482,10 +501,14 @@ The limits:
   `x18` as a usual register (the aarch64 build of rusty_csv 0.5.0 writes
   it 253 times), and macOS can change `x18` at any time. On macOS, use
   the dylib of macOS (below), a native NIF object, or WebAssembly.
-- The library can need only the C library, `libm`, `libpthread`,
-  `libdl`, `librt` and `libgcc_s`. A NIF of C++ that needs
-  `libstdc++.so.6` does not load. A name that the table and the shims do
-  not have stops the load, and the error names it.
+- A library that the NIF needs and that is not in its folder stops the
+  load, and the error names it. A name that the table, the shims and the
+  libraries do not have stops the load too, and the error names it.
+- The `libstdc++.so.6` of GCC does not load yet: it needs about 60 names
+  of glibc that the program does not have, for example the locales of
+  glibc, `gettext()` and the functions of `__float128`. Thus a NIF of C++
+  for Linux with its `libstdc++.so.6` gets an error that names the first
+  of them.
 - The relocations: on x86_64 `R_X86_64_RELATIVE`, `GLOB_DAT`,
   `JUMP_SLOT`, `64`, `DTPMOD64` and `DTPOFF64`; on aarch64
   `R_AARCH64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `ABS64`, `TLSDESC`,
@@ -524,8 +547,11 @@ other values in `x18` and `x28` at each return to the program. It calls
 each kind of function above: the threads, the callbacks, `setjmp()` and
 `longjmp()` with the mask of signals, the signals, `nftw()`, and the
 unwinder with a personality routine in a slot and one with no slot.
-`tests/cosmo/nif_so_check.c -w` checks the same stubs on Linux, with a
-value in `x18`.
+Its libraries (`tests/cosmo/so_probe_dep.c`, from
+`tests/cosmo/so_probe.sh`) check the libraries in the folder of a NIF: a
+chain of two, a constructor, calls in both directions, data,
+thread-local data with a pointer in a new thread, and unique objects. `tests/cosmo/nif_so_check.c -w` checks the same stubs
+on Linux, with a value in `x18`.
 `tests/cosmo/nif_so_check.c` loads a library with no ERTS and writes the
 functions of its `nif_init`; with `-n`, it writes each name that the
 library needs and that the program does not have.

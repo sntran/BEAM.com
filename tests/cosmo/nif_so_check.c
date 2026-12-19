@@ -165,6 +165,7 @@ int main(int argc, char **argv)
         missing = 0;
         so = bcn_is_so(bytes, n);
         if (so) {
+            bcn_so_origin(argv[i]);
             m = bcn_load_so(bytes, n, check_lookup, err, sizeof(err));
         } else if (bcm_is_macho(bytes, n)) {
             m = bcn_load_macho(bytes, n, check_lookup, err, sizeof(err));

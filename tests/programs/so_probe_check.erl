@@ -8,7 +8,8 @@
 %%
 %%   beam.com tests/programs/so_probe_check.erl -- DIR
 %%
-%% DIR has so_probe.so and so_probe_x86_64.so (build.yml builds them).
+%% DIR has so_probe.so and so_probe_x86_64.so, and the libraries that they
+%% need (libso_probe_dep*.so): build.yml builds them.
 %% The program loads the build of the CPU. It makes the module
 %% so_probe with the functions of the NIF and calls them: calls of the
 %% program, threads of pthread_create() with a key destructor and
@@ -17,7 +18,8 @@
 %% setjmp() and longjmp() with the signal mask, sigaction() and the
 %% signals of Linux,
 %% nftw(), the unwinder (a personality routine, the cleanup of an
-%% exception, a backtrace), and 50 processes at a time.
+%% exception, a backtrace), the libraries in the folder of the NIF
+%% (tests/cosmo/so_probe_dep.c), and 50 processes at a time.
 %%
 %% Each line ends with "ok" (or "skip" on a system that cannot run the
 %% library), and the last line is "so_probe_check: ok".
@@ -28,7 +30,7 @@
 
 funcs() ->
     [{regs, 0}, {threads, 1}, {sort, 1}, {resource, 0}, {dtors, 0}, {schedule, 1},
-     {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}].
+     {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}, {deps, 0}].
 
 %% so_probe.so is the build for aarch64, so_probe_x86_64.so the build for
 %% x86_64. beam.com loads a library of Linux on x86_64 on each system,
@@ -63,6 +65,8 @@ run(Lib) ->
     check("sigaction, raise and pthread_sigmask of Linux", [], ?M:sig() =:= 4),
     walk(Dir),
     check("the signal mask of sigsetjmp and siglongjmp", [], ?M:mask() =:= 2),
+    check("2 libraries in the folder of the NIF", [], ?M:deps() =:= 12),
+    alone(Lib),
     {Unwind, Pers, Cleanups, Frames, Stub, Kept} = ?M:unwind(),
     check("the unwinder: 2 personality routines, a cleanup, and ~b frames", [Frames],
           Unwind =:= 5 andalso Pers >= 2 andalso Cleanups =:= 1 andalso Frames >= 2
@@ -77,6 +81,31 @@ run(Lib) ->
     Rs = [receive {done, R} -> R after 120000 -> timeout end || _ <- Pids],
     check("50 processes at a time", [], lists:usort(Rs) =:= [{[ok], [1, 2, 3], 100}]),
     io:format("so_probe_check: ok~n").
+
+%% The NIF with no libraries in its folder: the load fails, and the error
+%% names the library. The module so_probe_alone keeps the result of
+%% erlang:load_nif/2 in a persistent term.
+alone(Lib) ->
+    Dir = filename:join(filename:dirname(Lib), "alone-" ++ os:getpid()),
+    Alone = filename:join(Dir, filename:basename(Lib)),
+    ok = filelib:ensure_path(Dir),
+    {ok, _} = file:copy(Lib ++ ".so", Alone ++ ".so"),
+    Src = ["-module(so_probe_alone).\n-on_load(init/0).\n",
+           io_lib:format("init() -> persistent_term:put(so_probe_alone, erlang:load_nif(~p, 0)), ok.~n",
+                         [Alone])],
+    {ok, Toks, _} = erl_scan:string(lists:flatten(Src)),
+    {ok, _, Bin} = compile:forms(forms(Toks, [], [])),
+    {module, so_probe_alone} = code:load_binary(so_probe_alone, "so_probe_alone.erl", Bin),
+    R = persistent_term:get(so_probe_alone),
+    ok = file:delete(Alone ++ ".so"),
+    ok = file:del_dir(Dir),
+    Text = case R of
+               {error, {_, T}} when is_list(T) -> T;
+               _ -> ""
+           end,
+    check("a library that is not in the folder: an error that names it", [],
+          string:find(Text, "libso_probe_dep") =/= nomatch
+          andalso string:find(Text, "which is not in its folder") =/= nomatch).
 
 %% On Windows on ARM64, the slot of the personality routine holds an
 %% enter stub, and x18 comes back after each personality routine.

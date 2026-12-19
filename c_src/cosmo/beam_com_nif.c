@@ -122,6 +122,7 @@ typedef struct {
 #define BCN_STB_LOCAL 0
 #define BCN_STB_GLOBAL 1
 #define BCN_STB_WEAK 2
+#define BCN_STB_GNU_UNIQUE 10 /* GCC: one object in the process */
 #define BCN_STT_TLS 6
 
 /* The relocations of x86_64. */
@@ -381,6 +382,9 @@ __asm__(".text\n"
 struct bcn_global {
     const char *name;
     uintptr_t addr;
+    unsigned char type; /* a shared object: the type of the symbol (STT_*) */
+    size_t tls_mod;     /* a thread-local symbol of a shared object: the offset */
+    uint64_t tls_val;   /* of its module in beam_com_nif_tls, and its offset there */
 };
 
 struct bcn_module {
@@ -393,6 +397,8 @@ struct bcn_module {
     size_t nfdes;
     struct bcn_global *globals;
     size_t nglobals;
+    struct bcn_module **deps; /* a shared object: the libraries that it needs, */
+    size_t ndeps;             /* in the order of the search of a name */
 };
 
 /* The state of one load. */
@@ -1875,6 +1881,7 @@ static void free_module(struct bcn_module *m)
         munmap(m->data, m->data_size);
     free(m->globals);
     free(m->names);
+    free(m->deps);
     free(m);
 }
 
@@ -2309,6 +2316,10 @@ static struct bcn_module *load_once(const char *file, const uint8_t *bytes, size
             m = l->m;
             break;
         }
+    /* The folder of the libraries that a shared object needs: the lock
+     * keeps it, and the list of these libraries, for one load at a time. */
+    if (!m && load == bcn_load_so)
+        bcn_so_origin(file);
     if (!m && (m = load(bytes, n, beam_com_nif_lookup, why, whysize))) {
         l = malloc(sizeof(*l));
         if (l && (l->file = strdup(file))) {

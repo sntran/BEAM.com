@@ -29,9 +29,10 @@
  *   - The unwind table (PT_GNU_EH_FRAME) goes to libunwind, so a panic of
  *     Rust can unwind to the guard of Rustler. DT_INIT and DT_INIT_ARRAY
  *     run, with the arguments that glibc gives them.
- *   - A library can need only the C library, libm, libpthread, libdl,
- *     librt and the unwinder (libgcc_s). The table of the program has
- *     their functions.
+ *   - The C library, libm, libpthread, libdl, librt and the unwinder
+ *     (libgcc_s) are the program: the table of the program has their
+ *     functions. Each other library that the library needs must be in its
+ *     folder, and loads before it (so_needed()).
  *
  * On aarch64, Linux and Windows only: the code of aarch64 for Linux uses
  * x18, which macOS can change at any time. The code also uses x28, where
@@ -74,8 +75,11 @@
 #define BCN_DT_JMPREL 23
 #define BCN_DT_INIT_ARRAY 25
 #define BCN_DT_INIT_ARRAYSZ 27
+#define BCN_DT_RPATH 15
+#define BCN_DT_RUNPATH 29
 #define BCN_DT_FLAGS 30
 #define BCN_DT_GNU_HASH 0x6ffffef5
+#define BCN_DT_VERSYM 0x6ffffff0
 #define BCN_DF_TEXTREL 4
 
 #define R_X86_64_GLOB_DAT 6
@@ -1137,7 +1141,186 @@ typedef struct {
     size_t nstubs, stub_cap;
     uint8_t *near;         /* Windows on ARM64: a page after the image (so_personality()) */
     size_t near_used, near_size;
+    struct bcn_module **deps; /* the libraries that it needs (so_needed()) */
+    size_t ndeps;
 } bcn_so_t;
+
+/*
+ * The libraries that a library needs (DT_NEEDED), other than the C
+ * library and its parts (bcn_so_needed_ok()). A package can give its NIF
+ * with its own shared objects in the same folder, as libvips next to a
+ * NIF of libvips. The loader finds each one in the folders of DT_RUNPATH
+ * (or DT_RPATH) that start with $ORIGIN, and in the folder of the library,
+ * and loads it before the library. A name that the library does not have
+ * comes from the program, then from these libraries, in the order of
+ * DT_NEEDED and then of their own libraries (as the local scope of
+ * dlopen() on Linux). A name of the C++ runtime (_Z..., __cxa_, __gxx_)
+ * comes from these libraries first: on Linux, the program of ERTS has no
+ * C++ runtime, so a C++ library uses the libstdc++ of its folder.
+ */
+
+/* The folder of the library of the next bcn_load_so(): its $ORIGIN. The
+ * callers set it with bcn_so_origin(). */
+static char bcn_so_dir[4096] = ".";
+
+static void bcn_so_origin(const char *path)
+{
+    const char *a = strrchr(path, '/'), *b = strrchr(path, '\\');
+    const char *slash = a > b ? a : b;
+    size_t n = slash ? (size_t)(slash - path) : 0;
+    if (!slash || n >= sizeof(bcn_so_dir)) {
+        bcn_so_dir[0] = '.', bcn_so_dir[1] = 0;
+        return;
+    }
+    memcpy(bcn_so_dir, path, n);
+    bcn_so_dir[n ? n : 1] = 0;
+    if (!n)
+        bcn_so_dir[0] = '/';
+}
+
+/* The libraries that the loader loaded for other libraries, by path. A
+ * library stays until the end of the program. M is NULL while it loads. */
+struct bcn_so_dep {
+    struct bcn_so_dep *next;
+    char *path;
+    struct bcn_module *m;
+};
+static struct bcn_so_dep *bcn_so_deps;
+static int bcn_so_depth;
+
+/* 1 for a name of the C++ runtime. */
+static int so_cxx_name(const char *name)
+{
+    return !strncmp(name, "_Z", 2) || !strncmp(name, "__cxa_", 6) || !strncmp(name, "__gxx_", 6) ||
+           !strcmp(name, "__dynamic_cast");
+}
+
+/* The global NAME of the libraries that S needs, in the order of the
+ * search, or NULL. */
+static const struct bcn_global *so_dep_sym(const bcn_so_t *s, const char *name)
+{
+    struct bcn_global key = { name, 0, 0, 0, 0 };
+    const struct bcn_global *g;
+    size_t k;
+    for (k = 0; k < s->ndeps; k++)
+        if ((g = bsearch(&key, s->deps[k]->globals, s->deps[k]->nglobals, sizeof(key), cmp_global)))
+            return g;
+    return NULL;
+}
+
+/* Adds M to the libraries of S, once. */
+static int so_dep_add(bcn_so_t *s, struct bcn_module *m)
+{
+    struct bcn_module **d;
+    size_t k;
+    for (k = 0; k < s->ndeps; k++)
+        if (s->deps[k] == m)
+            return 1;
+    if (!(d = realloc(s->deps, (s->ndeps + 1) * sizeof(*d))))
+        return fail(&s->l, "no memory");
+    s->deps = d;
+    s->deps[s->ndeps++] = m;
+    return 1;
+}
+
+static int so_read(const char *path, uint8_t **bytes, size_t *size)
+{
+    FILE *f = fopen(path, "rb");
+    long n;
+    *bytes = NULL;
+    if (!f)
+        return 0;
+    if (fseek(f, 0, SEEK_END) || (n = ftell(f)) < 0 || fseek(f, 0, SEEK_SET) ||
+        !(*bytes = malloc(n ? (size_t)n : 1)) || fread(*bytes, 1, (size_t)n, f) != (size_t)n) {
+        fclose(f);
+        free(*bytes);
+        *bytes = NULL;
+        return 0;
+    }
+    fclose(f);
+    *size = (size_t)n;
+    return 1;
+}
+
+struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn lookup,
+                               char *error, size_t errsize);
+static int bcn_is_so(const uint8_t *bytes, size_t size);
+
+/* Finds the library NAME for the library S of the folder DIR, with the
+ * DT_RUNPATH (or DT_RPATH) RUNPATH, loads it once, and gives it in *OUT
+ * (NULL while it loads: the libraries need each other). */
+static int so_needed(bcn_so_t *s, const char *dir, const char *runpath, const char *name,
+                     struct bcn_module **out)
+{
+    char path[4096], err[512];
+    const char *p = runpath ? runpath : "", *e;
+    struct bcn_so_dep *d;
+    uint8_t *bytes;
+    size_t n = 0;
+    int found = 0;
+
+    *out = NULL;
+    if (strchr(name, '/') || strchr(name, '\\'))
+        return fail(&s->l, "the library needs %.100s, a path: the loader takes only a name", name);
+    /* The folders of $ORIGIN in RUNPATH, then the folder of the library. */
+    for (;;) {
+        size_t len;
+        const char *rest = NULL;
+        e = strchr(p, ':');
+        len = e ? (size_t)(e - p) : strlen(p);
+        if (len >= 7 && !strncmp(p, "$ORIGIN", 7))
+            rest = p + 7;
+        else if (len >= 9 && !strncmp(p, "${ORIGIN}", 9))
+            rest = p + 9;
+        if (rest && snprintf(path, sizeof(path), "%s%.*s/%s", dir, (int)(len - (size_t)(rest - p)),
+                             rest, name) < (int)sizeof(path) &&
+            !access(path, R_OK)) {
+            found = 1;
+            break;
+        }
+        if (!e)
+            break;
+        p = e + 1;
+    }
+    if (!found && snprintf(path, sizeof(path), "%s/%s", dir, name) < (int)sizeof(path) &&
+        !access(path, R_OK))
+        found = 1;
+    if (!found)
+        return fail(&s->l, "the library needs %.100s, which is not in its folder %.300s", name, dir);
+    for (d = bcn_so_deps; d; d = d->next)
+        if (!strcmp(d->path, path)) {
+            *out = d->m;
+            return 1;
+        }
+    if (bcn_so_depth >= 16)
+        return fail(&s->l, "the libraries need more than 16 levels of libraries");
+    if (!so_read(path, &bytes, &n))
+        return fail(&s->l, "%.300s: %s", path, strerror(errno));
+    if (!bcn_is_so(bytes, n)) {
+        free(bytes);
+        return fail(&s->l, "%.300s is not a shared object of Linux for this CPU", path);
+    }
+    if (!(d = calloc(1, sizeof(*d))) || !(d->path = strdup(path))) {
+        free(d);
+        free(bytes);
+        return fail(&s->l, "no memory");
+    }
+    d->next = bcn_so_deps;
+    bcn_so_deps = d;
+    bcn_so_origin(path);
+    bcn_so_depth++;
+    d->m = bcn_load_so(bytes, n, s->l.lookup, err, sizeof(err));
+    bcn_so_depth--;
+    free(bytes);
+    if (!d->m) {
+        bcn_so_deps = d->next;
+        free(d->path);
+        free(d);
+        return fail(&s->l, "%.100s: %.400s", name, err);
+    }
+    *out = d->m;
+    return 1;
+}
 
 /* [V, V + N) is in the image. */
 static int so_in(bcn_so_t *s, uint64_t v, uint64_t n)
@@ -2178,11 +2361,33 @@ static int so_import(bcn_so_t *s, size_t i, uintptr_t a, uintptr_t *out)
     return 1;
 }
 
+/* The thread-local symbol I of a library that S needs: the offset of its
+ * module in beam_com_nif_tls and its offset there. */
+static int so_dep_tls(bcn_so_t *s, size_t i, size_t *mod, uint64_t *val)
+{
+    const char *name = i < s->nsyms ? so_name(s, i) : NULL;
+    const struct bcn_global *g = name ? so_dep_sym(s, name) : NULL;
+    if (!g || g->type != BCN_STT_TLS)
+        return fail(&s->l, "the library uses the thread-local data %.100s, which no library "
+                           "that it needs has", name ? name : "?");
+    *mod = g->tls_mod;
+    *val = g->tls_val;
+    return 1;
+}
+
 /* The offset from the thread pointer of the TLS symbol I + ADDEND. */
 static int so_tpoff(bcn_so_t *s, size_t i, int64_t addend, uint64_t *out)
 {
-    if (i >= s->nsyms || (i && s->syms[i].st_shndx == BCN_SHN_UNDEF))
-        return fail(&s->l, "the library uses the thread-local data of another library");
+    if (i && i < s->nsyms && s->syms[i].st_shndx == BCN_SHN_UNDEF) {
+        size_t mod;
+        uint64_t val;
+        if (!so_dep_tls(s, i, &mod, &val))
+            return 0;
+        *out = (uint64_t)(bcn_tls_tpoff + (intptr_t)mod) + val + (uint64_t)addend;
+        return 1;
+    }
+    if (i >= s->nsyms)
+        return fail(&s->l, "a relocation names the symbol %zu, and the library has %zu", i, s->nsyms);
     if (!s->l.tls_size)
         return fail(&s->l, "a TLS relocation, and the library has no thread-local data");
     *out = (uint64_t)(bcn_tls_tpoff + (intptr_t)s->l.tls_off) + (i ? s->syms[i].st_value : 0) +
@@ -2193,6 +2398,7 @@ static int so_tpoff(bcn_so_t *s, size_t i, int64_t addend, uint64_t *out)
 /* The address of the symbol I, for a relocation of type TYPE. */
 static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
 {
+    const struct bcn_global *dep;
     const bcn_sym *sym;
     const char *name;
     size_t k;
@@ -2207,6 +2413,14 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     if (sym->st_shndx != BCN_SHN_UNDEF) {
         if (type == BCN_STT_TLS || type == BCN_STT_GNU_IFUNC)
             return fail(&s->l, "the symbol %zu has a type that the loader does not support", i);
+        /* A unique symbol (a static member of a template, or a static
+         * variable of an inline function) is one object in the process:
+         * the copy of a library that the library needs wins. */
+        if (bind == BCN_STB_GNU_UNIQUE && (name = so_name(s, i)) && (dep = so_dep_sym(s, name)) &&
+            dep->type != BCN_STT_TLS) {
+            *out = dep->addr;
+            return 1;
+        }
         *out = sym->st_shndx == BCN_SHN_ABS ? (uintptr_t)sym->st_value
                                             : (uintptr_t)(s->base + sym->st_value);
         return 1;
@@ -2231,9 +2445,25 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     for (k = 0; k < sizeof(bcn_so_shims) / sizeof(bcn_so_shims[0]); k++)
         if (!strcmp(name, bcn_so_shims[k].name))
             return so_import(s, i, (uintptr_t)bcn_so_shims[k].addr, out);
+    /* The program, and the libraries that the library needs: a name of
+     * the C++ runtime comes from these libraries first. A function of
+     * such a library needs no stub: it runs with the registers of the
+     * library. */
+    dep = so_dep_sym(s, name);
+    if (dep && dep->type == BCN_STT_TLS)
+        return fail(&s->l, "the library takes the address of %.100s, a thread-local "
+                           "symbol of another library", name);
+    if (dep && so_cxx_name(name)) {
+        *out = dep->addr;
+        return 1;
+    }
     a = s->l.lookup(name);
     if (a)
         return so_import(s, i, (uintptr_t)a, out);
+    if (dep) {
+        *out = dep->addr;
+        return 1;
+    }
     if (bind == BCN_STB_WEAK) {
         *out = 0;
         return 1;
@@ -2284,15 +2514,29 @@ static int so_relocate(bcn_so_t *s, uint64_t v, uint64_t bytes)
             break;
         case R_X86_64_DTPMOD64:
             /* The module: its offset in beam_com_nif_tls (bcn_tls_get_addr). */
-            if (si && s->syms[si].st_shndx == BCN_SHN_UNDEF)
-                return fail(&s->l, "the library uses the thread-local data of another library");
+            if (si && si < s->nsyms && s->syms[si].st_shndx == BCN_SHN_UNDEF) {
+                size_t mod;
+                uint64_t val;
+                if (!so_dep_tls(s, si, &mod, &val))
+                    return 0;
+                put64(p, (uint64_t)mod);
+                break;
+            }
             if (!s->l.tls_size)
                 return fail(&s->l, "a TLS relocation, and the library has no thread-local data");
             put64(p, (uint64_t)s->l.tls_off);
             break;
         case R_X86_64_DTPOFF64:
-            if (si >= s->nsyms || s->syms[si].st_shndx == BCN_SHN_UNDEF)
-                return fail(&s->l, "the library uses the thread-local data of another library");
+            if (si && si < s->nsyms && s->syms[si].st_shndx == BCN_SHN_UNDEF) {
+                size_t mod;
+                uint64_t val;
+                if (!so_dep_tls(s, si, &mod, &val))
+                    return 0;
+                put64(p, val + (uint64_t)r[i].r_addend);
+                break;
+            }
+            if (si >= s->nsyms)
+                return fail(&s->l, "a relocation names the symbol %zu, and the library has %zu", (size_t)si, s->nsyms);
             put64(p, s->syms[si].st_value + (uint64_t)r[i].r_addend);
             break;
         case R_X86_64_TPOFF64:
@@ -2332,15 +2576,29 @@ static int so_relocate(bcn_so_t *s, uint64_t v, uint64_t bytes)
             break;
         }
         case R_AARCH64_TLS_DTPMOD64:
-            if (si && s->syms[si].st_shndx == BCN_SHN_UNDEF)
-                return fail(&s->l, "the library uses the thread-local data of another library");
+            if (si && si < s->nsyms && s->syms[si].st_shndx == BCN_SHN_UNDEF) {
+                size_t mod;
+                uint64_t val;
+                if (!so_dep_tls(s, si, &mod, &val))
+                    return 0;
+                put64(p, (uint64_t)mod);
+                break;
+            }
             if (!s->l.tls_size)
                 return fail(&s->l, "a TLS relocation, and the library has no thread-local data");
             put64(p, (uint64_t)s->l.tls_off);
             break;
         case R_AARCH64_TLS_DTPREL64:
-            if (si >= s->nsyms || s->syms[si].st_shndx == BCN_SHN_UNDEF)
-                return fail(&s->l, "the library uses the thread-local data of another library");
+            if (si && si < s->nsyms && s->syms[si].st_shndx == BCN_SHN_UNDEF) {
+                size_t mod;
+                uint64_t val;
+                if (!so_dep_tls(s, si, &mod, &val))
+                    return 0;
+                put64(p, val + (uint64_t)r[i].r_addend);
+                break;
+            }
+            if (si >= s->nsyms)
+                return fail(&s->l, "a relocation names the symbol %zu, and the library has %zu", (size_t)si, s->nsyms);
             put64(p, s->syms[si].st_value + (uint64_t)r[i].r_addend);
             break;
 #endif
@@ -2536,13 +2794,16 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE), total;
     uint64_t strtab = 0, symtab = 0, rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0;
     uint64_t init = 0, init_array = 0, init_arraysz = 0, gnu_hash = 0, hash = 0;
+    uint64_t runpath = 0, rpath = 0, versym = 0;
     int64_t pltrel = BCN_DT_RELA;
     unsigned char *prot = NULL;
     unsigned i;
     size_t j, ndyn;
     void *map;
-    int ok = 0;
+    int ok = 0, have_runpath = 0, have_rpath = 0;
+    char dir[sizeof(bcn_so_dir)];
 
+    memcpy(dir, bcn_so_dir, sizeof(dir)); /* a library that it needs changes it */
     memset(&s, 0, sizeof(s));
     bcn_stack_guard_init();
     s.l.lookup = lookup;
@@ -2634,6 +2895,9 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
         case BCN_DT_INIT_ARRAYSZ: init_arraysz = dyn[j].d_val; break;
         case BCN_DT_GNU_HASH: gnu_hash = dyn[j].d_val; break;
         case BCN_DT_HASH: hash = dyn[j].d_val; break;
+        case BCN_DT_RUNPATH: runpath = dyn[j].d_val, have_runpath = 1; break;
+        case BCN_DT_RPATH: rpath = dyn[j].d_val, have_rpath = 1; break;
+        case BCN_DT_VERSYM: versym = dyn[j].d_val; break;
         case BCN_DT_REL:
             fail(&s.l, "the library has REL relocations, not RELA");
             goto out;
@@ -2658,16 +2922,35 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
         fail(&s.l, "the PLT of the library has REL relocations, not RELA");
         goto out;
     }
-    for (j = 0; j < ndyn && dyn[j].d_tag != BCN_DT_NULL; j++)
-        if (dyn[j].d_tag == BCN_DT_NEEDED) {
-            const char *need = "";
-            if (dyn[j].d_val < s.strsz && memchr(s.strtab + dyn[j].d_val, 0, s.strsz - (size_t)dyn[j].d_val))
-                need = s.strtab + dyn[j].d_val;
-            if (!bcn_so_needed_ok(need)) {
-                fail(&s.l, "the library needs %.100s, which beam.com does not have", need);
-                goto out;
+    /* The libraries that it needs: the C library is the program, and the
+     * other libraries come from the folder of the library (so_needed()).
+     * The order of the search: the libraries of DT_NEEDED, then their own
+     * libraries. */
+    {
+        const char *rp = NULL;
+        uint64_t v = have_runpath ? runpath : rpath;
+        size_t direct, k, q;
+        if ((have_runpath || have_rpath) && v < s.strsz &&
+            memchr(s.strtab + v, 0, s.strsz - (size_t)v))
+            rp = s.strtab + v;
+        for (j = 0; j < ndyn && dyn[j].d_tag != BCN_DT_NULL; j++)
+            if (dyn[j].d_tag == BCN_DT_NEEDED) {
+                const char *need = "";
+                struct bcn_module *dm;
+                if (dyn[j].d_val < s.strsz &&
+                    memchr(s.strtab + dyn[j].d_val, 0, s.strsz - (size_t)dyn[j].d_val))
+                    need = s.strtab + dyn[j].d_val;
+                if (bcn_so_needed_ok(need))
+                    continue;
+                if (!so_needed(&s, dir, rp, need, &dm) || (dm && !so_dep_add(&s, dm)))
+                    goto out;
             }
-        }
+        direct = s.ndeps;
+        for (k = 0; k < direct; k++)
+            for (q = 0; q < s.deps[k]->ndeps; q++)
+                if (!so_dep_add(&s, s.deps[k]->deps[q]))
+                    goto out;
+    }
 
     /* The count of the symbols: the section .dynsym, else DT_HASH, else
      * DT_GNU_HASH. */
@@ -2812,15 +3095,21 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     {
         size_t n = 0, chars = 0;
         char *p;
-        for (j = 1; j < s.nsyms; j++) {
-            int bind = s.syms[j].st_info >> 4;
-            const char *name = so_name(&s, j);
-            if ((bind == BCN_STB_GLOBAL || bind == BCN_STB_WEAK) &&
-                s.syms[j].st_shndx != BCN_SHN_UNDEF && name && *name) {
+        /* DT_VERSYM: a hidden version (an old version of a name) and a
+         * local symbol are not globals: a name gets its default version. */
+        const uint16_t *vs = versym && so_in(&s, versym, (uint64_t)s.nsyms * 2)
+                                 ? (const uint16_t *)(s.base + versym)
+                                 : NULL;
+#define BCN_SO_EXPORT(J)                                                                           \
+    ((((s.syms[J].st_info >> 4) == BCN_STB_GLOBAL || (s.syms[J].st_info >> 4) == BCN_STB_WEAK ||   \
+       (s.syms[J].st_info >> 4) == BCN_STB_GNU_UNIQUE) &&                                          \
+      s.syms[J].st_shndx != BCN_SHN_UNDEF && so_name(&s, J) && *so_name(&s, J)) &&                 \
+     (!vs || (!(vs[J] & 0x8000) && (vs[J] & 0x7fff))))
+        for (j = 1; j < s.nsyms; j++)
+            if (BCN_SO_EXPORT(j)) {
                 n++;
-                chars += strlen(name) + 1;
+                chars += strlen(so_name(&s, j)) + 1;
             }
-        }
         m->globals = calloc(n ? n : 1, sizeof(*m->globals));
         m->names = malloc(chars ? chars : 1);
         if (!m->globals || !m->names) {
@@ -2829,23 +3118,26 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
         }
         p = m->names;
         for (j = 1; j < s.nsyms; j++) {
-            int bind = s.syms[j].st_info >> 4;
             const char *name = so_name(&s, j);
-            uintptr_t a;
+            struct bcn_global *g = &m->globals[m->nglobals];
             size_t len;
-            if (!((bind == BCN_STB_GLOBAL || bind == BCN_STB_WEAK) &&
-                  s.syms[j].st_shndx != BCN_SHN_UNDEF && name && *name))
+            if (!BCN_SO_EXPORT(j))
                 continue;
             len = strlen(name) + 1;
-            a = (uintptr_t)(s.base + s.syms[j].st_value);
-            if ((s.syms[j].st_info & 15) == BCN_STT_TLS)
-                a = (uintptr_t)(beam_com_nif_tls + s.l.tls_off + s.syms[j].st_value);
+            g->type = s.syms[j].st_info & 15;
+            g->addr = s.syms[j].st_shndx == BCN_SHN_ABS ? (uintptr_t)s.syms[j].st_value
+                                                        : (uintptr_t)(s.base + s.syms[j].st_value);
+            if (g->type == BCN_STT_TLS) {
+                g->addr = (uintptr_t)(beam_com_nif_tls + s.l.tls_off + s.syms[j].st_value);
+                g->tls_mod = s.l.tls_off;
+                g->tls_val = s.syms[j].st_value;
+            }
             memcpy(p, name, len);
-            m->globals[m->nglobals].name = p;
-            m->globals[m->nglobals].addr = a;
+            g->name = p;
             m->nglobals++;
             p += len;
         }
+#undef BCN_SO_EXPORT
         qsort(m->globals, m->nglobals, sizeof(*m->globals), cmp_global);
     }
 
@@ -2885,6 +3177,16 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
         m->nfdes = n;
     }
 
+    /* The relocations change the initial values of the thread-local data
+     * too (a pointer in .tdata): the image comes from the memory of the
+     * library after them, not from the file. */
+    if (s.l.tls_size && tlsp->p_filesz) {
+        if (!so_in(&s, tlsp->p_vaddr, tlsp->p_filesz)) {
+            fail(&s.l, "the thread-local data of the library is broken");
+            goto out;
+        }
+        memcpy(s.l.tls_image, s.base + tlsp->p_vaddr, (size_t)tlsp->p_filesz);
+    }
     if (s.l.tls_size && !tls_install(&s.l))
         goto out;
 
@@ -2926,9 +3228,12 @@ out:
     free(s.l.tls_image);
     free(s.l.seen);
     if (!ok) {
+        free(s.deps);
         free_module(m);
         return NULL;
     }
+    m->deps = s.deps;
+    m->ndeps = s.ndeps;
     return m;
 }
 
@@ -3028,6 +3333,11 @@ static void *bcn_so_nif_entry(void *init, char *error, size_t size)
     (void)init;
     snprintf(error, size, "a shared object of Linux loads only on x86_64 and aarch64");
     return NULL;
+}
+
+static void bcn_so_origin(const char *path)
+{
+    (void)path;
 }
 
 #endif

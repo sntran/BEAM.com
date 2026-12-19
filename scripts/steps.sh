@@ -2440,13 +2440,10 @@ step_test() {
         # (tests/cosmo/so_probe.c), in the mode of Windows of the loader:
         # x18 stays the value of the program. On an aarch64 Linux host,
         # or with qemu-aarch64.
-        "$bin/aarch64-linux-cosmo-gcc" -O2 -fPIC -shared -nostdlib -nostdinc \
-            -o "$BUILD/so_probe.so" "$ROOT/tests/cosmo/so_probe.c"
-        "$bin/x86_64-linux-cosmo-gcc" -O2 -fPIC -shared -nostdlib -nostdinc \
-            -o "$BUILD/so_probe_x86_64.so" "$ROOT/tests/cosmo/so_probe.c"
+        sh "$ROOT/tests/cosmo/so_probe.sh" "$bin" "$BUILD"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
             log "Checking the shims with a NIF library of Linux for x86_64"
-            for probe in jump:3 sig:4 unwind:1 mask:2; do
+            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12; do
                 "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
@@ -2464,8 +2461,9 @@ step_test() {
             # regs: x18 in the program; jump: setjmp(); sig: the signals of
             # Linux; unwind: 1 + 10 when the slot of the personality routine
             # has an enter stub + 100 when x18 comes back after each
-            # personality routine; mask: the mask of sigsetjmp().
-            for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0x6f mask:0x2; do
+            # personality routine; mask: the mask of sigsetjmp(); deps: the
+            # libraries in the folder of the NIF.
+            for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0x6f mask:0x2 deps:0xc; do
                 $probe_run -w -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"

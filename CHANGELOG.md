@@ -45,6 +45,16 @@ notes of its release.
   NIF with libpng or libjpeg, for example). The names of glibc
   (`_setjmp`, `__sigsetjmp`, `__longjmp_chk`) load too, and
   `sigsetjmp(env, 1)` saves the mask of signals for `siglongjmp()`.
+- A precompiled NIF library of Linux can have the other shared objects
+  that it needs (`DT_NEEDED`) in its folder. The loader finds them through
+  `$ORIGIN` of `DT_RUNPATH` or `DT_RPATH`, and in the folder. It loads
+  each one before the library, once for each path. A name of the C++
+  runtime comes from these libraries first. Their thread-local data, the
+  versions of their names and the unique objects of GCC work as on Linux.
+  A library that is not in the folder stops the load, and the error names
+  it. The `libstdc++.so.6` of GCC does not load yet. The initial values of
+  the thread-local data come from a library after its relocations, so a
+  pointer there is correct in each thread.
 - On Windows on ARM64, no instruction of beam.com runs with a value of a
   library in `x18`, so a signal always finds the TEB there. The
   personality routine of a library (in a slot or not), the callback of
