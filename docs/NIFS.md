@@ -106,7 +106,7 @@ section, and the code takes its address.
   the object until it stops.
 - Thread-local data works: `_Thread_local` of C, and the TLS of Rust
   (`thread_local!`, and the threads of rayon). The program has one
-  static TLS area of 32 KiB for all the objects, and each thread has its
+  static TLS area of 64 KiB for all the objects, and each thread has its
   own copy. A thread that started before the load gets the initial values
   too. The initial values that are not zero go into the template of the
   thread data of the program: a system that refuses this change (OpenBSD
@@ -416,14 +416,25 @@ of the library into the C library goes to `beam.com`.
   own libraries, as the local scope of `dlopen()` on Linux. A name of the
   C++ runtime (`_Z...`, `__cxa_`, `__gxx_`) comes from the libraries
   first: on Linux, ERTS has no C++ runtime, so a C++ library uses the
-  libstdc++ of its folder. The thread-local data of a library is
+  libstdc++ of its folder, or the libstdc++ of beam.com. A library that
+  is not in these folders comes from the folder `nif/x86_64` or
+  `nif/aarch64` of the zip of `beam.com`. The thread-local data of a library is
   available to the libraries that need it. A name with a hidden version
   (`DT_VERSYM`) is not a name of the library: the default version is. A
   unique name of GCC (`STB_GNU_UNIQUE`, for example a static member of a
   template) is one object: the copy of a library that the library needs
   wins over its own copy.
-- A NIF of C++ can have the `libstdc++.so.6` of GCC in its folder, as
-  a NIF of C++ that a package gives with its `libstdc++.so.6`. libstdc++
+- `beam.com` has the `libstdc++.so.6` of GCC 16.2 for each CPU, in
+  `nif/x86_64/` and `nif/aarch64/` of its zip: the libraries of the
+  Ubuntu packages `libstdc++6-amd64-cross` and `libstdc++6-arm64-cross`
+  (the build option `LIBSTDCXX`; `LIBSTDCXX=0` leaves them out). Thus a
+  precompiled NIF of C++ for glibc loads with no other file. The
+  `libstdc++.so.6` of the folder of the NIF wins, as a package can give
+  its own. All the NIFs that use the copy of `beam.com` share one C++
+  runtime. A program of `beam.com INPUT -o OUTPUT` keeps `nif/` only
+  when a shared object of its files needs `libstdc++.so.6` and its
+  folder does not have one. The copy of `beam.com` is GCC 16.2: a NIF
+  that needs a newer `GLIBCXX_` version needs its own copy. libstdc++
   uses names of glibc that Cosmopolitan does not have in the same form,
   and `c_src/cosmo/beam_com_nif_glibc.c` gives them:
   - The locales of glibc (the GNU model of libstdc++): each locale is
@@ -478,8 +489,27 @@ of the library into the C library goes to `beam.com`.
   (`MADV_DONTNEED` gives zeros on each system). `__register_frame()`
   takes a section of `.eh_frame` (libgcc) or one FDE (libunwind), for the
   code of wasmtime. A function of Linux that the system does not have
-  (`epoll_*`, `eventfd()`, `waitid()`, `mkfifo()`) fails with `ENOSYS`.
-  An address of IPv6 in the network functions works only on Linux.
+  (`epoll_*`, `eventfd()`, `waitid()`, `mkfifo()`, `inotify_*`) fails
+  with `ENOSYS`. An address of IPv6 in the network functions works only
+  on Linux.
+- The libraries of C and C++ name more of glibc (libvips and glib,
+  DuckDB, typst). The shims give:
+  - The semaphores of POSIX: the `sem_t` of glibc has 32 bytes, and the
+    `sem_t` of Cosmopolitan has 256, so the `sem_t` of the library holds
+    the address of a semaphore of Cosmopolitan. A semaphore that
+    processes share (`pshared`) fails with `ENOSYS`.
+  - `statfs()` and `fstatfs()` with the structure of Linux, `setrlimit()`
+    with the resources of Linux, `msync()` with its flags of Linux,
+    `mkostemp()` and `posix_spawn_file_actions_addopen()` with the flags
+    of `open()` of Linux, `lutimes()`, `fallocate()` (only the mode 0: a
+    file that is too short gets the size), and `initstate_r()` and
+    `random_r()` with the generators of glibc.
+  - `dcgettext()`, `dcngettext()` and `textdomain()` give each message as
+    it is. `getservbyname_r()` finds no service. `res_ninit()`,
+    `res_nquery()` and `dn_expand()` fail, so glib finds no SRV or MX
+    record. The extended attributes fail with `ENOTSUP`.
+    `backtrace()` gives no frames, and `dladdr()` finds no library.
+    `pthread_setattr_default_np()` does nothing.
 - A NIF of C needs more of the C library. Shims give it `fcntl()` with
   the commands and the locks of Linux, the mutex types of Linux,
   `mremap()`, `utimes()`, the ctype tables of glibc, the `__isoc99_` and
@@ -559,22 +589,27 @@ The limits:
   `x18` as a usual register (the aarch64 build of rusty_csv 0.5.0 writes
   it 253 times), and macOS can change `x18` at any time. On macOS, use
   the dylib of macOS (below), a native NIF object, or WebAssembly.
-- A library that the NIF needs and that is not in its folder stops the
-  load, and the error names it. A name that the table, the shims and the
-  libraries do not have stops the load too, and the error names it.
-- A NIF of C++ needs its `libstdc++.so.6` in its folder: beam.com has
-  no libstdc++.
+- A library that the NIF needs and that is not in its folder or in
+  `nif/CPU` of the zip stops the load, and the error names it. A name
+  that the table, the shims and the libraries do not have stops the load
+  too, and the error names it.
 - On x86_64, the default source of `std::random_device` is the
   instruction `RDRAND` when the CPU has it. Under the x86_64 emulation of
   Windows on ARM64 (`BEAM_COM_NATIVE=0`), `RDRAND` failed, and
   `std::random_device` gave the exception "random_device: rdrand
   failed". The sources `"getentropy"` and `"arc4random"` work there.
 - The relocations: on x86_64 `R_X86_64_RELATIVE`, `GLOB_DAT`,
-  `JUMP_SLOT`, `64`, `DTPMOD64` and `DTPOFF64`; on aarch64
-  `R_AARCH64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `ABS64`, `TLSDESC`,
-  `TLS_TPREL64`, `TLS_DTPMOD64` and `TLS_DTPREL64`. On x86_64, the
-  initial exec model of thread-local data (`TPOFF64`) does not load.
-  `IRELATIVE` does not load.
+  `JUMP_SLOT`, `64`, `DTPMOD64`, `DTPOFF64`, `TPOFF64` and `IRELATIVE`;
+  on aarch64 `R_AARCH64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `ABS64`,
+  `TLSDESC`, `TLS_TPREL64`, `TLS_DTPMOD64`, `TLS_DTPREL64` and
+  `IRELATIVE`. A name of the type `STT_GNU_IFUNC` that another library
+  gives does not load.
+- On x86_64, the initial exec model of thread-local data (`TPOFF64`,
+  for example in mimalloc) loads only on Linux. Its code reads the data
+  at `%fs` plus an offset. On Linux, the `%fs` of each thread of
+  `pthread_create()` is the thread pointer of Cosmopolitan, and the loader
+  gives the main thread that value when the load runs there. Cosmopolitan
+  keeps other values in `%fs` on the other systems.
 - `rustler_precompiled` and `elixir_make` get the file of the system of
   the computer: they read `erlang:system_info(system_architecture)` (O28
   of [`UPSTREAM.md`](UPSTREAM.md)). On Linux and on Windows, that is the

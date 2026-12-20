@@ -7,6 +7,9 @@
 #   so_probe.so -> libso_probe_dep.so -> libso_probe_dep2.so
 #   so_probe_x86_64.so -> libso_probe_dep_x86_64.so -> libso_probe_dep2_x86_64.so
 #
+# It also builds so_probe_ie.so and so_probe_ie_x86_64.so, with the
+# thread-local data of the initial exec model (tests/cosmo/so_probe_ie.c).
+#
 # Each library finds the next one in its folder ($ORIGIN). scripts/steps.sh
 # and build.yml run it; tests/run.sh and tests/run.ps1 load the files.
 set -eu
@@ -21,4 +24,5 @@ for cpu in aarch64 x86_64; do
     $cc -Wl,-soname,libso_probe_dep$sfx.so -o "$out/libso_probe_dep$sfx.so" \
         "$src/so_probe_dep.c" -L"$out" -lso_probe_dep2$sfx '-Wl,-rpath,$ORIGIN'
     $cc -o "$out/so_probe$sfx.so" "$src/so_probe.c" -L"$out" -lso_probe_dep$sfx '-Wl,-rpath,$ORIGIN'
+    $cc -o "$out/so_probe_ie$sfx.so" "$src/so_probe_ie.c"
 done

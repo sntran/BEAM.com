@@ -274,8 +274,11 @@ static void (*bcn_missing)(const char *name);
  * these instructions to "mov xN, x28" (tls_morph), as cosmocc does in the
  * code of the program (fixupobj). tpidr_el0 equals x28 on Linux and on
  * the BSDs, but not on XNU. */
+/* 64 KiB: the thread-local data of duckdbex 0.7.2 (DuckDB) is 35,000 bytes.
+ * Each thread copies the area when it starts: 64 KiB of memory for each
+ * thread of the VM. */
 #ifndef BEAM_COM_NIF_TLS_SIZE
-#define BEAM_COM_NIF_TLS_SIZE 32768
+#define BEAM_COM_NIF_TLS_SIZE 65536
 #endif
 #define BCN_TLS_MARK 64
 #define BCN_TLS_ALIGN 64

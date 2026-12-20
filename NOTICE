@@ -89,6 +89,22 @@ the warning of --allow-net=*.DOMAIN; only beam.com contains it)
   Mozilla Public License 2.0 (licenses/mpl-2.0.txt).
   https://publicsuffix.org
 
+The C++ runtime of GCC 16.2.0, libstdc++ (nif/x86_64/libstdc++.so.6
+and nif/aarch64/libstdc++.so.6, for the precompiled NIFs of C++ for
+Linux; a program keeps it only when it has such a NIF; a custom build
+with LIBSTDCXX=0 does not have it)
+  Copyright Free Software Foundation, Inc.
+  GNU General Public License 3.0 (licenses/gpl-3.0.txt) with the GCC
+  Runtime Library Exception 3.1 (licenses/gcc-exception-3.1.txt).
+  The files are the libraries of the Ubuntu packages
+  libstdc++6-amd64-cross and libstdc++6-arm64-cross, version
+  16.2.0-8ubuntu1cross1, without changes. Their source is the Ubuntu
+  source package gcc-16-cross 16ubuntu2, which builds the source
+  package gcc-16 16.2.0-8ubuntu1:
+  https://launchpad.net/ubuntu/+source/gcc-16-cross/16ubuntu2
+  https://launchpad.net/ubuntu/+source/gcc-16/16.2.0-8ubuntu1
+  https://gcc.gnu.org
+
 The WebAssembly runtime (beam.wasm and beam.mjs in the zip, for
 --target wasm32)
   Erlang/OTP 29.2 and OpenSSL 4.0.4, as above, compiled with

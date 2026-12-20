@@ -11,6 +11,12 @@
 %% loads the build of the CPU, and calls cxx/0: each part of libstdc++ that
 %% works gives one bit. Then 20 processes call it at a time.
 %%
+%%   beam.com tests/programs/cxx_check.erl -- bundled DIR
+%%
+%% The same, with a copy of cxx_probe.so alone in a new folder: the
+%% libstdc++.so.6 comes from the folder nif/CPU of the zip of beam.com
+%% (LIBSTDCXX of scripts/steps.sh).
+%%
 %% Each line ends with "ok" (or "skip" on a system that cannot run the
 %% library), and the last line is "cxx_check: ok".
 -module(cxx_check).
@@ -26,21 +32,46 @@ parts() ->
      "std::cout and std::random_device", "std::float128_t", "std::locale(\"\")",
      "timed waits", "latch, barrier and future waits", "file streams"].
 
+main(["bundled", Dir]) ->
+    case lib(Dir) of
+        skip ->
+            skip();
+        Lib ->
+            Alone = filename:join(filename:dirname(Lib), "bundled-" ++ os:getpid()),
+            ok = filelib:ensure_path(Alone),
+            {ok, _} = file:copy(Lib ++ ".so", filename:join(Alone, "cxx_probe.so")),
+            try
+                run(filename:join(Alone, "cxx_probe"), "load with the libstdc++.so.6 of beam.com")
+            after
+                ok = file:delete(filename:join(Alone, "cxx_probe.so")),
+                ok = file:del_dir(Alone)
+            end
+    end;
 main([Dir]) ->
-    case {erlang:system_info(system_architecture), os:type()} of
-        {"aarch64" ++ _, {unix, Os}} when Os =:= linux; Os =:= windows ->
-            run(filename:join([Dir, "cxx_probe-aarch64", "cxx_probe"]));
-        {"x86_64" ++ _, _} ->
-            run(filename:join([Dir, "cxx_probe-x86_64", "cxx_probe"]));
-        _ ->
-            io:format("cxx_check: aarch64: the library is for aarch64 on Linux "
-                      "and Windows: skip~n"),
-            io:format("cxx_check: ok~n")
+    case lib(Dir) of
+        skip -> skip();
+        Lib -> run(Lib, "load with libstdc++.so.6 of its folder")
     end.
 
-run(Lib) ->
+%% The library of the CPU, with no ".so".
+lib(Dir) ->
+    case {erlang:system_info(system_architecture), os:type()} of
+        {"aarch64" ++ _, {unix, Os}} when Os =:= linux; Os =:= windows ->
+            filename:join([Dir, "cxx_probe-aarch64", "cxx_probe"]);
+        {"x86_64" ++ _, _} ->
+            filename:join([Dir, "cxx_probe-x86_64", "cxx_probe"]);
+        _ ->
+            skip
+    end.
+
+skip() ->
+    io:format("cxx_check: aarch64: the library is for aarch64 on Linux "
+              "and Windows: skip~n"),
+    io:format("cxx_check: ok~n").
+
+run(Lib, Load) ->
     {module, ?M} = code:load_binary(?M, "cxx_probe.erl", module(Lib)),
-    check("load with libstdc++.so.6 of its folder", [], true),
+    check(Load, [], true),
     V = ?M:cxx(),
     Missing = [P || {I, P} <- lists:enumerate(0, parts()), V band (1 bsl I) =:= 0],
     check("~b parts of libstdc++~s", [length(parts()), missing(Missing)], V =:= ?ALL),

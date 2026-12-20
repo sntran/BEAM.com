@@ -19,7 +19,9 @@
 %% signals of Linux,
 %% nftw(), the unwinder (a personality routine, the cleanup of an
 %% exception, a backtrace), the libraries in the folder of the NIF
-%% (tests/cosmo/so_probe_dep.c), and 50 processes at a time.
+%% (tests/cosmo/so_probe_dep.c), and 50 processes at a time. It also
+%% loads so_probe_ie.so or so_probe_ie_x86_64.so (tests/cosmo/so_probe_ie.c),
+%% with the thread-local data of the initial exec model.
 %%
 %% Each line ends with "ok" (or "skip" on a system that cannot run the
 %% library), and the last line is "so_probe_check: ok".
@@ -67,6 +69,7 @@ run(Lib) ->
     check("the signal mask of sigsetjmp and siglongjmp", [], ?M:mask() =:= 2),
     check("2 libraries in the folder of the NIF", [], ?M:deps() =:= 12),
     alone(Lib),
+    initial_exec(Lib),
     {Unwind, Pers, Cleanups, Frames, Stub, Kept} = ?M:unwind(),
     check("the unwinder: 2 personality routines, a cleanup, and ~b frames", [Frames],
           Unwind =:= 5 andalso Pers >= 2 andalso Cleanups =:= 1 andalso Frames >= 2
@@ -106,6 +109,35 @@ alone(Lib) ->
     check("a library that is not in the folder: an error that names it", [],
           string:find(Text, "libso_probe_dep") =/= nomatch
           andalso string:find(Text, "which is not in its folder") =/= nomatch).
+
+%% The thread-local data of the initial exec model: 20 processes call
+%% ie/0 at a time, and each call gives 5. On x86_64, the loader loads the
+%% library only on Linux: on another system, the error names the model.
+initial_exec(Lib) ->
+    Ie = filename:join(filename:dirname(Lib),
+                       "so_probe_ie" ++ lists:nthtail(length("so_probe"), filename:basename(Lib))),
+    Src = ["-module(so_probe_ie).\n-export([ie/0]).\n-on_load(init/0).\n",
+           io_lib:format("init() -> persistent_term:put(so_probe_ie, erlang:load_nif(~p, 0)), ok.~n",
+                         [Ie]),
+           "ie() -> erlang:nif_error(not_loaded).\n"],
+    {ok, Toks, _} = erl_scan:string(lists:flatten(Src)),
+    {ok, _, Bin} = compile:forms(forms(Toks, [], [])),
+    {module, so_probe_ie} = code:load_binary(so_probe_ie, "so_probe_ie.erl", Bin),
+    Loads = os:type() =:= {unix, linux}
+        orelse lists:prefix("aarch64", erlang:system_info(system_architecture)),
+    Ok = case persistent_term:get(so_probe_ie) of
+             ok when Loads ->
+                 Self = self(),
+                 Pids = [spawn(fun() -> Self ! {ie, so_probe_ie:ie()} end)
+                         || _ <- lists:seq(1, 20)],
+                 lists:usort([receive {ie, V} -> V after 120000 -> timeout end
+                              || _ <- Pids]) =:= [5];
+             {error, {_, T}} when not Loads, is_list(T) ->
+                 string:find(T, "initial exec model") =/= nomatch;
+             _ ->
+                 false
+         end,
+    check("the initial exec model of thread-local data", [], Ok).
 
 %% On Windows on ARM64, the slot of the personality routine holds an
 %% enter stub, and x18 comes back after each personality routine.

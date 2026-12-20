@@ -762,7 +762,7 @@ if [ -d examples ]; then
     if [ -f "$dir/so_probe.so" ]; then
         case $so_probe in
         ?*)
-            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok$@@^so_probe_check: 2 libraries in the folder of the NIF: ok$@@^so_probe_check: a library that is not in the folder: an error that names it: ok$@@^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
+            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok$@@^so_probe_check: 2 libraries in the folder of the NIF: ok$@@^so_probe_check: a library that is not in the folder: an error that names it: ok$@@^so_probe_check: the initial exec model of thread-local data: ok$@@^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
                 tests/programs/so_probe_check.erl -- "$dir"
             ;;
         *)
@@ -772,12 +772,16 @@ if [ -d examples ]; then
         esac
     fi
     # A NIF library of Linux in C++ with the libstdc++.so.6 of GCC in its
-    # folder (tests/cosmo/cxx_probe.cc, from build.yml), for the CPU.
+    # folder (tests/cosmo/cxx_probe.cc, from build.yml), for the CPU, and
+    # alone, with the libstdc++.so.6 of beam.com.
     if [ -d "$dir/cxx_probe-x86_64" ]; then
         case $so_probe in
         ?*)
             check beam.com '^cxx_check: load with libstdc++.so.6 of its folder: ok$@@^cxx_check: 18 parts of libstdc++: ok$@@^cxx_check: 20 processes at a time: ok$@@^cxx_check: ok$' \
                 tests/programs/cxx_check.erl -- "$dir"
+            # The same NIF alone: the libstdc++.so.6 of beam.com.
+            check beam.com '^cxx_check: load with the libstdc++.so.6 of beam.com: ok$@@^cxx_check: 18 parts of libstdc++: ok$@@^cxx_check: 20 processes at a time: ok$@@^cxx_check: ok$' \
+                tests/programs/cxx_check.erl -- bundled "$dir"
             ;;
         *)
             check beam.com '^cxx_check: aarch64: .*: skip$@@^cxx_check: ok$' \

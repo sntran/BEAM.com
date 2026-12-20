@@ -97,7 +97,7 @@ defmodule BeamComBuildTest do
 
     test "keep_test" do
       base = %{kernel: %{vsn: ~c"11.0.4"}, ssl: %{vsn: ~c"11.7.7"}}
-      keep = :beam_com_build.keep([:kernel, :ssl], base)
+      keep = :beam_com_build.keep([:kernel, :ssl], base, false)
 
       yes = [
         ~c"lib/",
@@ -123,11 +123,39 @@ defmodule BeamComBuildTest do
         ~c"releases/start_erl.data",
         ~c".args",
         ~c".allow",
-        ~c".programs"
+        ~c".programs",
+        ~c"nif/",
+        ~c"nif/x86_64/libstdc++.so.6"
       ]
 
       for n <- yes, do: assert(keep.(n), "#{n}")
       for n <- no, do: refute(keep.(n), "#{n}")
+
+      # A program with a NIF of C++ keeps the libraries of nif/.
+      keep = :beam_com_build.keep([:kernel], base, true)
+      assert keep.(~c"nif/")
+      assert keep.(~c"nif/aarch64/libstdc++.so.6")
+      refute keep.(~c"releases/")
+    end
+
+    # A shared object of Linux that needs libstdc++.so.6, with no copy in
+    # its folder, needs the libraries of nif/ of the zip of beam.com.
+    test "nif_libs_test" do
+      cxx = <<0x7F, "ELF", 0::64, "libstdc++.so.6", 0>>
+      c = <<0x7F, "ELF", 0::64, "libc.so.6", 0>>
+      nif_libs = &:beam_com_build.nif_libs/1
+
+      assert nif_libs.([{~c"lib/a-1/priv/a.so", cxx}])
+      assert nif_libs.([{~c"lib/a-1/priv/native/liba.so.1", [cxx]}])
+      assert nif_libs.([{~c"lib/a-1/priv/a.so", cxx}, {~c"lib/b-1/priv/libstdc++.so.6", c}])
+      refute nif_libs.([])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", c}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.dylib", cxx}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so.txt", cxx}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", "libstdc++.so.6"}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", cxx}, {~c"lib/a-1/priv/libstdc++.so.6", c}])
+      refute nif_libs.([{~c"lib/a-1/priv/libstdc++.so.6", cxx}])
+      refute nif_libs.([{:other, cxx}])
     end
 
     # The names of the programs of the applications: their priv files with

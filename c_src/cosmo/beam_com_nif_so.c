@@ -94,6 +94,7 @@
 #define R_AARCH64_TLS_DTPREL64 1029
 #define R_AARCH64_TLS_TPREL64 1030
 #define R_AARCH64_TLSDESC 1031
+#define R_AARCH64_IRELATIVE 1032
 
 #define BCN_STT_OBJECT 1
 
@@ -1147,6 +1148,8 @@ typedef struct {
     size_t near_used, near_size;
     struct bcn_module **deps; /* the libraries that it needs (so_needed()) */
     size_t ndeps;
+    uint64_t *irel;        /* IRELATIVE: the offset and the resolver of each (so_irelative()) */
+    size_t nirel, irel_cap;
 } bcn_so_t;
 
 /*
@@ -1161,7 +1164,23 @@ typedef struct {
  * dlopen() on Linux). A name of the C++ runtime (_Z..., __cxa_, __gxx_)
  * comes from these libraries first: on Linux, the program of ERTS has no
  * C++ runtime, so a C++ library uses the libstdc++ of its folder.
+ *
+ * A library that is not in these folders comes from the folder
+ * nif/CPU of the zip of beam.com (bcn_so_bundle): the step bundle of
+ * scripts/steps.sh puts the libstdc++.so.6 of GCC there. A library of the
+ * folder of the NIF wins, as DT_RUNPATH wins over the libraries of the
+ * system on Linux. All the libraries that load the copy of the zip share
+ * it, as they share the libstdc++ of the system on Linux.
  */
+
+/* The folder of the libraries of the zip of beam.com, and the folder of
+ * the CPU in it. The test program (BEAM_COM_NIF_TEST) can change it. */
+static char bcn_so_bundle[1024] = "/zip/nif";
+#if defined(__x86_64__)
+#define BCN_SO_CPU "x86_64"
+#else
+#define BCN_SO_CPU "aarch64"
+#endif
 
 /* The folder of the library of the next bcn_load_so(): its $ORIGIN. The
  * callers set it with bcn_so_origin(). */
@@ -1289,8 +1308,14 @@ static int so_needed(bcn_so_t *s, const char *dir, const char *runpath, const ch
     if (!found && snprintf(path, sizeof(path), "%s/%s", dir, name) < (int)sizeof(path) &&
         !access(path, R_OK))
         found = 1;
+    /* Then the folder of the CPU in the zip of beam.com. */
+    if (!found &&
+        snprintf(path, sizeof(path), "%s/" BCN_SO_CPU "/%s", bcn_so_bundle, name) < (int)sizeof(path) &&
+        !access(path, R_OK))
+        found = 1;
     if (!found)
-        return fail(&s->l, "the library needs %.100s, which is not in its folder %.300s", name, dir);
+        return fail(&s->l, "the library needs %.100s, which is not in its folder %.300s or in %.300s/%s",
+                    name, dir, bcn_so_bundle, BCN_SO_CPU);
     for (d = bcn_so_deps; d; d = d->next)
         if (!strcmp(d->path, path)) {
             *out = d->m;
@@ -2399,6 +2424,38 @@ static int so_tpoff(bcn_so_t *s, size_t i, int64_t addend, uint64_t *out)
     return 1;
 }
 
+#if defined(__x86_64__)
+/* The initial exec model of x86_64 (R_X86_64_TPOFF64) reads the thread
+ * data at %fs plus an offset from the thread pointer. On Linux, the %fs
+ * of each thread of pthread_create() is its TIB, the thread pointer of
+ * the program, and the first word of the TIB is its address (%fs:0). The
+ * main thread has the %fs 0: when the load runs there, the loader gives
+ * it the TIB. Cosmopolitan keeps other values in %fs on the other
+ * systems, so the model loads only on Linux. */
+static long so_arch_prctl(long code, long arg)
+{
+    long r;
+    __asm__ volatile("syscall" : "=a"(r) : "a"(158L), "D"(code), "S"(arg) : "rcx", "r11", "memory");
+    return r;
+}
+
+static int so_ie_ok(bcn_so_t *s)
+{
+    uint64_t fs = 0;
+    uintptr_t tib = (uintptr_t)__get_tls();
+    if (!IsLinux())
+        return fail(&s->l, "the library uses the initial exec model of thread-local data, "
+                           "which loads only on Linux");
+    if (so_arch_prctl(0x1003 /* ARCH_GET_FS */, (long)(uintptr_t)&fs))
+        return fail(&s->l, "the library uses the initial exec model of thread-local data, "
+                           "and %%fs cannot be read");
+    if (fs == tib || (!fs && !so_arch_prctl(0x1002 /* ARCH_SET_FS */, (long)tib)))
+        return 1;
+    return fail(&s->l, "the library uses the initial exec model of thread-local data, and %%fs "
+                       "is not the thread pointer");
+}
+#endif
+
 /* The address of the symbol I, for a relocation of type TYPE. */
 static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
 {
@@ -2460,6 +2517,9 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     if (dep && dep->type == BCN_STT_TLS)
         return fail(&s->l, "the library takes the address of %.100s, a thread-local "
                            "symbol of another library", name);
+    if (dep && dep->type == BCN_STT_GNU_IFUNC)
+        return fail(&s->l, "the library needs %.100s, an indirect function (STT_GNU_IFUNC) of "
+                           "another library", name);
     if (dep && so_cxx_name(name)) {
         *out = dep->addr;
         return 1;
@@ -2482,6 +2542,39 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     }
 #endif
     return fail(&s->l, "the library needs %.100s, which the program does not have", name);
+}
+
+/* Gives each page of the N pages at MAP the protection PROT[page]. */
+static int so_protect(bcn_so_t *s, void *map, const unsigned char *prot, size_t n, uint64_t page)
+{
+    size_t j, k;
+    for (j = 0; j < n; j = k) {
+        for (k = j; k < n && prot[k] == prot[j]; k++)
+            ;
+        if (mprotect((uint8_t *)map + j * page, (k - j) * page, prot[j]))
+            return fail(&s->l, "the pages of the library cannot get their protection: %s",
+                        strerror(errno));
+    }
+    return 1;
+}
+
+/* An IRELATIVE relocation: the value at OFF is the result of the
+ * resolver at ADDEND. The resolvers run after the relocations, when the
+ * code is executable (so_irelative()). */
+static int so_irel_add(bcn_so_t *s, uint64_t off, uint64_t addend)
+{
+    if (s->nirel == s->irel_cap) {
+        size_t cap = s->irel_cap ? s->irel_cap * 2 : 16;
+        uint64_t *n = realloc(s->irel, cap * 2 * sizeof(*n));
+        if (!n)
+            return fail(&s->l, "no memory");
+        s->irel = n;
+        s->irel_cap = cap;
+    }
+    s->irel[2 * s->nirel] = off;
+    s->irel[2 * s->nirel + 1] = addend;
+    s->nirel++;
+    return 1;
 }
 
 /* Applies the N relocations at V. */
@@ -2546,9 +2639,22 @@ static int so_relocate(bcn_so_t *s, uint64_t v, uint64_t bytes)
                 return fail(&s->l, "a relocation names the symbol %zu, and the library has %zu", (size_t)si, s->nsyms);
             put64(p, s->syms[si].st_value + (uint64_t)r[i].r_addend);
             break;
-        case R_X86_64_TPOFF64:
-            return fail(&s->l, "the library uses the initial exec model of thread-local data");
+        case R_X86_64_TPOFF64: {
+            uint64_t off;
+            if (!so_ie_ok(s) || !so_tpoff(s, si, r[i].r_addend, &off))
+                return 0;
+            put64(p, off);
+            break;
+        }
+        case R_X86_64_IRELATIVE:
+            if (!so_irel_add(s, r[i].r_offset, (uint64_t)r[i].r_addend))
+                return 0;
+            break;
 #else
+        case R_AARCH64_IRELATIVE:
+            if (!so_irel_add(s, r[i].r_offset, (uint64_t)r[i].r_addend))
+                return 0;
+            break;
         case R_AARCH64_RELATIVE:
             put64(p, (uint64_t)(uintptr_t)s->base + (uint64_t)r[i].r_addend);
             break;
@@ -2979,6 +3085,41 @@ static int so_init_call(bcn_so_t *s, uintptr_t f)
     return 1;
 }
 
+/* The resolvers of the IRELATIVE relocations (GCC target_clones, and
+ * other functions with a version for each set of instructions). Each
+ * resolver gets no information of the CPU from the loader: on x86_64,
+ * glibc gives a resolver no argument, and the resolver reads cpuid. On
+ * aarch64, the loader gives the hwcap 0, so the resolver takes the
+ * version for all CPUs. The page of each value must be writable. */
+typedef uint64_t (*bcn_so_ifunc_fn)(uint64_t, void *);
+
+static int so_irelative(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, const unsigned char *prot,
+                        uint64_t page)
+{
+    size_t i;
+    for (i = 0; i < s->nirel; i++) {
+        uint64_t off = s->irel[2 * i];
+        uintptr_t f = (uintptr_t)(s->base + s->irel[2 * i + 1]);
+        uint64_t v = 0;
+        if (!so_init_ok(s, f, ph, phnum))
+            return fail(&s->l, "the resolver of an IRELATIVE relocation is outside the code of "
+                               "the library");
+        if (off < s->lo || !(prot[(off - s->lo) / page] & PROT_WRITE))
+            return fail(&s->l, "an IRELATIVE relocation is in a page that is not writable");
+        if (bcn_constructors) {
+#if defined(__aarch64__)
+            void *e = so_enter((void *)f);
+            if (!e)
+                return fail(&s->l, "no memory for a stub");
+            f = (uintptr_t)e;
+#endif
+            v = ((bcn_so_ifunc_fn)f)(0, NULL);
+        }
+        put64(s->base + off, v);
+    }
+    return 1;
+}
+
 /* 1 when BYTES is an ELF shared object of Linux for this CPU. */
 static int bcn_is_so(const uint8_t *bytes, size_t size)
 {
@@ -3282,6 +3423,12 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
         for (; a < b; a += page)
             prot[a / page] |= p;
     }
+    if (!so_protect(&s, map, prot, (size_t)(total / page), page))
+        goto out;
+    /* The resolvers of IRELATIVE: the code is executable, and RELRO is
+     * still writable. */
+    if (s.nirel && !so_irelative(&s, ph, eh->e_phnum, prot, page))
+        goto out;
     if (relrop && relrop->p_memsz) {
         uint64_t a = (relrop->p_vaddr & ~(page - 1)) - s.lo;
         uint64_t b = ((relrop->p_vaddr + relrop->p_memsz) & ~(page - 1)) - s.lo;
@@ -3290,16 +3437,8 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
             a += page;
         for (; a < b; a += page)
             prot[a / page] &= (unsigned char)~PROT_WRITE;
-    }
-    for (j = 0; j < total / page;) {
-        size_t k = j;
-        while (k < total / page && prot[k] == prot[j])
-            k++;
-        if (mprotect((uint8_t *)map + j * page, (k - j) * page, prot[j])) {
-            fail(&s.l, "the pages of the library cannot get their protection: %s", strerror(errno));
+        if (!so_protect(&s, map, prot, (size_t)(total / page), page))
             goto out;
-        }
-        j = k;
     }
 
     /* The globals, for bcn_symbol(). */
@@ -3435,6 +3574,7 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     ok = 1;
 out:
     free(prot);
+    free(s.irel);
     free(s.stub_of);
     free(s.l.tls_image);
     free(s.l.seen);

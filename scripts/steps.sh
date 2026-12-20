@@ -73,6 +73,15 @@
 #                    transforms), gif (GIF save), avif (AVIF read and
 #                    write; about 12 MB), svg (SVG load with resvg; needs
 #                    rustup). See scripts/libvips.sh.
+#   LIBSTDCXX        0: leave out the libstdc++.so.6 of GCC (nif/x86_64/ and
+#                    nif/aarch64/ in the zip, about 1.8 MB). A precompiled
+#                    NIF of C++ for Linux needs it when its package does not
+#                    give it (docs/NIFS.md; default 1).
+#   LIBSTDCXX_VERSION  The version of the packages libstdc++6-amd64-cross
+#                    and libstdc++6-arm64-cross of Ubuntu (default
+#                    16.2.0-8ubuntu1cross1, GCC 16.2). For another
+#                    version, give LIBSTDCXX_AMD64_SHA256 and
+#                    LIBSTDCXX_ARM64_SHA256 too.
 #   WASM             1: link WebAssembly (WAMR) into beam.com, and put the
 #                    wasm application in the zip (default 1)
 #   WAMR_VERSION     WAMR git tag without "WAMR-" (default 2.4.5)
@@ -177,6 +186,12 @@ EX_PDFIUM_SHA256=${EX_PDFIUM_SHA256:-c2497163ddc091dd0d2540dd3ac94b48c87acd42599
 # More packages whose NIFs are linked (custom builds), from the list of
 # hex_nif_recipe(): for example "picosat_elixir". Only with ELIXIR=1.
 EXTRA_NIFS=${EXTRA_NIFS:-}
+# The libstdc++.so.6 of GCC for the NIFs of C++ (stage_libstdcxx), with
+# the SHA-256 of each package of Ubuntu.
+LIBSTDCXX=${LIBSTDCXX:-1}
+LIBSTDCXX_VERSION=${LIBSTDCXX_VERSION:-16.2.0-8ubuntu1cross1}
+LIBSTDCXX_AMD64_SHA256=${LIBSTDCXX_AMD64_SHA256:-c1700d8125ac402534ab1f88efa9258e98f3b4f8148e09b487523ca48e3cd41d}
+LIBSTDCXX_ARM64_SHA256=${LIBSTDCXX_ARM64_SHA256:-ff869a25039a2c2d53f6a4509dbdc9814f71a8441d000f59fde0adb5935ee5d2}
 WASM=${WASM:-1}
 WAMR_VERSION=${WAMR_VERSION:-2.4.5}
 WAMR_COMMIT=${WAMR_COMMIT:-25bd7eb63e828e4bd242cc9b38d260b4b31c6605}
@@ -1992,6 +2007,41 @@ check_omitted_apps() {
     done
 }
 
+# The libstdc++.so.6 of GCC of each CPU, in the folder nif/CPU of the
+# stage (LIBSTDCXX=1). The loader of the NIFs of Linux finds a library
+# there when the folder of the NIF does not have it
+# (c_src/cosmo/beam_com_nif_so.c). The library comes from the packages of
+# Ubuntu for cross compilers (LIBSTDCXX_VERSION): the packages of the
+# native libstdc++6 of Ubuntu for amd64 can need AVX2.
+stage_libstdcxx() {
+    [ "$LIBSTDCXX" = 1 ] || return 0
+    d=$BUILD/libstdcxx-$LIBSTDCXX_VERSION
+    for a in "amd64 x86_64 $LIBSTDCXX_AMD64_SHA256" "arm64 aarch64 $LIBSTDCXX_ARM64_SHA256"; do
+        # shellcheck disable=SC2086 # the package, the CPU and the SHA-256
+        set -- $a
+        deb=libstdc++6-$1-cross_${LIBSTDCXX_VERSION}_all.deb
+        if [ ! -f "$d/$2/libstdc++.so.6" ]; then
+            log "Downloading $deb"
+            rm -rf "$d/$2" "$d/$2.tmp"
+            mkdir -p "$d/$2.tmp"
+            curl -fsSL --retry 3 --retry-all-errors -o "$d/$deb" \
+                "https://launchpad.net/ubuntu/+archive/primary/+files/$deb"
+            check_sha256 "$d/$deb" "$3" "$deb"
+            # dpkg-deb, or ar and zstd: the files of the package.
+            if command -v dpkg-deb > /dev/null; then
+                dpkg-deb --fsys-tarfile "$d/$deb"
+            else
+                ar p "$d/$deb" data.tar.zst | zstd -dc
+            fi | tar -x -C "$d/$2.tmp" "./usr/$2-linux-gnu/lib"
+            mkdir -p "$d/$2"
+            cp -L "$d/$2.tmp/usr/$2-linux-gnu/lib/libstdc++.so.6" "$d/$2/"
+            rm -rf "$d/$2.tmp" "$d/$deb"
+        fi
+        mkdir -p "$STAGE/nif/$2"
+        cp "$d/$2/libstdc++.so.6" "$STAGE/nif/$2/"
+    done
+}
+
 step_bundle() {
     log "Bundling $OUT"
     t=$(target)
@@ -2212,6 +2262,9 @@ step_bundle() {
         -e "s|^Elixir [0-9][0-9.]* (|Elixir $ELIXIR_VERSION (|" \
         "$ROOT/NOTICE" > "$STAGE/licenses/NOTICE"
     cp "$ERL_TOP"/LICENSES/*.txt "$STAGE/licenses/otp/"
+    # The libstdc++ of GCC: the GPL 3.0 with the GCC Runtime Library
+    # Exception 3.1 (licenses/gpl-3.0.txt, licenses/gcc-exception-3.1.txt).
+    stage_libstdcxx
     # The NIF of ex_pdfium has PDFium and its third-party code: their
     # license texts, from scripts/pdfium.sh.
     if hex_nif_packages | grep -qw ex_pdfium; then
@@ -2246,8 +2299,12 @@ step_bundle() {
     # about 2 MB, and a program starts about 50 ms faster (a quarter of
     # its start time; see docs/BENCHMARKS.md). beam.com INPUT -o OUTPUT keeps the
     # entries as they are, so the programs get the same.
+    # The libraries of the NIFs (stage_libstdcxx), when the stage has them.
+    nif=
+    [ ! -d "$STAGE/nif" ] || nif=nif
+    # shellcheck disable=SC2086 # no word or the word nif
     (cd "$STAGE" &&
-     zip -q -r -9 "$OUT" bin lib licenses -x 'lib/kernel-*/ebin/*' -x 'lib/stdlib-*/ebin/*' &&
+     zip -q -r -9 "$OUT" bin lib licenses $nif -x 'lib/kernel-*/ebin/*' -x 'lib/stdlib-*/ebin/*' &&
      zip -q -r -0 "$OUT" lib/kernel-*/ebin lib/stdlib-*/ebin)
     ls -l "$OUT"
 }
@@ -2323,6 +2380,17 @@ step_test() {
     unzip -l "$OUT" | grep -q ' licenses/otp/MIT.txt$'
     unzip -l "$OUT" | grep -q ' licenses/sha1collisiondetection.txt$'
     unzip -l "$BUILD/hashsum.com" | grep -q ' licenses/LICENSE$'
+    # beam.com has the libstdc++ of GCC for the NIFs of C++, and a program
+    # with no NIF of C++ does not keep it (beam_com_build:keep/3).
+    if [ "$LIBSTDCXX" = 1 ]; then
+        unzip -l "$OUT" | grep -q ' nif/x86_64/libstdc++.so.6$'
+        unzip -l "$OUT" | grep -q ' nif/aarch64/libstdc++.so.6$'
+        unzip -l "$OUT" | grep -q ' licenses/gcc-exception-3.1.txt$'
+    fi
+    if unzip -l "$BUILD/hashsum.com" | grep -q ' nif/'; then
+        echo "$BUILD/hashsum.com keeps nif/ of $OUT" >&2
+        exit 1
+    fi
     if [ "$WASM" = 1 ]; then
         "$OUT" "$ROOT/tests/programs/wasm_check.erl" -o "$BUILD/wasm_check.com"
         "$BUILD/wasm_check.com" | tee "$BUILD/test.out"
@@ -2453,6 +2521,10 @@ step_test() {
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
             done
+            # ie: the initial exec model of thread-local data (TPOFF64).
+            "$BUILD/nif_so_check.com" -c ie "$BUILD/so_probe_ie_x86_64.so" | tee "$BUILD/test.out"
+            grep -q ': ie: 5$' "$BUILD/test.out"
+            grep -q '^nif_so_check: ok$' "$BUILD/test.out"
             if [ -f "$BUILD/cxx_probe-x86_64/cxx_probe.so" ]; then
                 "$BUILD/nif_so_check.com" -c cxx "$BUILD/cxx_probe-x86_64/cxx_probe.so" | tee "$BUILD/test.out"
                 grep -q ': cxx: 262143$' "$BUILD/test.out"
@@ -2476,6 +2548,13 @@ step_test() {
             for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0x6f mask:0x2 deps:0xc; do
                 $probe_run -w -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
+                grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+            done
+            # ie: the initial exec model of thread-local data (TLS_TPREL64),
+            # in the modes of Linux and of Windows.
+            for mode in "" -w; do
+                $probe_run $mode -c ie "$BUILD/so_probe_ie.so" | tee "$BUILD/test.out"
+                grep -q ': ie: \(5\|0x5\)$' "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
             done
             # The C++ library, with the signed return addresses of the g++

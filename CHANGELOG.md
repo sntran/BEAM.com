@@ -73,6 +73,29 @@ notes of its release.
   the functions of pthread give the error numbers of Linux. A NIF of C++
   with 18 parts of libstdc++ passes on x86_64 and aarch64. See
   "Precompiled NIF libraries of Linux" in `docs/NIFS.md`.
+- beam.com has the `libstdc++.so.6` of GCC 16.2 for x86_64 and aarch64,
+  in `nif/` of its zip (1.9 MB). A precompiled NIF of C++ for Linux whose
+  package does not give libstdc++ loads with it: lazy_html, tokenizers,
+  adbc, vix (libvips) and duckdbex (DuckDB). A program of
+  `beam.com INPUT -o OUTPUT` keeps `nif/` only when one of its shared
+  objects needs libstdc++. The build option `LIBSTDCXX=0` leaves it out.
+  libstdc++ is under the GPL 3.0 with the GCC Runtime Library Exception
+  3.1 (see `NOTICE`).
+- More precompiled NIFs of Linux load. All 16 packages of the survey
+  (with mdex_native and typst) load on x86_64 and aarch64:
+  - The loader runs the resolvers of `IRELATIVE` relocations (GCC
+    `target_clones`, in libvips).
+  - On Linux x86_64, the initial exec model of thread-local data
+    (`R_X86_64_TPOFF64`) loads (explorer, mimalloc). On the other systems,
+    x86_64 code of this model does not load, and the error names it.
+  - The static TLS area of the libraries is 64 KiB (it was 32 KiB), for
+    DuckDB. Each thread of the VM has 32 KiB more memory.
+  - About 90 more names of glibc: the semaphores of POSIX (the `sem_t`
+    of glibc is smaller than that of Cosmopolitan), `statfs()` with the
+    structure of Linux, `setrlimit()`, `msync()`, `mkostemp()`,
+    `random_r()`, gettext, the device numbers, and names that fail as on
+    a Linux without them (`inotify_*`, the extended attributes,
+    `res_nquery()`).
 - On Windows on ARM64, no instruction of beam.com runs with a value of a
   library in `x18`, so a signal always finds the TEB there. The
   personality routine of a library (in a slot or not), the callback of

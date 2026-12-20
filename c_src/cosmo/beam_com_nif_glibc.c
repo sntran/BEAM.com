@@ -24,11 +24,18 @@
  */
 
 #include <dirent.h>
+#include <libc/calls/struct/statfs.h>
 #include <libc/sysv/consts/madv.h>
+#include <libc/sysv/consts/msync.h>
+#include <libgen.h>
+#include <math.h>
+#include <semaphore.h>
+#include <spawn.h>
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/statvfs.h>
+#include <time.h>
 #include <wctype.h>
 
 /* The struct __locale_struct of glibc: libstdc++ reads the three tables
@@ -256,6 +263,24 @@ static char *bcn_glibc_dgettext(const char *domain, const char *msg)
     return (char *)msg;
 }
 
+static char *bcn_glibc_dcgettext(const char *domain, const char *msg, int category)
+{
+    (void)domain, (void)category;
+    return (char *)msg;
+}
+
+static char *bcn_glibc_dcngettext(const char *domain, const char *one, const char *many,
+                                  unsigned long n, int category)
+{
+    (void)domain, (void)category;
+    return (char *)(n == 1 ? one : many);
+}
+
+static char *bcn_glibc_textdomain(const char *domain)
+{
+    return (char *)(domain ? domain : "messages");
+}
+
 static char *bcn_glibc_bindtextdomain(const char *domain, const char *dir)
 {
     (void)domain;
@@ -291,6 +316,22 @@ static ssize_t bcn_glibc_read_chk(int fd, void *b, size_t n, size_t bn)
     if (n > bn)
         bcn_chk_fail();
     return read(fd, b, n);
+}
+
+static void bcn_glibc_explicit_bzero_chk(void *d, size_t n, size_t dn)
+{
+    if (n > dn)
+        bcn_chk_fail();
+    memset(d, 0, n);
+    __asm__ volatile("" : : "r"(d) : "memory"); /* the stores stay */
+}
+
+/* The buffer of realpath() has PATH_MAX (4096) bytes on Linux. */
+static char *bcn_glibc_realpath_chk(const char *path, char *resolved, size_t rn)
+{
+    if (resolved && rn < 4096)
+        bcn_chk_fail();
+    return realpath(path, resolved);
 }
 
 static wchar_t *bcn_glibc_wmemcpy_chk(wchar_t *d, const wchar_t *s, size_t n, size_t dn)
@@ -821,8 +862,8 @@ static int bcn_glibc_madvise(void *a, size_t n, int advice)
     }
 }
 
-/* getrlimit() and getrusage(): the resources of Linux. */
-static int bcn_glibc_getrlimit(int r, struct rlimit *l)
+/* getrlimit(), setrlimit() and getrusage(): the resources of Linux. */
+static int bcn_glibc_rlimit(int r, int *h)
 {
     static const unsigned *const host[] = {
         &RLIMIT_CPU,  &RLIMIT_FSIZE,   &RLIMIT_DATA, &RLIMIT_STACK,
@@ -831,9 +872,22 @@ static int bcn_glibc_getrlimit(int r, struct rlimit *l)
     };
     if (r < 0 || r >= (int)(sizeof(host) / sizeof(host[0]))) {
         errno = EINVAL;
-        return -1;
+        return 0;
     }
-    return getrlimit(*host[r], l);
+    *h = (int)*host[r];
+    return 1;
+}
+
+static int bcn_glibc_getrlimit(int r, struct rlimit *l)
+{
+    int h;
+    return bcn_glibc_rlimit(r, &h) ? getrlimit(h, l) : -1;
+}
+
+static int bcn_glibc_setrlimit(int r, const struct rlimit *l)
+{
+    int h;
+    return bcn_glibc_rlimit(r, &h) ? setrlimit(h, l) : -1;
 }
 
 static int bcn_glibc_getrusage(int who, struct rusage *u)
@@ -959,6 +1013,394 @@ static int bcn_glibc_sigrtmin(void)
     return 34;
 }
 
+/* The struct statfs of Linux (120 bytes): the start of the struct statfs
+ * of Cosmopolitan, which has more fields after it. */
+_Static_assert(offsetof(struct statfs, f_owner) == 120, "the struct statfs of Linux");
+
+static int bcn_glibc_statfs(const char *path, void *out)
+{
+    struct statfs h;
+    if (statfs(path, &h))
+        return -1;
+    memcpy(out, &h, 120);
+    return 0;
+}
+
+static int bcn_glibc_fstatfs(int fd, void *out)
+{
+    struct statfs h;
+    if (fstatfs(fd, &h))
+        return -1;
+    memcpy(out, &h, 120);
+    return 0;
+}
+
+/* fallocate(): only the mode 0. Cosmopolitan has no posix_fallocate():
+ * a file that is shorter than OFF + N gets that size, with no blocks
+ * reserved. */
+static int bcn_glibc_fallocate(int fd, int mode, int64_t off, int64_t n)
+{
+    struct stat st;
+    if (mode) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    if (off < 0 || n <= 0 || off > INT64_MAX - n) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (fstat(fd, &st))
+        return -1;
+    return st.st_size < off + n ? ftruncate(fd, off + n) : 0;
+}
+
+int mkostemp(char *, unsigned); /* <libc/temp.h> has it only with _GNU_SOURCE */
+
+static int bcn_glibc_mkostemp(char *tmpl, int flags)
+{
+    return mkostemp(tmpl, (unsigned)host_oflags(flags));
+}
+
+static int bcn_glibc_spawn_addopen(posix_spawn_file_actions_t *fa, int fd, const char *path,
+                                   int flags, mode_t mode)
+{
+    return linux_errno(posix_spawn_file_actions_addopen(fa, fd, path, host_oflags(flags), mode));
+}
+
+/* The extended attributes: no file system has them (ENOTSUP). */
+static int bcn_glibc_enotsup(void)
+{
+    errno = ENOTSUP;
+    return -1;
+}
+
+/* The resolver of DNS records of glibc (res_nquery(), with the SRV and
+ * MX records of glib): not available. */
+static int bcn_glibc_res_fail(void)
+{
+    errno = ENOSYS;
+    return -1;
+}
+
+static void bcn_glibc_res_nclose(void *state)
+{
+    (void)state;
+}
+
+static int bcn_glibc_servbyname_r(const char *name, const char *proto, void *buf, char *b,
+                                  size_t n, void **result)
+{
+    (void)name, (void)proto, (void)buf, (void)b, (void)n;
+    *result = NULL;
+    return 2; /* ENOENT of Linux */
+}
+
+static int bcn_glibc_setattr_default_np(const void *attr)
+{
+    (void)attr;
+    return 0;
+}
+
+static int bcn_glibc_isoc99_fscanf(FILE *f, const char *fmt, ...)
+{
+    va_list va;
+    int r;
+    va_start(va, fmt);
+    r = vfscanf(f, fmt, va);
+    va_end(va);
+    return r;
+}
+
+/* The bits of a cpu_set_t of SIZE bytes. */
+static int bcn_glibc_cpucount(size_t size, const unsigned char *set)
+{
+    int n = 0;
+    size_t i;
+    for (i = 0; i < size; i++)
+        n += __builtin_popcount(set[i]);
+    return n;
+}
+
+/* The numbers of a device of glibc. */
+static unsigned bcn_glibc_major(uint64_t dev)
+{
+    return (unsigned)(((dev >> 32) & 0xfffff000) | ((dev >> 8) & 0xfff));
+}
+
+static unsigned bcn_glibc_minor(uint64_t dev)
+{
+    return (unsigned)(((dev >> 12) & 0xffffff00) | (dev & 0xff));
+}
+
+static uint64_t bcn_glibc_makedev(unsigned major, unsigned minor)
+{
+    return ((uint64_t)(major & 0xfff) << 8) | ((uint64_t)(major & 0xfffff000) << 32) |
+           (minor & 0xff) | ((uint64_t)(minor & 0xffffff00) << 12);
+}
+
+/* __cmsg_nxthdr() (CMSG_NXTHDR) with the struct msghdr and the struct
+ * cmsghdr of Linux. */
+struct bcn_glibc_msghdr {
+    void *name;
+    uint32_t namelen;
+    void *iov;
+    size_t iovlen;
+    unsigned char *control;
+    size_t controllen;
+    int flags;
+};
+struct bcn_glibc_cmsghdr {
+    size_t len;
+    int level, type;
+};
+#define BCN_CMSG_ALIGN(n) (((n) + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1))
+
+static struct bcn_glibc_cmsghdr *bcn_glibc_cmsg_nxthdr(struct bcn_glibc_msghdr *m,
+                                                       struct bcn_glibc_cmsghdr *c)
+{
+    unsigned char *end = m->control + m->controllen;
+    if (c->len < sizeof(*c))
+        return NULL;
+    c = (struct bcn_glibc_cmsghdr *)((unsigned char *)c + BCN_CMSG_ALIGN(c->len));
+    if ((unsigned char *)(c + 1) > end ||
+        (unsigned char *)c + BCN_CMSG_ALIGN(c->len) > end)
+        return NULL;
+    return c;
+}
+
+/* initstate_r() and random_r() of glibc, with its struct random_data and
+ * its generators (TYPE_0 to TYPE_4), so a seed gives the numbers of
+ * glibc. */
+struct bcn_glibc_random {
+    int32_t *fptr, *rptr, *state;
+    int type, deg, sep;
+    int32_t *end;
+};
+
+static int bcn_glibc_random_r(struct bcn_glibc_random *b, int32_t *out)
+{
+    int32_t *state;
+    if (!b || !out) {
+        errno = EINVAL;
+        return -1;
+    }
+    state = b->state;
+    if (b->type == 0) {
+        int32_t v = (int32_t)(((uint32_t)state[0] * 1103515245u + 12345u) & 0x7fffffff);
+        state[0] = v;
+        *out = v;
+    } else {
+        int32_t *f = b->fptr, *r = b->rptr;
+        uint32_t v = (uint32_t)(*f += (int32_t)(uint32_t)*r);
+        *out = (int32_t)(v >> 1);
+        if (++f >= b->end) {
+            f = state;
+            ++r;
+        } else if (++r >= b->end) {
+            r = state;
+        }
+        b->fptr = f;
+        b->rptr = r;
+    }
+    return 0;
+}
+
+static int bcn_glibc_srandom_r(unsigned seed, struct bcn_glibc_random *b)
+{
+    int32_t *state = b->state, word, discard;
+    int i, k;
+    if (!seed)
+        seed = 1;
+    state[0] = (int32_t)seed;
+    if (b->type == 0)
+        return 0;
+    word = (int32_t)seed;
+    for (i = 1; i < b->deg; i++) {
+        int32_t hi = word / 127773, lo = word % 127773;
+        word = 16807 * lo - 2836 * hi;
+        if (word < 0)
+            word += 2147483647;
+        state[i] = word;
+    }
+    b->fptr = &state[b->sep];
+    b->rptr = &state[0];
+    for (k = b->deg * 10; k > 0; k--)
+        bcn_glibc_random_r(b, &discard);
+    return 0;
+}
+
+static int bcn_glibc_initstate_r(unsigned seed, char *arg, size_t n, struct bcn_glibc_random *b)
+{
+    static const int deg[] = { 0, 7, 15, 31, 63 }, sep[] = { 0, 3, 1, 3, 1 };
+    int type;
+    int32_t *state;
+    if (!b || n < 8) {
+        errno = EINVAL;
+        return -1;
+    }
+    type = n < 32 ? 0 : n < 64 ? 1 : n < 128 ? 2 : n < 256 ? 3 : 4;
+    state = &((int32_t *)(void *)arg)[1];
+    b->type = type;
+    b->deg = deg[type];
+    b->sep = sep[type];
+    b->state = state;
+    b->end = &state[b->deg];
+    bcn_glibc_srandom_r(seed, b);
+    state[-1] = type ? (int32_t)((b->rptr - state) * 5 + type) : 0;
+    return 0;
+}
+
+/* dladdr(): the address is in no library that the loader knows, as
+ * dl_iterate_phdr() of the program does not list the libraries. 0 is the
+ * failure of glibc, and the callers (backtraces) go on without a name. */
+static int bcn_glibc_dladdr(const void *addr, void *info)
+{
+    (void)addr, (void)info;
+    return 0;
+}
+
+/* lutimes(): utimensat() of the link, with the struct timeval of Linux. */
+static int bcn_glibc_lutimes(const char *path, const struct timeval tv[2])
+{
+    struct timespec ts[2];
+    int i;
+    if (!tv)
+        return utimensat(AT_FDCWD, path, NULL, AT_SYMLINK_NOFOLLOW);
+    for (i = 0; i < 2; i++) {
+        ts[i].tv_sec = tv[i].tv_sec;
+        ts[i].tv_nsec = tv[i].tv_usec * 1000;
+    }
+    return utimensat(AT_FDCWD, path, ts, AT_SYMLINK_NOFOLLOW);
+}
+
+/* llround() and llroundl(): Cosmopolitan does not have them. */
+static long long bcn_glibc_llround(double x)
+{
+    return (long long)round(x);
+}
+
+static long long bcn_glibc_llroundl(long double x)
+{
+    return (long long)roundl(x);
+}
+
+/* msync(): MS_ASYNC 1, MS_INVALIDATE 2 and MS_SYNC 4 of Linux. */
+static int bcn_glibc_msync(void *a, size_t n, int flags)
+{
+    int h = 0;
+    if (flags & ~7) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (flags & 1)
+        h |= MS_ASYNC;
+    if (flags & 2)
+        h |= MS_INVALIDATE;
+    if (flags & 4)
+        h |= MS_SYNC;
+    return msync(a, n, h);
+}
+
+static int bcn_glibc_setaffinity_np(pthread_t t, size_t n, const cpu_set_t *set)
+{
+    return linux_errno(pthread_setaffinity_np(t, n, set));
+}
+
+/* backtrace(): no frames. The unwinder of the program does not know the
+ * frames of a library. */
+static int bcn_glibc_backtrace(void **frames, int n)
+{
+    (void)frames, (void)n;
+    return 0;
+}
+
+static char **bcn_glibc_backtrace_symbols(void *const *frames, int n)
+{
+    (void)frames;
+    return calloc(n > 0 ? (size_t)n : 1, sizeof(char *));
+}
+
+/* The semaphores of POSIX. The sem_t of glibc has 32 bytes, and the sem_t
+ * of Cosmopolitan has 256: the sem_t of the library holds a mark and the
+ * address of a sem_t of Cosmopolitan. A semaphore that processes share
+ * (pshared) is not available. */
+struct bcn_glibc_sem {
+    uint64_t mark;
+    sem_t *sem;
+};
+#define BCN_GLIBC_SEM_MARK 0x42434e53454d0001ull
+
+static sem_t *bcn_glibc_sem(void *g)
+{
+    struct bcn_glibc_sem *s = g;
+    if (!s || s->mark != BCN_GLIBC_SEM_MARK || !s->sem) {
+        errno = EINVAL;
+        return NULL;
+    }
+    return s->sem;
+}
+
+static int bcn_glibc_sem_init(void *g, int pshared, unsigned value)
+{
+    struct bcn_glibc_sem *s = g;
+    sem_t *h;
+    if (pshared) {
+        errno = ENOSYS;
+        return -1;
+    }
+    if (!(h = malloc(sizeof(*h))))
+        return -1;
+    if (sem_init(h, 0, value)) {
+        free(h);
+        return -1;
+    }
+    s->mark = BCN_GLIBC_SEM_MARK;
+    s->sem = h;
+    return 0;
+}
+
+static int bcn_glibc_sem_destroy(void *g)
+{
+    struct bcn_glibc_sem *s = g;
+    sem_t *h = bcn_glibc_sem(g);
+    if (!h || sem_destroy(h))
+        return -1;
+    free(h);
+    s->mark = 0;
+    s->sem = NULL;
+    return 0;
+}
+
+static int bcn_glibc_sem_post(void *g)
+{
+    sem_t *h = bcn_glibc_sem(g);
+    return h ? sem_post(h) : -1;
+}
+
+static int bcn_glibc_sem_wait(void *g)
+{
+    sem_t *h = bcn_glibc_sem(g);
+    return h ? sem_wait(h) : -1;
+}
+
+static int bcn_glibc_sem_trywait(void *g)
+{
+    sem_t *h = bcn_glibc_sem(g);
+    return h ? sem_trywait(h) : -1;
+}
+
+static int bcn_glibc_sem_timedwait(void *g, const struct timespec *t)
+{
+    sem_t *h = bcn_glibc_sem(g);
+    return h ? sem_timedwait(h, t) : -1;
+}
+
+static int bcn_glibc_sem_getvalue(void *g, int *v)
+{
+    sem_t *h = bcn_glibc_sem(g);
+    return h ? sem_getvalue(h, v) : -1;
+}
+
 /* nl_langinfo(): the items of glibc, in the C locale. */
 static char *bcn_glibc_nl_langinfo(int item)
 {
@@ -970,11 +1412,15 @@ static const struct {
     const char *name;
     void *addr;
 } bcn_so_glibc[] = {
+    { "__cmsg_nxthdr", (void *)bcn_glibc_cmsg_nxthdr },
     { "__ctype_get_mb_cur_max", (void *)bcn_glibc_mb_cur_max },
     { "__deregister_frame", (void *)bcn_glibc_deregister_frame },
+    { "__dn_expand", (void *)bcn_glibc_res_fail },
     { "__duplocale", (void *)bcn_glibc_duplocale },
+    { "__explicit_bzero_chk", (void *)bcn_glibc_explicit_bzero_chk },
     { "__freelocale", (void *)bcn_glibc_freelocale },
     { "__getauxval", (void *)beam_rs_getauxval },
+    { "__isoc99_fscanf", (void *)bcn_glibc_isoc99_fscanf },
     { "__iswctype_l", (void *)bcn_glibc_iswctype_l },
     { "__libc_current_sigrtmax", (void *)bcn_glibc_sigrtmax },
     { "__libc_current_sigrtmin", (void *)bcn_glibc_sigrtmin },
@@ -985,9 +1431,14 @@ static const struct {
     { "__nl_langinfo_l", (void *)bcn_glibc_nl_langinfo_l },
     { "__openat_2", (void *)bcn_glibc_openat_2 },
     { "__read_chk", (void *)bcn_glibc_read_chk },
+    { "__realpath_chk", (void *)bcn_glibc_realpath_chk },
     { "__register_atfork", (void *)bcn_glibc_register_atfork },
     { "__register_frame", (void *)bcn_glibc_register_frame },
     { "__res_init", (void *)bcn_glibc_res_init },
+    { "__res_nclose", (void *)bcn_glibc_res_nclose },
+    { "__res_ninit", (void *)bcn_glibc_res_fail },
+    { "__res_nquery", (void *)bcn_glibc_res_fail },
+    { "__sched_cpucount", (void *)bcn_glibc_cpucount },
     { "__strcoll_l", (void *)bcn_glibc_strcoll_l },
     { "__strftime_l", (void *)bcn_glibc_strftime_l },
     { "__strtod_l", (void *)bcn_glibc_strtod_l },
@@ -1002,10 +1453,17 @@ static const struct {
     { "__wctype_l", (void *)bcn_glibc_wctype_l },
     { "__wmemcpy_chk", (void *)bcn_glibc_wmemcpy_chk },
     { "__wmemset_chk", (void *)bcn_glibc_wmemset_chk },
+    { "__xpg_basename", (void *)basename },
     { "arc4random", (void *)bcn_glibc_arc4random },
+    { "backtrace", (void *)bcn_glibc_backtrace },
+    { "backtrace_symbols", (void *)bcn_glibc_backtrace_symbols },
     { "bind_textdomain_codeset", (void *)bcn_glibc_bind_codeset },
     { "bindtextdomain", (void *)bcn_glibc_bindtextdomain },
+    { "creat64", (void *)creat },
+    { "dcgettext", (void *)bcn_glibc_dcgettext },
+    { "dcngettext", (void *)bcn_glibc_dcngettext },
     { "dgettext", (void *)bcn_glibc_dgettext },
+    { "dladdr", (void *)bcn_glibc_dladdr },
     { "duplocale", (void *)bcn_glibc_duplocale },
     { "epoll_create", (void *)bcn_glibc_enosys },
     { "epoll_create1", (void *)bcn_glibc_enosys },
@@ -1013,10 +1471,18 @@ static const struct {
     { "epoll_pwait", (void *)bcn_glibc_enosys },
     { "epoll_wait", (void *)bcn_glibc_enosys },
     { "eventfd", (void *)bcn_glibc_enosys },
+    { "fallocate", (void *)bcn_glibc_fallocate },
+    { "fallocate64", (void *)bcn_glibc_fallocate },
     { "fchmodat", (void *)bcn_glibc_fchmodat },
+    { "fgetxattr", (void *)bcn_glibc_enotsup },
+    { "flistxattr", (void *)bcn_glibc_enotsup },
     { "flock", (void *)bcn_glibc_flock },
+    { "fopen64", (void *)fopen },
     { "freelocale", (void *)bcn_glibc_freelocale },
+    { "freopen64", (void *)freopen },
     { "fseeko64", (void *)fseeko },
+    { "fstatfs", (void *)bcn_glibc_fstatfs },
+    { "fstatfs64", (void *)bcn_glibc_fstatfs },
     { "ftello64", (void *)ftello },
     { "futimens", (void *)bcn_glibc_futimens },
     { "get_nprocs", (void *)bcn_glibc_get_nprocs },
@@ -1024,15 +1490,37 @@ static const struct {
     { "getrlimit", (void *)bcn_glibc_getrlimit },
     { "getrlimit64", (void *)bcn_glibc_getrlimit },
     { "getrusage", (void *)bcn_glibc_getrusage },
+    { "getservbyname_r", (void *)bcn_glibc_servbyname_r },
     { "gettext", (void *)bcn_glibc_gettext },
+    { "getxattr", (void *)bcn_glibc_enotsup },
+    { "gnu_dev_major", (void *)bcn_glibc_major },
+    { "gnu_dev_makedev", (void *)bcn_glibc_makedev },
+    { "gnu_dev_minor", (void *)bcn_glibc_minor },
     { "gnu_get_libc_version", (void *)bcn_glibc_version },
+    { "initstate_r", (void *)bcn_glibc_initstate_r },
+    { "inotify_add_watch", (void *)bcn_glibc_enosys },
+    { "inotify_init", (void *)bcn_glibc_enosys },
+    { "inotify_init1", (void *)bcn_glibc_enosys },
+    { "inotify_rm_watch", (void *)bcn_glibc_enosys },
+    { "lgetxattr", (void *)bcn_glibc_enotsup },
     { "linkat", (void *)bcn_glibc_linkat },
+    { "listxattr", (void *)bcn_glibc_enotsup },
+    { "llistxattr", (void *)bcn_glibc_enotsup },
+    { "llround", (void *)bcn_glibc_llround },
+    { "llroundl", (void *)bcn_glibc_llroundl },
+    { "lutimes", (void *)bcn_glibc_lutimes },
     { "madvise", (void *)bcn_glibc_madvise },
     { "mkdirat", (void *)bcn_glibc_mkdirat },
     { "mkfifo", (void *)bcn_glibc_enosys },
+    { "mkostemp", (void *)bcn_glibc_mkostemp },
+    { "mkostemp64", (void *)bcn_glibc_mkostemp },
+    { "mkstemp64", (void *)mkstemp },
+    { "msync", (void *)bcn_glibc_msync },
     { "newlocale", (void *)bcn_glibc_newlocale },
+    { "nftw64", (void *)bcn_so_nftw },
     { "nl_langinfo", (void *)bcn_glibc_nl_langinfo },
     { "nl_langinfo_l", (void *)bcn_glibc_nl_langinfo_l },
+    { "posix_spawn_file_actions_addopen", (void *)bcn_glibc_spawn_addopen },
     { "pthread_cond_clockwait", (void *)bcn_glibc_cond_clockwait },
     { "pthread_cond_timedwait", (void *)bcn_glibc_cond_timedwait },
     { "pthread_condattr_getclock", (void *)bcn_glibc_condattr_getclock },
@@ -1046,16 +1534,34 @@ static const struct {
     { "pthread_rwlock_timedwrlock", (void *)bcn_glibc_rwlock_timedwrlock },
     { "pthread_rwlock_tryrdlock", (void *)bcn_glibc_rwlock_tryrdlock },
     { "pthread_rwlock_trywrlock", (void *)bcn_glibc_rwlock_trywrlock },
+    { "pthread_setaffinity_np", (void *)bcn_glibc_setaffinity_np },
+    { "pthread_setattr_default_np", (void *)bcn_glibc_setattr_default_np },
+    { "random_r", (void *)bcn_glibc_random_r },
     { "readdir64", (void *)readdir },
     { "recv", (void *)bcn_glibc_recv },
     { "recvfrom", (void *)bcn_glibc_recvfrom },
+    { "removexattr", (void *)bcn_glibc_enotsup },
     { "renameat", (void *)bcn_glibc_renameat },
+    { "sem_destroy", (void *)bcn_glibc_sem_destroy },
+    { "sem_getvalue", (void *)bcn_glibc_sem_getvalue },
+    { "sem_init", (void *)bcn_glibc_sem_init },
+    { "sem_post", (void *)bcn_glibc_sem_post },
+    { "sem_timedwait", (void *)bcn_glibc_sem_timedwait },
+    { "sem_trywait", (void *)bcn_glibc_sem_trywait },
+    { "sem_wait", (void *)bcn_glibc_sem_wait },
     { "send", (void *)bcn_glibc_send },
     { "sendfile64", (void *)sendfile },
     { "sendto", (void *)bcn_glibc_sendto },
+    { "setrlimit", (void *)bcn_glibc_setrlimit },
+    { "setrlimit64", (void *)bcn_glibc_setrlimit },
+    { "setxattr", (void *)bcn_glibc_enotsup },
     { "socketpair", (void *)bcn_glibc_socketpair },
+    { "srandom_r", (void *)bcn_glibc_srandom_r },
+    { "statfs", (void *)bcn_glibc_statfs },
+    { "statfs64", (void *)bcn_glibc_statfs },
     { "statvfs", (void *)bcn_glibc_statvfs },
     { "statvfs64", (void *)bcn_glibc_statvfs },
+    { "textdomain", (void *)bcn_glibc_textdomain },
     { "unlinkat", (void *)bcn_glibc_unlinkat },
     { "uselocale", (void *)bcn_glibc_uselocale },
     { "waitid", (void *)bcn_glibc_enosys },

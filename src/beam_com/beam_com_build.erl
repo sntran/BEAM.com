@@ -23,7 +23,7 @@
 -ifdef(TEST).
 -export([default_output/1, base_apps/1, base/1, script/1, app_dir/1,
          select_apps/3, app_files/1, release/5, relocate/2, with_dirs/1,
-         parents/1, keep/2, slashes/2, generate/2, native/2,
+         parents/1, keep/3, nif_libs/1, slashes/2, generate/2, native/2,
          base_kind/1, check_base/2,
          tool/2, main/3, with_main/2, priv_files/1, extract/3, hash/1,
          without_docs/3,
@@ -251,7 +251,7 @@ write_exe(Output, Opts, App, Apps, Kept, DepFiles, Release0, Base0, Root, Exec) 
     {Release, Originals} = project_boot_env(Release0, maps:get(build_env, Opts, [])),
     {ok, Bin} = base(Opts),
     Files = app_files(App) ++ DepFiles ++ Release ++ without_docs(Kept, Base0, Root),
-    Keep = keep(Kept, Base0),
+    Keep = keep(Kept, Base0, nif_libs(Files, Opts)),
     Rel = #{name => atom_to_list(maps:get(name, App)), vsn => maps:get(vsn, App), kind => beam_com},
     Edge = edge(Files, Originals, Bin, Keep, Rel, Opts, Root),
     Data = output_data(Bin, Keep, with_dirs(Files ++ sandbox_files(Opts)) ++ Edge, Edge, Exec,
@@ -292,7 +292,7 @@ release_exe(Dir, Output, Opts, #{name := Name, vsn := Vsn, kind := Kind, files :
         ++ [F || {"tmp/" ++ _, _} = F <- Files0],
     {ok, Bin} = base(Opts),
     Files = Native ++ without_docs(Kept, Base0, Root),
-    Keep = keep(Kept, Base0),
+    Keep = keep(Kept, Base0, nif_libs(Files, Opts)),
     Edge = edge(Files, Originals, Bin, Keep, maps:with([name, vsn, kind], Rel), Opts, Root),
     Data = output_data(Bin, Keep, with_dirs(Files ++ sandbox_files(Opts)) ++ Edge, Edge,
                        release_programs(Dir, Native), Opts),
@@ -1875,20 +1875,55 @@ has_code(Dbgi) ->
 %% except the releases, .args, and the applications that the release
 %% does not use. Of the applications, only ebin/ and priv/ are needed.
 %% Each program keeps lib/beam_com_reload, the reload of new code that
-%% beam.com starts (docs/PROGRAMS.md).
-keep(Apps, Base) ->
+%% beam.com starts (docs/PROGRAMS.md). The libraries of the NIFs of Linux
+%% (nif/) stay only when NifLibs is true (nif_libs/2).
+keep(Apps, Base, NifLibs) ->
     Dirs = ["lib/" ++ atom_to_list(A) ++ "-" ++ maps:get(vsn, maps:get(A, Base))
             ++ "/" || A <- Apps],
     fun("lib/") -> true;
        ("lib/beam_com_reload/" ++ _) -> true;
        ("lib/" ++ _ = Name) ->
             lists:any(fun(Dir) -> keep_app_file(Dir, Name) end, Dirs);
+       ("nif/" ++ _) -> NifLibs;
        ("releases/" ++ _) -> false;
        (".args") -> false;
        (".allow") -> false;
        (".programs") -> false;
        (_) -> true
     end.
+
+%% The program keeps the libraries of nif/ of the zip of beam.com: a
+%% program of "beam.com INPUT" (the option nif_libs of beam_com:run/1)
+%% can load a NIF from a file at run time, as a dependency of
+%% Mix.install/2. A program of -o keeps them when a shared object of Linux
+%% of its files needs libstdc++.so.6, and its folder does not have one.
+%% The loader of the NIFs of Linux then takes the libstdc++.so.6 of
+%% nif/CPU (c_src/cosmo/beam_com_nif_so.c).
+nif_libs(_Files, #{nif_libs := true}) ->
+    true;
+nif_libs(Files, _Opts) ->
+    nif_libs(Files).
+
+nif_libs(Files) ->
+    Lib = "libstdc++.so.6",
+    Own = [filename:dirname(P) || {P, _} <- Files, is_list(P), filename:basename(P) =:= Lib],
+    lists:any(fun({P, D}) when is_list(P) ->
+                      Name = filename:basename(P),
+                      Name =/= Lib andalso so_name(Name)
+                          andalso not lists:member(filename:dirname(P), Own)
+                          andalso needs_lib(iolist_to_binary(D), list_to_binary(Lib));
+                 (_) ->
+                      false
+              end, Files).
+
+%% NAME.so, or NAME.so.N with numbers.
+so_name(Name) ->
+    re:run(Name, "\\.so(\\.[0-9]+)*$", [{capture, none}, unicode]) =:= match.
+
+needs_lib(<<16#7f, "ELF", _/binary>> = Bin, Lib) ->
+    binary:match(Bin, Lib) =/= nomatch;
+needs_lib(_, _) ->
+    false.
 
 keep_app_file(Dir, Name) ->
     case lists:prefix(Dir, Name) of

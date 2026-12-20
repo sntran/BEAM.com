@@ -17,6 +17,10 @@
  * writes each name that a library needs and that the program does not
  * have: "nif_so_check: FILE: no NAME".
  *
+ * nif_so_check -b DIR FILE.so...: a library that a library needs and
+ * that is not in its folder comes from DIR/CPU (CPU is x86_64 or
+ * aarch64), not from the folder nif/CPU of the zip of beam.com.
+ *
  * nif_so_check -c NAME FILE.so...: after nif_init, it calls the function
  * NAME of arity 0 two times with no ERTS, and writes each value:
  * "nif_so_check: FILE: NAME: VALUE". tests/cosmo/macho_probe.c has such
@@ -132,6 +136,12 @@ int main(int argc, char **argv)
         bcn_constructors = 0;
         bcn_missing = on_missing;
         i = 2;
+    }
+    if (i + 1 < argc && !strcmp(argv[i], "-b")) {
+#if defined(__aarch64__) || defined(__x86_64__)
+        snprintf(bcn_so_bundle, sizeof(bcn_so_bundle), "%s", argv[i + 1]);
+#endif
+        i += 2;
     }
     if (i < argc && !strcmp(argv[i], "-w")) {
 #if defined(__aarch64__)

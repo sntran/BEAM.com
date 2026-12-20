@@ -240,9 +240,9 @@ jobs:
             tests/programs/win_arm64/regs.c
           zip -qj build/win_arm64_regs.com build/ape-arm64.exe
           # A NIF library of Linux for aarch64 that changes x18 and x28, its
-          # build for x86_64, and the libraries that they need
-          # (tests/cosmo/so_probe.sh): tests/run.sh and tests/run.ps1 load
-          # the build of the CPU.
+          # build for x86_64, the libraries that they need, and the probe
+          # of the initial exec model (tests/cosmo/so_probe.sh):
+          # tests/run.sh and tests/run.ps1 load the build of the CPU.
           sh tests/cosmo/so_probe.sh build/cosmocc/bin build
 
       # A NIF library of Linux in C++ for x86_64 and aarch64, each with the
@@ -282,6 +282,8 @@ jobs:
             build/win_arm64_regs.com
             build/so_probe.so
             build/so_probe_x86_64.so
+            build/so_probe_ie.so
+            build/so_probe_ie_x86_64.so
             build/libso_probe_dep.so
             build/libso_probe_dep2.so
             build/libso_probe_dep_x86_64.so
