@@ -147,7 +147,10 @@ program larger: about 13 MB for each platform of vix, rusty_csv and
 ex_pdfium together. `beam.com DIR` gets only the build of the computer.
 
 CI makes the program of `tests/programs/nif_deps_check` one time, on
-Linux for x86_64, and runs it on each system: all 8 packages work.
+Linux for x86_64, and runs it on each system: all 8 packages work. On
+an Intel Mac, the program loads vix and ex_pdfium from their builds of
+Linux for x86_64, so a program works there also where `beam.com DIR`
+leaves them out.
 
 The limits:
 

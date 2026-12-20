@@ -2340,7 +2340,7 @@ if [ -d examples ]; then
         BEAM_COM_CACHE=$toolbox_cache; export BEAM_COM_CACHE
         check toolbox.com 'toolbox: Hello, Ana$' greet Ana
         check_status 2 toolbox.com 'toolbox: usage: ' nosuch
-        check toolbox.com 'priv in /zip: false@@hello.sh says from-priv (a real file: .*toolbox-cache/priv/[0-9a-f]*/toolbox-1\.0\.0/priv/hello\.sh)' priv
+        check toolbox.com 'priv in /zip: false@@hello.sh says from-priv (a real file: .*toolbox-cache/priv/[0-9a-f]*/[a-z0-9_]*-[a-z]*/toolbox-1\.0\.0/priv/hello\.sh)' priv
         # The second start uses the files of the first.
         check toolbox.com 'hello.sh says from-priv' priv
         check toolbox.com '^peer: true [a-z]*$' peer
