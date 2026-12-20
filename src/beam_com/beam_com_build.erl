@@ -1919,8 +1919,9 @@ has_code(Dbgi) ->
 %% except the releases, .args, and the applications that the release
 %% does not use. Of the applications, only ebin/ and priv/ are needed.
 %% Each program keeps lib/beam_com_reload, the reload of new code that
-%% beam.com starts (docs/PROGRAMS.md). The libraries of the NIFs of Linux
-%% (nif/) stay only when NifLibs is true (nif_libs/2).
+%% beam.com starts (docs/PROGRAMS.md). The libraries of the NIFs (nif/)
+%% stay only when NifLibs is true, and only nif/macos/ when it is macos
+%% (nif_libs/2).
 keep(Apps, Base, NifLibs) ->
     Dirs = ["lib/" ++ atom_to_list(A) ++ "-" ++ maps:get(vsn, maps:get(A, Base))
             ++ "/" || A <- Apps],
@@ -1928,7 +1929,9 @@ keep(Apps, Base, NifLibs) ->
        ("lib/beam_com_reload/" ++ _) -> true;
        ("lib/" ++ _ = Name) ->
             lists:any(fun(Dir) -> keep_app_file(Dir, Name) end, Dirs);
-       ("nif/" ++ _) -> NifLibs;
+       ("nif/") -> NifLibs =/= false;
+       ("nif/macos/" ++ _) -> NifLibs =/= false;
+       ("nif/" ++ _) -> NifLibs =:= true;
        ("releases/" ++ _) -> false;
        (".args") -> false;
        (".allow") -> false;
@@ -1942,7 +1945,9 @@ keep(Apps, Base, NifLibs) ->
 %% Mix.install/2. A program of -o keeps them when a shared object of Linux
 %% of its files needs libstdc++.so.6, and its folder does not have one.
 %% The loader of the NIFs of Linux then takes the libstdc++.so.6 of
-%% nif/CPU (c_src/cosmo/beam_com_nif_so.c).
+%% nif/CPU (c_src/cosmo/beam_com_nif_so.c). Else macos when a file is a
+%% dylib of macOS for arm64: only nif/macos/ stays, the helper dylib of
+%% dyld (c_src/cosmo/beam_com_nif_macho.c). Else false.
 nif_libs(_Files, #{nif_libs := true}) ->
     true;
 nif_libs(Files, _Opts) ->
@@ -1951,14 +1956,27 @@ nif_libs(Files, _Opts) ->
 nif_libs(Files) ->
     Lib = "libstdc++.so.6",
     Own = [filename:dirname(P) || {P, _} <- Files, is_list(P), filename:basename(P) =:= Lib],
-    lists:any(fun({P, D}) when is_list(P) ->
-                      Name = filename:basename(P),
-                      Name =/= Lib andalso so_name(Name)
-                          andalso not lists:member(filename:dirname(P), Own)
-                          andalso needs_lib(iolist_to_binary(D), list_to_binary(Lib));
-                 (_) ->
-                      false
-              end, Files).
+    Cxx = lists:any(fun({P, D}) when is_list(P) ->
+                            Name = filename:basename(P),
+                            Name =/= Lib andalso so_name(Name)
+                                andalso not lists:member(filename:dirname(P), Own)
+                                andalso needs_lib(iolist_to_binary(D), list_to_binary(Lib));
+                       (_) ->
+                            false
+                    end, Files),
+    Dylib = lists:any(fun({P, D}) when is_list(P) -> arm64_dylib(iolist_to_binary(D));
+                         (_) -> false
+                      end, Files),
+    if Cxx -> true;
+       Dylib -> macos;
+       true -> false
+    end.
+
+%% A Mach-O dylib for arm64: MH_MAGIC_64, CPU_TYPE_ARM64 and MH_DYLIB.
+arm64_dylib(<<16#feedfacf:32/little, 16#0100000c:32/little, _:32, 6:32/little, _/binary>>) ->
+    true;
+arm64_dylib(_) ->
+    false.
 
 %% NAME.so, or NAME.so.N with numbers.
 so_name(Name) ->

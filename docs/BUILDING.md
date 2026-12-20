@@ -7,7 +7,10 @@ for a custom build.
 ## Build
 
 You need Linux (x86_64), `git`, GNU make 4.3 or later, `perl`, `curl`,
-`zip` and `unzip`. The [`Makefile`](../Makefile) downloads the sources,
+`zip` and `unzip`. With `clang` and `ld64.lld` (the packages `clang` and
+`lld`), beam.com also gets the helper dylib for the NIF dylibs that dyld
+loads on Apple silicon (`scripts/enif_dylib.sh`); without them, it has no
+helper. The [`Makefile`](../Makefile) downloads the sources,
 applies the patches, builds a small OTP and makes `build/beam.com`:
 
 ```sh

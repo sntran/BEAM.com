@@ -16,7 +16,8 @@ of NIF itself:
   below.
 - A precompiled NIF library of macOS: the Mach-O dylib that a package on
   Hex gives for `aarch64-apple-darwin` or `x86_64-apple-darwin`, with the
-  name `.so`. `beam.com` loads it on macOS. See "Precompiled NIF
+  name `.so`. `beam.com` loads it on macOS. On Apple silicon, dyld loads
+  a dylib that needs the frameworks of macOS. See "Precompiled NIF
   libraries of macOS" below.
 - A NIF library that is compiled to WebAssembly. One `.wasm` file then
   works on all the systems and CPUs of `beam.com`.
@@ -86,12 +87,14 @@ packages. CI runs it on each system:
 | Linux, x86_64 and aarch64 | all 8 |
 | Windows, x86_64 and ARM64 | all 8 |
 | FreeBSD, OpenBSD, NetBSD (x86_64) | all 8 |
-| macOS | 6: not vix and ex_pdfium (CI leaves them out) |
+| macOS on Apple silicon | all 8 |
+| macOS on Intel | 6: not vix and ex_pdfium (CI leaves them out) |
 
-On macOS, the builds of vix and ex_pdfium for macOS need frameworks of
-macOS (AppKit, CoreFoundation, CoreGraphics) and `libc++`. The loader
-of dylibs loads only a dylib that needs `libSystem` and `libiconv`, so
-these two NIFs do not load:
+The builds of vix and ex_pdfium for macOS need frameworks of macOS
+(AppKit, CoreFoundation, CoreGraphics) and `libc++`. On Apple silicon,
+dyld loads them ("dyld on Apple silicon", below). On an Intel Mac, the
+loader of dylibs loads only a dylib that needs `libSystem` and
+`libiconv`, so these two NIFs do not load:
 
 - vix calls its NIF while it compiles, so the compile of a project with
   vix stops, after the error of `load_nif/2`.
@@ -99,8 +102,8 @@ these two NIFs do not load:
   function of the NIF raises `UndefinedFunctionError`.
 
 `NIF_DEPS_CHECK_OMIT` of `tests/programs/nif_deps_check/mix.exs` names
-the packages that the project leaves out. On macOS, `tests/run.sh` sets
-it to `vix ex_pdfium`.
+the packages that the project leaves out. On an Intel Mac,
+`tests/run.sh` sets it to `vix ex_pdfium`.
 
 The limits:
 
@@ -800,6 +803,8 @@ The limits:
 
 - macOS only.
 - The dylib can need only `libSystem.B.dylib` and `libiconv.2.dylib`.
+  On Apple silicon, dyld loads a dylib that needs another library
+  (below).
 - On aarch64, a variadic function with no entry of the loader (for
   example `execl()`, `fscanf()` or `warn()`) does not load.
 - On x86_64, a function of 32-bit inodes (for example `stat` with no
@@ -820,6 +825,57 @@ its CPU on each system: on Linux, the dylib of rusty_csv runs its
 initializers and gives its 24 functions. `tests/cosmo/macho_probe.c` is
 a small NIF of macOS: `ld64.lld` links it with chained fixups, and
 `nif_so_check` loads it.
+
+### dyld on Apple silicon
+
+Many builds for macOS need more than libSystem: vix needs libvips (in
+its package, through `@rpath`), AppKit and libc++, and ex_pdfium needs
+CoreFoundation, and loads PDFium, which needs AppKit and CoreGraphics.
+On Apple silicon, dyld, the dynamic linker of macOS, loads such a dylib,
+as for the usual Erlang on a Mac (`bcm_dyld_open()` of
+`c_src/cosmo/beam_com_nif_macho.c`). The dylib then uses the libraries of
+macOS, with their malloc, their threads and their unwinder.
+
+- dyld loads the dylib when it names a library other than
+  `libSystem.B.dylib` and `libiconv.2.dylib`. `BEAM_COM_NIF_DYLD=1`
+  makes dyld load each dylib, and `BEAM_COM_NIF_DYLD=0` none.
+- beam.com calls the `dlopen()` of the APE loader (`__syslib`).
+  `cosmo_dlopen()` is not for this: it changes a name that ends with
+  `.so` to `.dylib`.
+- A NIF dylib finds the `enif_*` functions in the process. beam.com is
+  not a Mach-O program that dyld knows, so the helper dylib
+  `nif/macos/libbeam_com_enif.dylib` of the zip exports them: each one
+  is a jump through a table that beam.com fills with its stubs. The
+  stubs give `x28` the thread pointer of the program, as for the loader
+  above. `scripts/enif_dylib.sh` builds the helper from
+  `c_src/cosmo/beam_com_enif_dylib.c` with clang and `ld64.lld`, which
+  signs it (ad hoc). dyld loads only a file on the disk, so the helper
+  goes to the folder `nif` of the cache of beam.com first
+  (`BEAM_COM_CACHE`, else `XDG_CACHE_HOME/beam.com`, else
+  `HOME/.cache/beam.com`).
+- A thread that the dylib starts (glib, Rust) is a thread of the system,
+  with no thread pointer of Cosmopolitan. Its first call of beam.com
+  gives it one (`bcn_so_adopt` of `c_src/cosmo/beam_com_nif_so.c`): a
+  thread block, a thread id and a `PosixThread`, as `pthread_create()`
+  makes them. A key of libSystem frees them after the thread ends.
+  vix sends the result of a streaming save from such a thread with
+  `enif_send()`.
+- `enif_fprintf()` of such a dylib writes to `stdout` and `stderr` of
+  libSystem: they become the streams of the program. Another stream
+  gives `EBADF`.
+- A program of `beam.com INPUT -o OUTPUT` keeps `nif/macos/` (43 KB)
+  when one of its files is a dylib of macOS for arm64.
+
+The limits:
+
+- Apple silicon only. Cosmopolitan has no `dlopen()` on x86_64 macOS, so
+  on an Intel Mac such a dylib does not load.
+- With no clang and `ld64.lld` in the build, beam.com has no helper, and
+  such a dylib does not load.
+
+`tests/programs/nif_deps_check` loads vix 0.44.0 and ex_pdfium 0.7.0
+with dyld on Apple silicon. With `BEAM_COM_NIF_DYLD=1`, `so_check.erl`
+and `exqlite_check.erl` pass with dyld too.
 
 ## Speed
 

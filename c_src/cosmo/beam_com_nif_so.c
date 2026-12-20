@@ -1573,7 +1573,9 @@ static void so_teb_off_set(void)
  *
  * bcn_so_tp_kind: 0 reads the copy of the thread pointer in tpidr_el0
  * (Linux), 1 in the TSD slot __tls_copy_key of libSystem (XNU), 2 in
- * tpidr_el0 and x18 in the slot bcn_so_teb (Windows). */
+ * tpidr_el0 and x18 in the slot bcn_so_teb (Windows). On XNU, a slot with
+ * 0 is a thread that the system started (a thread of a dylib that dyld
+ * loaded): bcn_so_adopt gives it a thread pointer (below). */
 int bcn_so_tp_kind __attribute__((visibility("hidden")));
 extern long __tls_copy_key;
 #define BCN_SO_TP_SET                                                                              \
@@ -1593,6 +1595,8 @@ extern long __tls_copy_key;
     "\tmrs x11, tpidrro_el0\n"                                                                     \
     "\tand x11, x11, #-8\n"                                                                        \
     "\tldr x10, [x11, x10, lsl #3]\n"                                                              \
+    "\tcbnz x10, 2f\n"                                                                             \
+    "\tbl bcn_so_adopt\n"                                                                          \
     "2:\tmov x28, x10\n"
 void bcn_so_tramp(void);
 void bcn_so_tramp_va(void);
@@ -1667,6 +1671,167 @@ __asm__(".text\n"
         "\tret\n"
         "\t.cfi_endproc\n"
         ".size bcn_so_tramp_va, .-bcn_so_tramp_va\n");
+
+/*
+ * A thread that the system started has no thread pointer of
+ * Cosmopolitan: a thread of a dylib that dyld loads (bcm_dyld_open()),
+ * for example a thread of glib that sends a message with enif_send().
+ * Its first call of the program goes through bcn_so_adopt, which keeps
+ * the arguments of the call (x0 to x8, q0 to q7, and x16, the function),
+ * takes the lock bcn_so_adopt_lock, and runs bcn_so_adopt_c() with the
+ * thread pointer bcn_so_tp_scratch. bcn_so_adopt_c() makes the thread
+ * block of the thread, as pthread_create() does, and puts its address in
+ * x28 and in the TSD slot. bcn_so_adopt returns it in x10.
+ *
+ * A destructor of a key of libSystem (bcn_so_adopt_end()) puts the
+ * blocks of an adopted thread in a list when the thread ends, and the
+ * adoption after the next one frees them.
+ */
+uintptr_t bcn_so_tp_scratch __attribute__((visibility("hidden")));
+int bcn_so_adopt_lock __attribute__((visibility("hidden")));
+void bcn_so_adopt(void);
+__asm__(".text\n"
+        ".balign 16\n"
+        ".globl bcn_so_adopt\n"
+        ".hidden bcn_so_adopt\n"
+        ".type bcn_so_adopt,@function\n"
+        "bcn_so_adopt:\n"
+        "\tstp x29, x30, [sp, #-224]!\n"
+        "\tmov x29, sp\n"
+        "\tstp x0, x1, [sp, #16]\n"
+        "\tstp x2, x3, [sp, #32]\n"
+        "\tstp x4, x5, [sp, #48]\n"
+        "\tstp x6, x7, [sp, #64]\n"
+        "\tstp x8, x16, [sp, #80]\n"
+        "\tstp q0, q1, [sp, #96]\n"
+        "\tstp q2, q3, [sp, #128]\n"
+        "\tstp q4, q5, [sp, #160]\n"
+        "\tstp q6, q7, [sp, #192]\n"
+        "\tadrp x9, bcn_so_adopt_lock\n"
+        "\tadd x9, x9, #:lo12:bcn_so_adopt_lock\n"
+        "\tmov w10, #1\n"
+        "1:\tldaxr w11, [x9]\n"
+        "\tcbnz w11, 1b\n"
+        "\tstxr w11, w10, [x9]\n"
+        "\tcbnz w11, 1b\n"
+        "\tadrp x10, bcn_so_tp_scratch\n"
+        "\tldr x28, [x10, #:lo12:bcn_so_tp_scratch]\n"
+        "\tbl bcn_so_adopt_c\n"
+        "\tmov x10, x0\n"
+        "\tadrp x9, bcn_so_adopt_lock\n"
+        "\tadd x9, x9, #:lo12:bcn_so_adopt_lock\n"
+        "\tstlr wzr, [x9]\n"
+        "\tldp x0, x1, [sp, #16]\n"
+        "\tldp x2, x3, [sp, #32]\n"
+        "\tldp x4, x5, [sp, #48]\n"
+        "\tldp x6, x7, [sp, #64]\n"
+        "\tldp x8, x16, [sp, #80]\n"
+        "\tldp q0, q1, [sp, #96]\n"
+        "\tldp q2, q3, [sp, #128]\n"
+        "\tldp q4, q5, [sp, #160]\n"
+        "\tldp q6, q7, [sp, #192]\n"
+        "\tldp x29, x30, [sp], #224\n"
+        "\tret\n"
+        ".size bcn_so_adopt, .-bcn_so_adopt\n");
+
+/* The blocks of an adopted thread. */
+struct bcn_so_adopted {
+    struct bcn_so_adopted *next;
+    char *tls;
+    struct PosixThread *pt;
+};
+static struct bcn_so_adopted *_Atomic bcn_so_graves;
+static unsigned long bcn_so_adopt_key;
+static int (*bcn_so_sys_setspecific)(unsigned long, const void *);
+static void *(*bcn_so_sys_self)(void);
+static atomic_int bcn_so_adopt_tids;
+
+/* The end of an adopted thread: libSystem calls this destructor with no
+ * thread pointer of Cosmopolitan, so it uses only atomic operations. */
+__attribute__((no_instrument_function)) static void bcn_so_adopt_end(void *v)
+{
+    struct bcn_so_adopted *a = v;
+    struct bcn_so_adopted *head = atomic_load_explicit(&bcn_so_graves, memory_order_relaxed);
+    do
+        a->next = head;
+    while (!atomic_compare_exchange_weak_explicit(&bcn_so_graves, &head, a, memory_order_release,
+                                                  memory_order_relaxed));
+}
+
+uintptr_t bcn_so_adopt_c(void) __attribute__((visibility("hidden")));
+uintptr_t bcn_so_adopt_c(void)
+{
+    static struct bcn_so_adopted *old;
+    static const char nomem[] = "beam.com: no memory for a thread of a dylib\n";
+    struct bcn_so_adopted *a, *g, *next;
+    struct PosixThread *pt;
+    struct CosmoTib *tib;
+    char *tls;
+    int t;
+
+    for (g = old; g; g = next) {
+        next = g->next;
+        free(g->tls);
+        free(g->pt);
+        free(g);
+    }
+    old = atomic_exchange_explicit(&bcn_so_graves, NULL, memory_order_acquire);
+    a = malloc(sizeof(*a));
+    pt = calloc(1, sizeof(*pt));
+    tls = _mktls(&tib);
+    if (!a || !pt || !tls) {
+        write(2, nomem, sizeof(nomem) - 1);
+        abort();
+    }
+    dll_init(&pt->list);
+    pt->pt_locale = &__global_locale;
+    pt->pt_tls = tls;
+    pt->tib = tib;
+    pthread_attr_init(&pt->pt_attr);
+    pt->pt_attr.__detachstate = PTHREAD_CREATE_DETACHED;
+    atomic_store_explicit(&pt->pt_status, kPosixThreadDetached, memory_order_relaxed);
+    atomic_store_explicit(&pt->pt_refs, 1, memory_order_relaxed);
+    tib->tib_pthread = (intptr_t)pt;
+    /* Above the ids of the threads of Cosmopolitan (262144 to 294911). */
+    t = 0x10000000 + (atomic_fetch_add(&bcn_so_adopt_tids, 1) & 0x0fffffff);
+    atomic_store_explicit(&tib->tib_ptid, t, memory_order_relaxed);
+    atomic_store_explicit(&tib->tib_ctid, t, memory_order_relaxed);
+    atomic_store_explicit(&tib->tib_syshand, (uint64_t)(uintptr_t)bcn_so_sys_self(),
+                          memory_order_relaxed);
+    a->next = NULL;
+    a->tls = tls;
+    a->pt = pt;
+    bcn_so_sys_setspecific(bcn_so_adopt_key, a);
+    __set_tls(tib);
+    if (nif_debug)
+        fprintf(stderr, "nif_adopt: thread %d\n", t);
+    return (uintptr_t)__adj_tls(tib);
+}
+
+/* Before the first dylib of dyld, on a thread of Cosmopolitan: the
+ * functions of libSystem, the key of the end of an adopted thread, and
+ * the thread block of the adoptions. 1, or 0 on an error. */
+static int bcn_so_adopt_init(void)
+{
+    int (*create)(unsigned long *, void (*)(void *));
+    struct CosmoTib *tib;
+    void *rtld_default = (void *)-2;
+
+    if (bcn_so_tp_scratch)
+        return 1;
+    if (!__syslib || __syslib->__version < 6)
+        return 0;
+    create = __syslib->__dlsym(rtld_default, "pthread_key_create");
+    bcn_so_sys_setspecific = __syslib->__dlsym(rtld_default, "pthread_setspecific");
+    bcn_so_sys_self = __syslib->__dlsym(rtld_default, "pthread_self");
+    if (!create || !bcn_so_sys_setspecific || !bcn_so_sys_self ||
+        create(&bcn_so_adopt_key, bcn_so_adopt_end) || !_mktls(&tib))
+        return 0;
+    /* A thread id for gettid() while an adoption runs on this block. */
+    atomic_store_explicit(&tib->tib_ptid, 0x0fffffff, memory_order_relaxed);
+    bcn_so_tp_scratch = (uintptr_t)__adj_tls(tib);
+    return 1;
+}
 
 /* 1 when a call of the function NAME of the program can have arguments
  * on the stack: its stub goes to bcn_so_tramp_va. The functions of the

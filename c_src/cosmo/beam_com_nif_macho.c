@@ -2726,3 +2726,270 @@ struct bcn_module *bcn_load_macho(const uint8_t *bytes, size_t size, bcn_lookup_
 }
 
 #endif
+
+/*
+ * The dylibs that dyld loads (docs/NIFS.md, "Precompiled NIF libraries of
+ * macOS"). On Apple silicon, a dylib that names a framework of macOS,
+ * libc++, or a library of its package (@rpath) does not load with the
+ * loader above. dyld, the dynamic linker of macOS, loads it through the
+ * APE loader (__syslib->__dlopen), as for the usual Erlang on a Mac: the
+ * dylib then uses the libraries of macOS. cosmo_dlopen() is not for this:
+ * it changes a name that ends with ".so" to ".dylib".
+ *
+ * The dylib finds the enif_* functions in the process. The helper dylib
+ * nif/macos/libbeam_com_enif.dylib of the zip (c_src/cosmo/
+ * beam_com_enif_dylib.c) exports them as jumps through its table, and
+ * bcm_dyld_init() fills the table with the stubs of the program, as the
+ * loader above binds an import. dyld loads only a file of the disk, so
+ * the helper goes to the folder nif of the cache of beam.com first
+ * (bcm_dyld_dir()). A thread of the
+ * dylib gets a thread pointer at its first call of the program
+ * (bcn_so_adopt of beam_com_nif_so.c).
+ */
+#if defined(__aarch64__)
+
+#define BCM_RTLD_NOW 2
+#define BCM_RTLD_LOCAL 4
+#define BCM_RTLD_GLOBAL 8
+
+/* 1 when dyld loads the dylib BYTES: on Apple silicon, when it names a
+ * library other than libSystem and libiconv. BEAM_COM_NIF_DYLD=1: each
+ * dylib; BEAM_COM_NIF_DYLD=0: none. */
+static int bcm_dyld_wanted(const uint8_t *bytes, size_t size)
+{
+    const char *e = getenv("BEAM_COM_NIF_DYLD");
+    const bcm_header *h = (const bcm_header *)bytes;
+    size_t off, end;
+    uint32_t i;
+
+    if (!IsXnuSilicon() || (e && !strcmp(e, "0")))
+        return 0;
+    if (e && !strcmp(e, "1"))
+        return 1;
+    if (size < sizeof(*h) || h->sizeofcmds > size - sizeof(*h))
+        return 0;
+    off = sizeof(*h);
+    end = off + h->sizeofcmds;
+    for (i = 0; i < h->ncmds; i++) {
+        uint32_t cmd, cmdsize, name;
+        if (end - off < 8)
+            return 0;
+        memcpy(&cmd, bytes + off, 4);
+        memcpy(&cmdsize, bytes + off + 4, 4);
+        if (cmdsize < 8 || cmdsize > end - off)
+            return 0;
+        /* LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB,
+         * LC_LAZY_LOAD_DYLIB and LC_LOAD_UPWARD_DYLIB. */
+        if ((cmd == 0xc || cmd == 0x80000018 || cmd == 0x8000001f || cmd == 0x20 ||
+             cmd == 0x80000023) &&
+            cmdsize >= 24) {
+            memcpy(&name, bytes + off + 8, 4);
+            if (name >= cmdsize || !memchr(bytes + off + name, 0, cmdsize - name))
+                return 0;
+            if (!bcm_dylib_ok((const char *)bytes + off + name))
+                return 1;
+        }
+        off += cmdsize;
+    }
+    return 0;
+}
+
+/* The helper dylib, and the FILE of the streams of libSystem. */
+static void *bcm_dyld_lib;
+static void *bcm_sys_stdout, *bcm_sys_stderr;
+
+/* enif_fprintf() and enif_vfprintf() of a dylib of dyld: its stream is a
+ * FILE of libSystem. stdout and stderr become the streams of the program.
+ * Another stream gives EBADF. */
+BCM_HIDDEN int bcm_dyld_enif_vfprintf(FILE *o, const char *f, void *p);
+int bcm_dyld_enif_vfprintf(FILE *o, const char *f, void *p)
+{
+    if (o && (void *)o == bcm_sys_stderr) {
+        o = stderr;
+    } else if (o && (void *)o == bcm_sys_stdout) {
+        o = stdout;
+    } else {
+        errno = EBADF;
+        return -1;
+    }
+    return bcm_enif_vfprintf(o, f, p);
+}
+void bcm_e_dyld_enif_fprintf(void);
+__asm__(".text\n"
+        ".balign 16\n"
+        BCM_VA_ENTRY("bcm_e_dyld_enif_fprintf", "mov x2, sp", "bcm_dyld_enif_vfprintf"));
+
+/* The folder nif of the cache of beam.com (beam_com:cache_dir/0), with the
+ * mode 700. */
+static int bcm_dyld_dir(char *dir, size_t size)
+{
+    const char *c = getenv("BEAM_COM_CACHE"), *x = getenv("XDG_CACHE_HOME");
+    const char *home = getenv("HOME");
+    char *p;
+    int n;
+    if (c && *c)
+        n = snprintf(dir, size, "%s/nif", c);
+    else if (x && *x)
+        n = snprintf(dir, size, "%s/beam.com/nif", x);
+    else if (home && *home)
+        n = snprintf(dir, size, "%s/.cache/beam.com/nif", home);
+    else
+        return 0;
+    if (n < 0 || (size_t)n >= size)
+        return 0;
+    for (p = dir + 1; *p; p++)
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(dir, 0700) && errno != EEXIST) {
+                *p = '/';
+                return 0;
+            }
+            *p = '/';
+        }
+    return !mkdir(dir, 0700) || errno == EEXIST;
+}
+
+/* PATH with the N bytes BYTES: a file with the same bytes stays, else a
+ * new file goes into its place. */
+static int bcm_dyld_write(const char *path, const uint8_t *bytes, size_t n)
+{
+    char tmp[4200];
+    uint8_t *old = NULL;
+    size_t m = 0, done = 0;
+    int fd, same;
+    if (so_read(path, &old, &m)) {
+        same = m == n && !memcmp(old, bytes, n);
+        free(old);
+        if (same)
+            return 1;
+    }
+    if (snprintf(tmp, sizeof(tmp), "%s.%d.tmp", path, (int)getpid()) >= (int)sizeof(tmp))
+        return 0;
+    if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0700)) < 0)
+        return 0;
+    while (done < n) {
+        ssize_t w = write(fd, bytes + done, n - done);
+        if (w <= 0)
+            break;
+        done += (size_t)w;
+    }
+    if (close(fd) || done != n || rename(tmp, path)) {
+        unlink(tmp);
+        return 0;
+    }
+    return 1;
+}
+
+/* The helper dylib, loaded one time, with its table filled. */
+static int bcm_dyld_init(char *error, size_t size)
+{
+    char src[1100], dir[1024], path[1200];
+    uint8_t *bytes = NULL;
+    size_t n = 0, k;
+    uint64_t hash = 0xcbf29ce484222325ull;
+    void **table, **out, *h;
+    const char *names;
+    const int *count;
+    int i, ok;
+
+    if (bcm_dyld_lib)
+        return 1;
+    if (!__syslib || __syslib->__version < 6 || !bcn_so_adopt_init()) {
+        snprintf(error, size, "the APE loader of macOS has no dlopen()");
+        return 0;
+    }
+    snprintf(src, sizeof(src), "%s/macos/libbeam_com_enif.dylib", bcn_so_bundle);
+    if (!so_read(src, &bytes, &n)) {
+        snprintf(error, size, "%.300s: %s", src, strerror(errno));
+        return 0;
+    }
+    for (k = 0; k < n; k++)
+        hash = (hash ^ bytes[k]) * 0x100000001b3ull;
+    ok = bcm_dyld_dir(dir, sizeof(dir)) &&
+         snprintf(path, sizeof(path), "%s/libbeam_com_enif-%016llx.dylib", dir,
+                  (unsigned long long)hash) < (int)sizeof(path) &&
+         bcm_dyld_write(path, bytes, n);
+    free(bytes);
+    if (!ok) {
+        snprintf(error, size, "the folder nif of the cache of beam.com cannot have the helper dylib");
+        return 0;
+    }
+    if (!(h = __syslib->__dlopen(path, BCM_RTLD_NOW | BCM_RTLD_GLOBAL))) {
+        snprintf(error, size, "%.400s", __syslib->__dlerror());
+        return 0;
+    }
+    table = __syslib->__dlsym(h, "bcn_enif_table");
+    names = __syslib->__dlsym(h, "bcn_enif_names");
+    count = __syslib->__dlsym(h, "bcn_enif_count");
+    if (!table || !names || !count || *count < 0 || *count > 512) {
+        snprintf(error, size, "%.300s: not the helper dylib of beam.com", path);
+        return 0;
+    }
+    if ((out = __syslib->__dlsym((void *)-2, "__stdoutp")))
+        bcm_sys_stdout = *out;
+    if ((out = __syslib->__dlsym((void *)-2, "__stderrp")))
+        bcm_sys_stderr = *out;
+    bcn_so_tp_kind = so_tp_kind();
+    if (!bcn_so_lookup)
+        bcn_so_lookup = beam_com_nif_lookup;
+    for (i = 0; i < *count; i++, names += strlen(names) + 1) {
+        void *a = NULL;
+        if (!strcmp(names, "enif_fprintf"))
+            a = (void *)bcm_e_dyld_enif_fprintf;
+        else if (!strcmp(names, "enif_vfprintf"))
+            a = (void *)bcm_dyld_enif_vfprintf;
+        for (k = 0; !a && k < sizeof(bcm_shims) / sizeof(bcm_shims[0]); k++)
+            if (!strcmp(names, bcm_shims[k].name))
+                a = bcm_shims[k].addr;
+        if (!a)
+            a = beam_com_nif_lookup(names);
+        table[i] = a ? so_dlstub(a, names) : NULL;
+        if (a && !table[i]) {
+            snprintf(error, size, "no memory");
+            return 0;
+        }
+    }
+    bcm_dyld_lib = h;
+    return 1;
+}
+
+/* The function nif_init of the dylib FILE (PATH: the path of load_nif/2,
+ * for the name NAME_nif_init), which dyld loads, or NULL with the error. */
+static void *bcm_dyld_open(const char *file, const char *path, char *error, size_t size)
+{
+    const char *base;
+    char init[300];
+    void *h, *fn;
+    if (!bcm_dyld_init(error, size))
+        return NULL;
+    if (!(h = __syslib->__dlopen(file, BCM_RTLD_NOW | BCM_RTLD_LOCAL))) {
+        snprintf(error, size, "%.400s", __syslib->__dlerror());
+        return NULL;
+    }
+    if ((fn = __syslib->__dlsym(h, "nif_init")))
+        return fn;
+    base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    snprintf(init, sizeof(init), "%.200s_nif_init", base);
+    if ((fn = __syslib->__dlsym(h, init)))
+        return fn;
+    snprintf(error, size, "no function nif_init or %.200s", init);
+    return NULL;
+}
+
+#else /* not aarch64 */
+
+static int bcm_dyld_wanted(const uint8_t *bytes, size_t size)
+{
+    (void)bytes, (void)size;
+    return 0;
+}
+
+static void *bcm_dyld_open(const char *file, const char *path, char *error, size_t size)
+{
+    (void)file, (void)path;
+    snprintf(error, size, "dyld loads a dylib only on Apple silicon");
+    return NULL;
+}
+
+#endif

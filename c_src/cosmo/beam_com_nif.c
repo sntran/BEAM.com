@@ -59,6 +59,9 @@
 /* "cosmocc -MM" (the dependency files of ERTS) removes the macros of the
  * CPU, and tls.h then stops with #error. */
 #if defined(__x86_64__) || defined(__aarch64__)
+#include <libc/intrin/dll.h>
+#include <libc/runtime/syslib.internal.h>
+#include <libc/str/locale.internal.h>
 #include <libc/thread/posixthread.internal.h>
 #include <libc/thread/tls.h>
 #endif
@@ -2261,6 +2264,8 @@ void bcn_range(struct bcn_module *m, uintptr_t *lo, uintptr_t *hi)
 }
 
 /* The precompiled NIF libraries of Linux: bcn_load_so(). */
+/* BEAM_COM_NIF_DEBUG (below), also for beam_com_nif_so.c. */
+static int nif_debug;
 #include "beam_com_nif_so.c"
 
 /* The precompiled NIF libraries of macOS on Apple silicon:
@@ -2406,6 +2411,21 @@ static ErlNifEntry *native_open(const char *path, char *error, size_t size)
     if (r < 0) {
         snprintf(error, size, "%.300s: %s", file, strerror(errno));
         return NULL;
+    }
+    /* A dylib that names a framework of macOS, libc++ or a library of its
+     * package: dyld loads it (bcm_dyld_open() of beam_com_nif_macho.c). */
+    if (kind == 2 && bcm_dyld_wanted(bytes, n)) {
+        free(bytes);
+        pthread_mutex_lock(&loaded_lock);
+        fn = bcm_dyld_open(file, path, why, sizeof(why));
+        pthread_mutex_unlock(&loaded_lock);
+        if (!fn) {
+            snprintf(error, size, "%.300s: %s", file, why);
+            return NULL;
+        }
+        if (nif_debug)
+            fprintf(stderr, "nif_dyld: %s\n", file);
+        return ((ErlNifEntry * (*)(void)) fn)();
     }
     m = load_once(file, bytes, n, why, sizeof(why),
                   kind == 2 ? bcn_load_macho : kind ? bcn_load_so : bcn_load);

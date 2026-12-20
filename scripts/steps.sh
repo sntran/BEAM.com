@@ -1584,7 +1584,7 @@ step_files() {
         multicall) echo "c_src/fd" ;;
         wasm_runtime) echo "wasm/erts c_src/erts_wasm c_src/wasm patches/otp patches/wamr" ;;
         bundle) echo "src priv licenses c_src/cosmo/*.inetrc c_src/wasm/include LICENSE NOTICE
-                      scripts/nif_object.sh" ;;
+                      scripts/nif_object.sh scripts/enif_dylib.sh c_src/cosmo/beam_com_enif_dylib.c" ;;
         *) echo "step_files: no step $1" >&2
            return 1 ;;
     esac
@@ -2077,6 +2077,23 @@ stage_libstdcxx() {
     done
 }
 
+# The helper dylib of macOS for the NIF dylibs that dyld loads on Apple
+# silicon (scripts/enif_dylib.sh, c_src/cosmo/beam_com_enif_dylib.c), in
+# the folder nif/macos of the stage. With no clang or ld64.lld, beam.com
+# has no helper, and such a dylib does not load.
+stage_enif_dylib() {
+    mkdir -p "$STAGE/nif/macos"
+    rc=0
+    sh "$ROOT/scripts/enif_dylib.sh" "$ERL_TOP/erts/emulator/beam" \
+        "$STAGE/nif/macos/libbeam_com_enif.dylib" || rc=$?
+    case $rc in
+        0) ;;
+        2) log "Skipping the helper dylib of macOS: no clang or ld64.lld"
+           rmdir "$STAGE/nif/macos" ;;
+        *) exit "$rc" ;;
+    esac
+}
+
 # The NIFs of HEX_FILE_NIFS (file_nif_packages), as native NIF objects for
 # both CPUs: priv/nifs/APP-VSN/LIB.x86_64.o and LIB.aarch64.o of
 # beam_com in the stage, from the archives of step_nifs
@@ -2325,6 +2342,7 @@ step_bundle() {
     # The libstdc++ of GCC: the GPL 3.0 with the GCC Runtime Library
     # Exception 3.1 (licenses/gpl-3.0.txt, licenses/gcc-exception-3.1.txt).
     stage_libstdcxx
+    stage_enif_dylib
     # The NIF of ex_pdfium has PDFium and its third-party code: their
     # license texts, from scripts/pdfium.sh.
     if hex_nif_packages | grep -qw ex_pdfium; then

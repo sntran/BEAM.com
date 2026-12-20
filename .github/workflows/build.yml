@@ -185,6 +185,23 @@ jobs:
           path: build/wasm-runtime
           key: wasm-runtime-${{ env.OTP_VERSION }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.WASM_RUNTIME_INPUTS }}
 
+      # clang and ld64.lld build the helper dylib of macOS for the NIF
+      # dylibs that dyld loads (scripts/enif_dylib.sh), and the probe of
+      # the loader of dylibs in the step test.
+      - name: Install clang and lld
+        run: |
+          for try in 1 2; do
+            sudo timeout 120 apt-get update -q &&
+              sudo timeout 600 apt-get install -y -q -o Acquire::Retries=3 --no-install-recommends \
+                clang lld &&
+              break
+            echo "Try $try to install clang and lld failed."
+            [ "$try" = 2 ] && exit 1
+            sleep 10
+          done
+          clang --version | head -n 1
+          command -v ld64.lld || ls /usr/bin/ld64.lld*
+
       - name: Build
         run: build/cosmocc/bin/make
 

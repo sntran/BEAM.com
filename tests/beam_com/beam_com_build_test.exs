@@ -135,7 +135,16 @@ defmodule BeamComBuildTest do
       keep = :beam_com_build.keep([:kernel], base, true)
       assert keep.(~c"nif/")
       assert keep.(~c"nif/aarch64/libstdc++.so.6")
+      assert keep.(~c"nif/macos/libbeam_com_enif.dylib")
       refute keep.(~c"releases/")
+
+      # A program with a dylib of macOS keeps only the helper dylib of dyld.
+      keep = :beam_com_build.keep([:kernel], base, :macos)
+      assert keep.(~c"nif/")
+      assert keep.(~c"nif/macos/")
+      assert keep.(~c"nif/macos/libbeam_com_enif.dylib")
+      refute keep.(~c"nif/x86_64/libstdc++.so.6")
+      refute keep.(~c"nif/aarch64/")
     end
 
     # A shared object of Linux that needs libstdc++.so.6, with no copy in
@@ -145,9 +154,12 @@ defmodule BeamComBuildTest do
       c = <<0x7F, "ELF", 0::64, "libc.so.6", 0>>
       nif_libs = &:beam_com_build.nif_libs/1
 
-      assert nif_libs.([{~c"lib/a-1/priv/a.so", cxx}])
-      assert nif_libs.([{~c"lib/a-1/priv/native/liba.so.1", [cxx]}])
-      assert nif_libs.([{~c"lib/a-1/priv/a.so", cxx}, {~c"lib/b-1/priv/libstdc++.so.6", c}])
+      assert true == nif_libs.([{~c"lib/a-1/priv/a.so", cxx}])
+      assert true == nif_libs.([{~c"lib/a-1/priv/native/liba.so.1", [cxx]}])
+
+      assert true ==
+               nif_libs.([{~c"lib/a-1/priv/a.so", cxx}, {~c"lib/b-1/priv/libstdc++.so.6", c}])
+
       refute nif_libs.([])
       refute nif_libs.([{~c"lib/a-1/priv/a.so", c}])
       refute nif_libs.([{~c"lib/a-1/priv/a.dylib", cxx}])
@@ -156,6 +168,26 @@ defmodule BeamComBuildTest do
       refute nif_libs.([{~c"lib/a-1/priv/a.so", cxx}, {~c"lib/a-1/priv/libstdc++.so.6", c}])
       refute nif_libs.([{~c"lib/a-1/priv/libstdc++.so.6", cxx}])
       refute nif_libs.([{:other, cxx}])
+    end
+
+    # A dylib of macOS for arm64 (MH_MAGIC_64, CPU_TYPE_ARM64, MH_DYLIB)
+    # needs the helper dylib of dyld, nif/macos/ of the zip of beam.com.
+    test "nif_libs_test: a dylib of macOS" do
+      dylib = fn cpu, type ->
+        <<0xFEEDFACF::32-little, cpu::32-little, 0::32, type::32-little, 0::64>>
+      end
+
+      arm64 = dylib.(0x0100000C, 6)
+      nif_libs = &:beam_com_build.nif_libs/1
+      cxx = <<0x7F, "ELF", 0::64, "libstdc++.so.6", 0>>
+
+      assert :macos == nif_libs.([{~c"lib/vix-1/priv/vix.so", arm64}])
+      assert :macos == nif_libs.([{~c"lib/vix-1/priv/lib/libvips.dylib", [arm64]}])
+      assert true == nif_libs.([{~c"lib/vix-1/priv/vix.so", arm64}, {~c"lib/a-1/priv/a.so", cxx}])
+      # x86_64, a bundle, and a file that is too short.
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", dylib.(0x01000007, 6)}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", dylib.(0x0100000C, 8)}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", binary_part(arm64, 0, 12)}])
     end
 
     # The names of the programs of the applications: their priv files with
