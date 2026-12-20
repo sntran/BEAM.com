@@ -97,6 +97,23 @@ notes of its release.
     `random_r()`, gettext, the device numbers, and names that fail as on
     a Linux without them (`inotify_*`, the extended attributes,
     `res_nquery()`).
+- `beam.com DIR` runs a Mix project whose packages give a precompiled
+  NIF: rustler_precompiled (rusty_csv, ex_pdfium) and elixir_make with a
+  precompiler (vix). beam.com gets the file of the computer, checks it
+  with the checksum file of the package, and loads it. Before, the
+  module of such a NIF had no NIF, or its compilation stopped. A project
+  with esqlite, exqlite, bcrypt_elixir, argon2_elixir, picosat_elixir,
+  vix, rusty_csv and ex_pdfium runs with no custom build
+  (`tests/programs/nif_deps_check`). On macOS, vix and ex_pdfium do not
+  load: their builds for macOS need frameworks of macOS. See "A Mix
+  project with NIF packages" in `docs/NIFS.md`.
+- beam.com has the NIF of picosat_elixir 0.2.3 as NIF files: native NIF
+  objects for x86_64 and aarch64 in its zip, not linked. The build option
+  `HEX_FILE_NIFS` names these packages (`HEX_FILE_NIFS=` for none).
+- On FreeBSD, OpenBSD and NetBSD, rustler_precompiled and elixir_make get
+  the shared object of Linux for x86_64: beam.com sets `TARGET_ARCH`,
+  `TARGET_OS=linux` and `TARGET_ABI=gnu` when none of them has a value.
+  Before, you set them yourself.
 - A precompiled NIF library of Linux can load another library of Linux
   with `dlopen()` and its path, and get its names with `dlsym()`
   (`libpdfium.so` of ex_pdfium). `dladdr()` finds the libraries of the

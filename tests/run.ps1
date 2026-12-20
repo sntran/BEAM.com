@@ -428,6 +428,13 @@ if (Test-Path "examples") {
     # (SQLite) for glibc and the CPU, with the shims of the C library.
     Check "beam.com" '(?m)^exqlite_check: compile and load in [0-9]+ ms: ok@@(?m)^exqlite_check: two connections of a file and its lock: ok@@(?m)^exqlite_check: the WAL mode: ok@@(?m)^exqlite_check: 50 processes at a time: ok@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "linux", (Join-Path $Dir "exqlite-linux")) -Net
     Check "beam.com" '(?m)^exqlite_check: darwin: .*: skip@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "darwin", (Join-Path $Dir "exqlite-darwin"))
+    # A Mix project with eight packages that have a NIF
+    # (tests/programs/nif_deps_check), with no custom build: the linked
+    # NIFs, the native NIF objects of picosat_elixir, and the precompiled
+    # NIF libraries of Linux of vix, rusty_csv and ex_pdfium.
+    $script:Limit = 600
+    Check "beam.com" '(?m)^nif_deps_check: esqlite: ok@@(?m)^nif_deps_check: exqlite: ok@@(?m)^nif_deps_check: bcrypt_elixir: ok@@(?m)^nif_deps_check: argon2_elixir: ok@@(?m)^nif_deps_check: picosat_elixir: ok@@(?m)^nif_deps_check: vix: ok@@(?m)^nif_deps_check: rusty_csv: ok@@(?m)^nif_deps_check: ex_pdfium: ok@@(?m)^nif_deps_check: 8 of 8 work' @("tests/programs/nif_deps_check") -Net
+    $script:Limit = 120
     # A small NIF library of Linux (tests/cosmo/so_probe.c, from build.yml)
     # for the CPU of the process: on arm64, the stubs keep x18 (the TEB).
     $soProbe = if ($arm64) { "so_probe.so" } else { "so_probe_x86_64.so" }

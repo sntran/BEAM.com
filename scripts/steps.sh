@@ -51,6 +51,15 @@
 #                    phx.gen.auth --hashing-lib argon2). The default also
 #                    serves 4.1.3, which has the same NIF code. Only with
 #                    ELIXIR=1.
+#   HEX_FILE_NIFS    The hex.pm packages whose NIFs go into the zip as native
+#                    NIF objects for both CPUs (lib/beam_com/priv/nifs/
+#                    APP-VSN), not linked: a Mix project with the package
+#                    needs no C compiler, and only a program with the
+#                    package has the NIF (default picosat_elixir;
+#                    HEX_FILE_NIFS= for none). Only packages whose NIF loads
+#                    priv/LIB, and only with ELIXIR=1. A package of
+#                    EXTRA_NIFS is linked instead. Not FILE_NIFS of the
+#                    custom builds (the NIF files of scripts/file_nifs.sh).
 #   NIFS_OMIT        The default NIFs to leave out, separated by spaces:
 #                    exqlite, bcrypt_elixir, argon2_elixir (default none).
 #   EXTRA_NIFS       More hex.pm packages whose NIFs are linked (a custom
@@ -186,6 +195,15 @@ EX_PDFIUM_SHA256=${EX_PDFIUM_SHA256:-c2497163ddc091dd0d2540dd3ac94b48c87acd42599
 # More packages whose NIFs are linked (custom builds), from the list of
 # hex_nif_recipe(): for example "picosat_elixir". Only with ELIXIR=1.
 EXTRA_NIFS=${EXTRA_NIFS:-}
+# The packages whose NIFs are native NIF objects in the zip
+# (file_nif_packages). Empty: none.
+HEX_FILE_NIFS=${HEX_FILE_NIFS-picosat_elixir}
+for p in $HEX_FILE_NIFS; do
+    case $p in
+        picosat_elixir) ;;
+        *) echo "Not a package for HEX_FILE_NIFS: $p (picosat_elixir)" >&2; exit 1 ;;
+    esac
+done
 # The libstdc++.so.6 of GCC for the NIFs of C++ (stage_libstdcxx), with
 # the SHA-256 of each package of Ubuntu. Caution: a new version needs a
 # new list of the source in scripts/libstdcxx_source.sh, for the releases.
@@ -807,6 +825,21 @@ hex_nif_packages() {
     echo $EXTRA_NIFS
 }
 
+# The packages of HEX_FILE_NIFS that hex_nif_packages() does not link: their
+# NIFs go into the zip as native NIF objects (step_bundle), which
+# beam_com_make copies into the priv directory of the package. Only with
+# ELIXIR=1.
+file_nif_packages() {
+    [ "$ELIXIR" = 1 ] || return 0
+    linked=" $(hex_nif_packages) "
+    for p in $HEX_FILE_NIFS; do
+        case $linked in
+            *" $p "*) ;;
+            *) printf '%s ' "$p" ;;
+        esac
+    done
+}
+
 # The packages of hex_nif_packages() for the WebAssembly runtime: not
 # vix (libvips uses threads, and the runtime has none), and no NIF of
 # Rust (its std has the system calls of Linux).
@@ -1161,7 +1194,7 @@ step_nifs() {
         rm -f sqlite3_nif.a .aarch64/sqlite3_nif.a
         "$AR" rcs sqlite3_nif.a sqlite3_nif.o
     fi
-    for p in $(hex_nif_packages); do
+    for p in $(hex_nif_packages) $(file_nif_packages); do
         # Its archive for each CPU: static/LIB.a and static/.aarch64/LIB.a.
         # The name in its own variable: build_vix_nif and
         # rust_nif_prepare set p.
@@ -1550,7 +1583,8 @@ step_files() {
         elixir) echo "patches/elixir" ;;
         multicall) echo "c_src/fd" ;;
         wasm_runtime) echo "wasm/erts c_src/erts_wasm c_src/wasm patches/otp patches/wamr" ;;
-        bundle) echo "src priv licenses c_src/cosmo/*.inetrc c_src/wasm/include LICENSE NOTICE" ;;
+        bundle) echo "src priv licenses c_src/cosmo/*.inetrc c_src/wasm/include LICENSE NOTICE
+                      scripts/nif_object.sh" ;;
         *) echo "step_files: no step $1" >&2
            return 1 ;;
     esac
@@ -2043,6 +2077,30 @@ stage_libstdcxx() {
     done
 }
 
+# The NIFs of HEX_FILE_NIFS (file_nif_packages), as native NIF objects for
+# both CPUs: priv/nifs/APP-VSN/LIB.x86_64.o and LIB.aarch64.o of
+# beam_com in the stage, from the archives of step_nifs
+# (scripts/nif_object.sh).
+stage_file_nifs() {
+    for p in $(file_nif_packages); do
+        # shellcheck disable=SC2046 # the version, the SHA-256 and the library
+        set -- $(hex_nif_recipe "$p")
+        sh "$ROOT/scripts/nif_object.sh" "$COSMOCC" "$3" "$HEXNIFS/static" \
+            "$STAGE/lib/beam_com/priv/nifs/$p-$1"
+    done
+}
+
+# The entries of the zip of stage_file_nifs, under
+# lib/beam_com/priv/nifs/, one on each line.
+file_nif_entries() {
+    for p in $(file_nif_packages); do
+        # shellcheck disable=SC2046 # the version, the SHA-256 and the library
+        set -- $(hex_nif_recipe "$p")
+        echo "$p-$1/$3.x86_64.o"
+        echo "$p-$1/$3.aarch64.o"
+    done
+}
+
 step_bundle() {
     log "Bundling $OUT"
     t=$(target)
@@ -2214,6 +2272,7 @@ step_bundle() {
     # (scripts/lazy_html.sh), which beam_com_make copies.
     mkdir -p "$STAGE/lib/beam_com/priv"
     cp -R "$ROOT/priv/nifs" "$STAGE/lib/beam_com/priv/"
+    stage_file_nifs
     # The warning of --allow-net=*.DOMAIN (beam_com_build:net_shared/2).
     cp "$ROOT/priv/public_suffix_list.dat" "$STAGE/lib/beam_com/priv/"
     "$ERL_TOP/bin/erlc" -o "$STAGE/lib/beam_com_script-0.1.0/ebin" \
@@ -2383,6 +2442,10 @@ step_test() {
     unzip -l "$BUILD/hashsum.com" | grep -q ' licenses/LICENSE$'
     # beam.com has the libstdc++ of GCC for the NIFs of C++, and a program
     # with no NIF of C++ does not keep it (beam_com_build:keep/3).
+    # The NIFs of HEX_FILE_NIFS, as native NIF objects for both CPUs.
+    for f in $(file_nif_entries); do
+        unzip -l "$OUT" | grep -q " lib/beam_com/priv/nifs/$f\$"
+    done
     if [ "$LIBSTDCXX" = 1 ]; then
         unzip -l "$OUT" | grep -q ' nif/x86_64/libstdc++.so.6$'
         unzip -l "$OUT" | grep -q ' nif/aarch64/libstdc++.so.6$'

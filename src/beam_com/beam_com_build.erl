@@ -1491,8 +1491,12 @@ mix_dir(Dir, Options) ->
          ok = filelib:ensure_dir(P),
          ok = file:write_file(P, D)
      end || {F, D} <- NifFiles],
+    %% A package of elixir_make with a precompiled NIF and no NIF in
+    %% beam.com: its precompiled NIF, before its code compiles (vix calls
+    %% its NIF then), as the compiler elixir_make of Mix gets it.
+    NifFiles =:= [] andalso precompiled_nif(Name, Dir, filename:join(AppTop, "priv"), Options),
     true = code:add_patha(Out),
-    Beams = try
+    {Beams, Made} = try
                 Report = case Options of
                              #{dep := true} -> [];
                              _ -> [report_warnings]
@@ -1506,8 +1510,14 @@ mix_dir(Dir, Options) ->
                  || {M, B} <- ErlBeams],
                 ExFiles = lists:append([filelib:wildcard(filename:join([Dir, P, "**", "*.ex"]))
                                         || P <- ExPaths]),
-                ErlBeams ++ beam_com_elixir:in_project(
-                              Dir, fun() -> beam_com_elixir:compile(ExFiles, Out, Dir) end)
+                ExBeams = beam_com_elixir:in_project(
+                            Dir, fun() -> beam_com_elixir:compile(ExFiles, Out, Dir) end),
+                %% The files in the priv directory of the application
+                %% after the compile: the NIF files of beam.com, the
+                %% precompiled NIF of elixir_make, and the files that the
+                %% code wrote while it compiled (the precompiled NIF that
+                %% rustler_precompiled gets, beam_com_rustler).
+                {ErlBeams ++ ExBeams, priv_files(filename:join(AppTop, "priv"))}
             after
                 code:del_path(Out),
                 file:del_dir_r(Top)
@@ -1526,17 +1536,51 @@ mix_dir(Dir, Options) ->
              {env, Get(env, [])}]
         ++ [{mod, M} || M <- [Get(mod, undefined)], M =/= undefined],
     PrivDir = filename:join(Dir, "priv"),
-    {Priv0, PrivExec} = priv_files(PrivDir),
+    {Priv0, PrivExec0} = priv_files(PrivDir),
     %% A package with NIF files in beam.com (a NIF library in
-    %% WebAssembly, or native NIF objects): its files, as the make of
-    %% beam.com copies them.
-    Priv = Priv0 ++ [F || {N, _} = F <- NifFiles, not lists:keymember(N, 1, Priv0)],
+    %% WebAssembly, or native NIF objects), or a precompiled NIF: the
+    %% files of the priv directory of the application, as the make of
+    %% beam.com copies them. A file of the source wins.
+    {MadePriv, MadeExec} = Made,
+    Priv = lists:foldl(fun({N, _} = F, Acc) ->
+                               case lists:keymember(N, 1, Acc) of
+                                   true -> Acc;
+                                   false -> Acc ++ [F]
+                               end
+                       end, Priv0, MadePriv ++ NifFiles),
+    PrivExec = lists:usort(PrivExec0 ++ [N || N <- MadeExec, not lists:keymember(N, 1, Priv0)]),
     Config = case maps:get(dep, Options, false) of
                  true -> [];
                  false -> [{"sys.config", C} || C <- [beam_com_elixir:sys_config(Dir)], C =/= none]
              end,
     #{name => Name, vsn => Vsn, props => Props, beams => Beams,
       priv => Priv, priv_exec => PrivExec, config => Config, script => false}.
+
+%% The precompiled NIF of the dependency Name (Dir: its source) into
+%% Priv, when its mix.exs has the compiler elixir_make with a precompiler,
+%% and beam.com links no NIF of the package (beam_com_elixir:
+%% precompiled_nif/2). A failure gives a warning: the module of the NIF
+%% then fails at its load, with the error of load_nif/2.
+precompiled_nif(Name, Dir, Priv, #{dep := true}) ->
+    Config = beam_com_elixir:mix_config(Dir),
+    Compilers = proplists:get_value(compilers, Config, []),
+    Linked = lists:keymember(Name, 1, beam_com_make:linked_nifs()),
+    case is_list(Compilers) andalso lists:member(elixir_make, Compilers)
+        andalso proplists:get_value(make_precompiler, Config, nil) =/= nil
+        andalso not Linked of
+        true ->
+            case beam_com_elixir:precompiled_nif(Dir, Priv) of
+                {error, Text} ->
+                    io:format(standard_error, "~ts: warning: ~p: no precompiled NIF: ~ts~n",
+                              [beam_com:name(), Name, Text]);
+                _ ->
+                    ok
+            end;
+        false ->
+            ok
+    end;
+precompiled_nif(_Name, _Dir, _Priv, _Options) ->
+    ok.
 
 app_file(Dir) ->
     Files = filelib:wildcard(filename:join([Dir, "src", "*.app.src"]))

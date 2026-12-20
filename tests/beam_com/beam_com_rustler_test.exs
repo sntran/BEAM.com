@@ -16,11 +16,14 @@ defmodule BeamComRustlerTest do
     old_force = System.get_env("RUSTLER_PRECOMPILED_FORCE_BUILD_ALL")
     old_unlinked = System.get_env("BEAM_COM_UNLINKED_NIFS")
     System.delete_env("BEAM_COM_UNLINKED_NIFS")
+    targets = ["TARGET_ARCH", "TARGET_OS", "TARGET_ABI", "RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH"]
+    old_targets = for name <- targets, do: {name, System.get_env(name)}
 
     on_exit(fn ->
       :application.unset_env(:rusty_csv, RustyCSV.Native)
       restore_env("RUSTLER_PRECOMPILED_FORCE_BUILD_ALL", old_force)
       restore_env("BEAM_COM_UNLINKED_NIFS", old_unlinked)
+      for {name, value} <- old_targets, do: restore_env(name, value)
 
       case old do
         :none -> :persistent_term.erase(:beam_com_rustler)
@@ -76,6 +79,97 @@ defmodule BeamComRustlerTest do
     test "the priv directory of beam_com stays" do
       :ok = :beam_com_rustler.force_build([])
       assert :beam_com_make.priv() == :persistent_term.get({:beam_com_rustler, :priv})
+    end
+  end
+
+  # On FreeBSD, OpenBSD and NetBSD, rustler_precompiled and elixir_make
+  # get the shared object of Linux: they have no build for such a system.
+  describe "the target of Linux on a BSD system" do
+    test "a BSD system gets the target of Linux for its CPU" do
+      for system <- ["freebsd", "openbsd", "netbsd", "freebsd14.3"] do
+        assert [
+                 {~c"TARGET_ARCH", ~c"x86_64"},
+                 {~c"TARGET_OS", ~c"linux"},
+                 {~c"TARGET_ABI", ~c"gnu"}
+               ] ==
+                 :beam_com_rustler.bsd_target(~c"x86_64-unknown-#{system}", [false, false, false])
+      end
+    end
+
+    test "another system, or a target variable with a value, gets nothing" do
+      for arch <- [~c"x86_64-pc-linux-gnu", ~c"aarch64-apple-darwin", ~c"x86_64", ~c""] do
+        assert [] == :beam_com_rustler.bsd_target(arch, [false, false, false])
+      end
+
+      values = [
+        [~c"aarch64", false, false],
+        [false, ~c"freebsd", false],
+        [false, false, ~c"musl"]
+      ]
+
+      for v <- values do
+        assert [] == :beam_com_rustler.bsd_target(~c"x86_64-unknown-freebsd", v)
+      end
+    end
+
+    test "force_build/1 sets the variables only on a BSD system" do
+      for name <- ["TARGET_ARCH", "TARGET_OS", "TARGET_ABI"], do: System.delete_env(name)
+      :ok = :beam_com_rustler.force_build([])
+      arch = :erlang.system_info(:system_architecture)
+
+      expected =
+        case :beam_com_rustler.bsd_target(arch, [false, false, false]) do
+          [] -> nil
+          _ -> "linux"
+        end
+
+      assert expected == System.get_env("TARGET_OS")
+      # A value of the person stays.
+      System.put_env("TARGET_ABI", "musl")
+      :ok = :beam_com_rustler.linux_target()
+      assert "musl" == System.get_env("TARGET_ABI")
+    end
+  end
+
+  # rustler_precompiled writes the metadata file of the module of the NIF
+  # just before it gives {:force_build, opts}: beam.com reads base_url,
+  # version, targets and nif_versions there.
+  describe "the metadata of rustler_precompiled" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      System.put_env("RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH", tmp_dir)
+      %{dir: tmp_dir}
+    end
+
+    test "metadata/1 reads the map of the module", %{dir: dir} do
+      File.write!(
+        Path.join(dir, "metadata-Elixir.Meta.Native.exs"),
+        ~s(%{base_url: {"https://example.com/v1", []}, version: "1.0.0", ) <>
+          ~s(targets: ["x86_64-unknown-linux-gnu"], nif_versions: ["2.16"]}\n)
+      )
+
+      assert %{base_url: {"https://example.com/v1", []}, version: "1.0.0"} =
+               :beam_com_rustler.metadata(Meta.Native)
+    end
+
+    test "no file, a bad file, or a file with no map gives none", %{dir: dir} do
+      assert :none == :beam_com_rustler.metadata(Absent.Native)
+      File.write!(Path.join(dir, "metadata-Elixir.Bad.Native.exs"), "%{base_url: ")
+      assert :none == :beam_com_rustler.metadata(Bad.Native)
+      File.write!(Path.join(dir, "metadata-Elixir.List.Native.exs"), "[1, 2]")
+      assert :none == :beam_com_rustler.metadata(List.Native)
+    end
+
+    test "precompiled/2 gives none with no RustlerPrecompiled", %{dir: dir} do
+      File.write!(
+        Path.join(dir, "metadata-Elixir.Meta.Native.exs"),
+        ~s(%{base_url: {"https://example.com/v1", []}, version: "1.0.0"}\n)
+      )
+
+      # The test project has no rustler_precompiled.
+      refute Code.ensure_loaded?(RustlerPrecompiled)
+      assert :none == :beam_com_rustler.precompiled(Meta.Native, otp_app: :meta, crate: "meta")
     end
   end
 

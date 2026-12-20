@@ -11,7 +11,7 @@
 -module(beam_com_elixir).
 
 -export([available/0, script/1, is_mix/1, mix_project/1, mix_config/1, in_project/2,
-         compile/3, sys_config/1]).
+         compile/3, sys_config/1, precompiled_nif/2]).
 
 -ifdef(TEST).
 -export([mix_deps/1]).
@@ -146,6 +146,67 @@ compile_mix_exs(File) ->
     catch Class:Reason:Stack ->
             throw({error, "~ts: ~ts", [File, 'Elixir.Exception':format(Class, Reason, Stack)]})
     end.
+
+%% The precompiled NIF of the package of Dir, as the compiler elixir_make
+%% of Mix gets it: the package has make_precompiler (elixir_make 0.7 and
+%% later) in its mix.exs. The builder of a plain Mix project runs no
+%% compiler of Mix, so it calls the public functions of
+%% ElixirMake.Artefact: the URL of the file of the current target and of
+%% the NIF version, the download (or the file of the cache of
+%% elixir_make), and the check of the SHA-256 of checksum.exs of the
+%% package, which is in Dir. The files go into Priv, the priv directory
+%% of the application. On a BSD system, the target is the target of Linux
+%% (beam_com_rustler:linux_target/0). ok, none (no precompiled NIF), or
+%% {error, Text}.
+precompiled_nif(Dir, Priv) ->
+    with_project(Dir, fun(_File, _Project) ->
+                              in_dir(Dir, fun() -> precompiled_nif(Priv) end)
+                      end).
+
+precompiled_nif(Priv) ->
+    Config = 'Elixir.Mix.Project':config(),
+    case proplists:get_value(make_precompiler, Config) of
+        {_Type, Precompiler} when is_atom(Precompiler), Precompiler =/= nil ->
+            {ok, _} = application:ensure_all_started([inets, ssl, crypto]),
+            ok = beam_com_rustler:linux_target(),
+            Artefact = 'Elixir.ElixirMake.Artefact',
+            Nif = list_to_binary(erlang:system_info(nif_version)),
+            try Artefact:current_target_url(Config, Precompiler, Nif) of
+                {ok, Target, NifToUse, Url} ->
+                    Archive = Artefact:archive_path(Config, Target, NifToUse),
+                    Got = case filelib:is_regular(Archive) of
+                              true -> ok;
+                              false ->
+                                  case Artefact:download(Config, Url) of
+                                      {ok, Data} ->
+                                          ok = filelib:ensure_dir(Archive),
+                                          file:write_file(Archive, Data);
+                                      {error, R} ->
+                                          {error, R}
+                                  end
+                          end,
+                    case Got of
+                        ok ->
+                            case Artefact:verify_and_decompress(Archive, unicode:characters_to_binary(Priv)) of
+                                ok -> ok;
+                                {error, R2} -> {error, text(R2)}
+                            end;
+                        {error, R3} ->
+                            {error, text(R3)}
+                    end;
+                {error, R4} ->
+                    {error, text(R4)}
+            catch
+                error:undef:_ ->
+                    {error, <<"the elixir_make of the project has no ElixirMake.Artefact">>}
+            end;
+        _ ->
+            none
+    end.
+
+text(R) when is_binary(R) -> R;
+text(R) when is_list(R) -> unicode:characters_to_binary(R);
+text(R) -> 'Elixir.Kernel':inspect(R).
 
 %% Fun() with Dir as the current directory, as Mix.Project.in_project/4
 %% runs the mix.exs of a dependency: a mix.exs can read a file of its

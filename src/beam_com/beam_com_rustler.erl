@@ -12,15 +12,28 @@
 %%     application env force_build_all: use RustlerPrecompiled reads that
 %%     key with Application.compile_env/3, and a release whose sys.config
 %%     does not set it then stops at boot. A value from the variable (the
-%%     default of compile_env/3) is not recorded.
+%%     default of compile_env/3) is not recorded. On FreeBSD, OpenBSD and
+%%     NetBSD, it also sets the target of Linux for the precompiled NIFs
+%%     (linux_target/0).
 %%   - Without the package rustler, the module Rustler of beam.com
 %%     ('Elixir.Rustler') gives the module of the NIF an on_load function
-%%     that loads the linked NIF (using/1 and config/2). This function
+%%     that loads the linked NIF (using/1 and config/3). This function
 %%     calls no module of beam.com: a program or a release of Mix has
-%%     none. For a crate that is not linked, the compilation stops with
-%%     an error. With BEAM_COM_UNLINKED_NIFS=stub, the module compiles
-%%     with no on_load function, and each function of the NIF fails at
-%%     its first call (erlang:nif_error/1 of the module).
+%%     none.
+%%   - A crate of rustler_precompiled that is not linked and has no
+%%     native NIF objects in beam.com: config/2 gets the precompiled NIF
+%%     as rustler_precompiled does with no force_build. The options of
+%%     "use RustlerPrecompiled" that it does not give to "use Rustler"
+%%     (base_url, version, targets, nif_versions) come from the metadata
+%%     file that it writes just before (precompiled/2). The checksums
+%%     come from the checksum file of the package. The file goes into
+%%     priv/native of the package, and the on_load function loads it:
+%%     beam.com loads a shared object of Linux, or a dylib on macOS
+%%     (docs/NIFS.md). For another crate that is not linked (a crate of
+%%     Rustler alone), the compilation stops with an error. With
+%%     BEAM_COM_UNLINKED_NIFS=stub, the module compiles with no on_load
+%%     function, and each function of the NIF fails at its first call
+%%     (erlang:nif_error/1 of the module).
 %%   - A crate with native NIF objects in beam.com (beam_com_make:
 %%     file_nifs/0, priv/nifs/APP-VSN/native/libCRATE.ARCH.o): config/2
 %%     copies the files into the priv directory of the package, when they
@@ -35,10 +48,10 @@
 %%     too: config :APP, MODULE, skip_compilation?: true.
 -module(beam_com_rustler).
 
--export([force_build/1, config/2, using/1]).
+-export([force_build/1, config/2, using/1, linux_target/0]).
 
 -ifdef(TEST).
--export([linked/1, check/3, unlinked/0]).
+-export([linked/1, check/3, unlinked/0, bsd_target/2, metadata/1, precompiled/2]).
 -endif.
 
 %% The environment variable of rustler_precompiled that forces the build
@@ -64,6 +77,7 @@ force_build(Nifs) ->
     persistent_term:put(?MODULE, Nifs),
     persistent_term:put({?MODULE, priv}, beam_com_make:priv()),
     os:putenv(?FORCE_BUILD_ALL, "true"),
+    linux_target(),
     lists:foreach(
       fun({App, Module, _Crate, _Vsn}) ->
               Old = case application:get_env(App, Module) of
@@ -73,6 +87,34 @@ force_build(Nifs) ->
               New = [{'skip_compilation?', true} | proplists:delete('skip_compilation?', Old)],
               application:set_env(App, Module, New, [{persistent, true}])
       end, linked(Nifs)).
+
+%% On FreeBSD, OpenBSD and NetBSD: set the target of Linux for the
+%% precompiled NIFs, in the environment variables TARGET_ARCH, TARGET_OS
+%% and TARGET_ABI. rustler_precompiled and the cc_precompiler of
+%% elixir_make read them. These packages have no build for such a system,
+%% and beam.com loads the shared objects of Linux there (docs/NIFS.md).
+%% No change on another system, or when one of the variables has a value.
+linux_target() ->
+    Values = [os:getenv(V) || V <- ["TARGET_ARCH", "TARGET_OS", "TARGET_ABI"]],
+    [os:putenv(Name, Value)
+     || {Name, Value} <- bsd_target(erlang:system_info(system_architecture), Values)],
+    ok.
+
+%% The variables of linux_target/0 for the system architecture Arch and
+%% the values of the three variables: [{Name, Value}].
+bsd_target(Arch, [false, false, false]) ->
+    case string:split(Arch, "-", all) of
+        [Cpu, _Vendor, System | _] ->
+            case lists:any(fun(Bsd) -> lists:prefix(Bsd, System) end,
+                           ["freebsd", "openbsd", "netbsd"]) of
+                true -> [{"TARGET_ARCH", Cpu}, {"TARGET_OS", "linux"}, {"TARGET_ABI", "gnu"}];
+                false -> []
+            end;
+        _ ->
+            []
+    end;
+bsd_target(_Arch, _Values) ->
+    [].
 
 %% The crates of ?CRATES that are linked: [{App, Module, Crate, Vsn}].
 linked(Nifs) ->
@@ -101,10 +143,12 @@ using(Opts) ->
     {'__block__', [], [{'=', [], [{beam_com_rustler_opts, [], nil}, Opts]} | Body]}.
 
 %% At the compilation of the module of the NIF: {Path, LoadData}, the
-%% arguments of load_nif/2 (LoadData quoted). For a crate that is not
-%% linked: an error (a RuntimeError of Elixir), or stub with
-%% BEAM_COM_UNLINKED_NIFS=stub (and a warning). ERTS finds the static NIF
-%% by the name of the module, and does not open the file Path.
+%% arguments of load_nif/2 (LoadData quoted). For a crate of
+%% rustler_precompiled that is not linked: the precompiled NIF
+%% (precompiled/2). For another crate that is not linked: an error (a
+%% RuntimeError of Elixir), or stub with BEAM_COM_UNLINKED_NIFS=stub (and
+%% a warning). ERTS finds the static NIF by the name of the module, and
+%% does not open the file Path.
 config(Module, Opts) when is_list(Opts) ->
     App = proplists:get_value(otp_app, Opts),
     Crate = name(proplists:get_value(crate, Opts, App)),
@@ -114,6 +158,18 @@ config(Module, Opts) when is_list(Opts) ->
     Objects = [C || {A, _, _, _} = C <- linked(beam_com_make:file_nifs(Priv)),
                     not lists:keymember(A, 1, Linked)],
     Version = dep_version(App),
+    Known = lists:keymember(Crate, 3, Linked ++ Objects),
+    case Known orelse precompiled(Module, Opts) of
+        {ok, Path, LoadData} ->
+            {Path, LoadData};
+        {error, Text} ->
+            erlang:error('Elixir.RuntimeError':exception(
+                           iolist_to_binary(['Elixir.Kernel':inspect(Module), ": ", Text])));
+        _ ->
+            config(Module, Opts, App, Crate, Linked, Objects, Priv, Version)
+    end.
+
+config(Module, Opts, App, Crate, Linked, Objects, Priv, Version) ->
     case check(Crate, Linked ++ Objects, Version) of
         ok ->
             LoadData = case proplists:get_value(load_data_fun, Opts) of
@@ -149,6 +205,72 @@ config(Module, Opts) when is_list(Opts) ->
                                       "function of the NIF fails at its first call, set "
                                       ?UNLINKED "=stub"])))
             end
+    end.
+
+%% The precompiled NIF of a crate of rustler_precompiled:
+%% RustlerPrecompiled.__using__/2 with force_build false, the options of
+%% "use Rustler" (Opts), and base_url, version, targets and nif_versions
+%% of the metadata file of the module (metadata/1). It gets the file of
+%% the current target from base_url, checks it with the checksum file of
+%% the package, and extracts it into priv/native of the application.
+%% {ok, Path, LoadData} (quoted, Path at the load: code:priv_dir/1),
+%% {error, Text}, or none (no metadata: not rustler_precompiled).
+precompiled(Module, Opts) ->
+    case code:is_loaded('Elixir.RustlerPrecompiled') =/= false
+        andalso metadata(Module) of
+        #{base_url := _, version := _} = Meta ->
+            Keys = [base_url, version, targets, nif_versions],
+            Extra = [{K, V} || K <- Keys, #{K := V} <- [Meta], V =/= nil],
+            Opts1 = lists:keystore(force_build, 1, Opts ++ Extra, {force_build, false}),
+            precompiled_using(Module, Opts1);
+        _ ->
+            none
+    end.
+
+%% The metadata file of rustler_precompiled for Module (its private
+%% metadata_file/1): metadata-MODULE.exs in the user cache of
+%% rustler_precompiled, or in RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH.
+metadata(Module) ->
+    Dir = case os:getenv("RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH") of
+              Global when is_list(Global) -> Global;
+              false ->
+                  Os = case os:getenv("MIX_XDG") of
+                           false -> #{};
+                           _ -> #{os => linux}
+                       end,
+                  filename:basedir(user_cache, "rustler_precompiled/metadata", Os)
+          end,
+    File = filename:join(Dir, "metadata-" ++ atom_to_list(Module) ++ ".exs"),
+    case file:read_file(File) of
+        {ok, Text} ->
+            try 'Elixir.Code':eval_string(Text) of
+                {#{} = Map, _} -> Map;
+                _ -> none
+            catch
+                _:_ -> none
+            end;
+        {error, _} ->
+            none
+    end.
+
+precompiled_using(Module, Opts1) ->
+    case 'Elixir.RustlerPrecompiled':'__using__'(Module, Opts1) of
+        {ok, #{load_from := {App, Rel}} = Config} ->
+            LoadData = case maps:get(load_data_fun, Config, nil) of
+                           {M, F} when is_atom(M), is_atom(F) -> {{'.', [], [M, F]}, [], []};
+                           _ -> 'Elixir.Macro':escape(maps:get(load_data, Config, 0))
+                       end,
+            Native = case unicode:characters_to_list(Rel) of
+                         "priv/" ++ R -> R;
+                         R -> R
+                     end,
+            %% :filename.join(:code.priv_dir(App), Native), at the load.
+            {ok, {{'.', [], [filename, join]}, [],
+                  [{{'.', [], [code, priv_dir]}, [], [App]}, Native]}, LoadData};
+        {error, Message} ->
+            {error, unicode:characters_to_binary(io_lib:format("~ts", [Message]))};
+        {force_build, _} ->
+            none
     end.
 
 %% The native NIF objects of App in beam.com, in the priv directory of App

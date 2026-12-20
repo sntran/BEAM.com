@@ -44,6 +44,71 @@ How you make the `.wasm` file is your choice: any C compiler for
 of `beam.com` can also link the NIF as a static NIF (see "Custom builds"
 in [`BUILDING.md`](BUILDING.md)).
 
+## A Mix project with NIF packages
+
+`beam.com DIR` runs the Mix project of `DIR`, and
+`beam.com DIR -o OUTPUT` makes a program of it. Each package with a NIF
+gets its NIF in one of these ways, with no custom build of `beam.com`:
+
+- A NIF that is linked into `beam.com`: ERTS finds the static NIF.
+  `beam.com --version` gives them after "Linked NIFs" (esqlite, exqlite,
+  bcrypt_elixir and argon2_elixir in a release). The version of the
+  package must be a version that the line gives.
+- The NIF files of `beam.com`: native NIF objects of the package in the
+  zip of `beam.com` (below). `beam.com --version` gives them after "NIF
+  files" (picosat_elixir in a release).
+- A precompiled NIF library of the package: `beam.com` gets the file of
+  the computer, as the package gets it with the usual Mix, and loads it
+  (see "Precompiled NIF libraries of Linux" and "Precompiled NIF
+  libraries of macOS" below):
+  - rustler_precompiled (rusty_csv, ex_pdfium): the module `Rustler` of
+    `beam.com` calls `RustlerPrecompiled` again with `force_build`
+    false. The URL, the version and the targets come from the metadata
+    file that rustler_precompiled writes in its cache
+    (`beam_com_rustler:precompiled/2`).
+  - elixir_make with a precompiler (vix, with the cc_precompiler): the
+    builder of a plain Mix project runs no compiler of Mix, so it calls
+    the public functions of `ElixirMake.Artefact`
+    (`beam_com_elixir:precompiled_nif/2`).
+
+  Each file comes from the release of the package, with the checksum
+  file of the package, and goes into the cache of that package. On
+  FreeBSD, OpenBSD and NetBSD, the packages have no build for the
+  system: `beam.com` sets `TARGET_ARCH`, `TARGET_OS=linux` and
+  `TARGET_ABI=gnu`, and they get the shared object of Linux. A value
+  that you give to one of these variables stays.
+
+`tests/programs/nif_deps_check` is a Mix project with eight such
+packages. CI runs it on each system:
+
+| System | Packages that work |
+| --- | --- |
+| Linux, x86_64 and aarch64 | all 8 |
+| Windows, x86_64 and ARM64 | all 8 |
+| FreeBSD, OpenBSD, NetBSD (x86_64) | all 8 |
+| macOS | 6: not vix and ex_pdfium |
+
+On macOS, the builds of vix and ex_pdfium for macOS need frameworks of
+macOS (AppKit, CoreFoundation, CoreGraphics) and `libc++`. The loader
+of dylibs loads only a dylib that needs `libSystem` and `libiconv`, so
+these two NIFs do not load. The module of the NIF then fails at its
+load, and each function of the NIF raises `UndefinedFunctionError`.
+
+The limits:
+
+- A program of `beam.com DIR -o OUTPUT` has the precompiled file of the
+  computer that made it. A shared object of Linux for x86_64 loads on
+  each x86_64 system, and not on aarch64. A dylib of macOS loads only on
+  macOS with the same CPU. Elsewhere, the module of that NIF fails at its
+  load. The linked NIFs and the NIF files work on each CPU and system.
+  Make the program on a computer with the CPU and the system of the
+  computers that run it, or run `beam.com DIR` on each computer.
+- A package of Rustler with no rustler_precompiled, or of elixir_make
+  with no precompiler, needs a compiler of the system. `beam.com` does
+  not compile its code: the compilation of a crate of Rustler stops with
+  an error (`BEAM_COM_UNLINKED_NIFS=stub` compiles the module with no
+  NIF).
+
 ## Native NIF objects
 
 A native NIF object is the NIF as `cosmocc` compiles it, with no link:
@@ -184,7 +249,9 @@ The directory `lib/beam_com/priv/nifs/APP-VSN` of the zip of `beam.com`
 holds files of the priv directory of the package `APP` of version
 `VSN`: a NIF library in WebAssembly (lazy_html), or native NIF objects.
 For example, `nifs/vix-0.44.0/vix.x86_64.o` and
-`nifs/rusty_csv-0.5.0/native/librustycsv.x86_64.o`. `beam.com --version`
+`nifs/rusty_csv-0.5.0/native/librustycsv.x86_64.o`. A release of
+`beam.com` has the native NIF objects of picosat_elixir 0.2.3 (the build
+option `HEX_FILE_NIFS` of [`BUILDING.md`](BUILDING.md)). `beam.com --version`
 names these packages ("NIF files"). The list comes from the directory,
 so a `beam.com` with more files in its zip needs no other build:
 
@@ -624,10 +691,10 @@ The limits:
   the computer: they read `erlang:system_info(system_architecture)` (O28
   of [`UPSTREAM.md`](UPSTREAM.md)). On Linux and on Windows, that is the
   shared object of Linux. On macOS, it is the dylib of macOS (below). On
-  the BSD systems, it is a file of that system, which does not load. On
-  a BSD system, set `TARGET_ARCH=x86_64`, `TARGET_OS=linux` and
-  `TARGET_ABI=gnu` in the environment of `mix compile`: both packages
-  then get the shared object of Linux for x86_64.
+  the BSD systems, these packages have no file of the system, so
+  `beam.com` sets `TARGET_ARCH`, `TARGET_OS=linux` and `TARGET_ABI=gnu`
+  for them ("A Mix project with NIF packages", above): they get the
+  shared object of Linux for x86_64.
 - On Windows on ARM64, the native aarch64 half gets the file of Linux for
   aarch64, and it loads it. With `BEAM_COM_NATIVE=0`, the x86_64 half
   runs under the emulation of Windows, and it loads the file of Linux for

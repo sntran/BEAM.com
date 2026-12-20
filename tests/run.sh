@@ -807,6 +807,26 @@ if [ -d examples ]; then
                 tests/programs/exqlite_check.erl -- "$sq" "$dir/exqlite-$sq"
         fi
     done
+    # A Mix project with eight packages that have a NIF
+    # (tests/programs/nif_deps_check), with no custom build: the linked
+    # NIFs, the native NIF objects of picosat_elixir, and the precompiled
+    # NIF libraries of vix, rusty_csv and ex_pdfium. On macOS, the builds
+    # of vix and ex_pdfium need frameworks of macOS, which the loader of
+    # dylibs does not load (docs/NIFS.md).
+    nif_deps='^nif_deps_check: esqlite: ok$@@^nif_deps_check: exqlite: ok$@@^nif_deps_check: bcrypt_elixir: ok$@@^nif_deps_check: argon2_elixir: ok$@@^nif_deps_check: picosat_elixir: ok$@@^nif_deps_check: rusty_csv: ok$'
+    case $os-$(uname -m) in
+    darwin-*) nif_deps="$nif_deps@@^nif_deps_check: 6 of 8 work\$" ;;
+    *-amd64|*-x86_64|linux-aarch64|linux-arm64)
+        nif_deps="$nif_deps@@^nif_deps_check: vix: ok\$@@^nif_deps_check: ex_pdfium: ok\$@@^nif_deps_check: 8 of 8 work\$"
+        ;;
+    *) nif_deps= ;;
+    esac
+    if [ -n "$nif_deps" ]; then
+        limit_saved=$limit
+        limit=600
+        net_check beam.com "$nif_deps" tests/programs/nif_deps_check
+        limit=$limit_saved
+    fi
     # Short timers (C67). No limit here: OpenBSD and NetBSD have a timer
     # of 10 ms. tests/run.ps1 gives a limit on Windows.
     check beam.com '^timer_check: ok$' tests/programs/timer_check.erl
