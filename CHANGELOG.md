@@ -97,6 +97,13 @@ notes of its release.
     `random_r()`, gettext, the device numbers, and names that fail as on
     a Linux without them (`inotify_*`, the extended attributes,
     `res_nquery()`).
+- A precompiled NIF library of Linux can load another library of Linux
+  with `dlopen()` and its path, and get its names with `dlsym()`
+  (`libpdfium.so` of ex_pdfium). `dladdr()` finds the libraries of the
+  loader. Each function of the `pthread_attr_t` of glibc has a shim,
+  also in the Rust objects: before, a function with no shim changed the
+  attributes, and glib (vix) stopped the program. `recvmmsg()` and
+  `sendmmsg()` fail with `ENOSYS`.
 - On Windows on ARM64, no instruction of beam.com runs with a value of a
   library in `x18`, so a signal always finds the TEB there. The
   personality routine of a library (in a slot or not), the callback of

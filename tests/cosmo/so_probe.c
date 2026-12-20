@@ -51,6 +51,11 @@
  *                   signals back; _setjmp() and longjmp() do not
  *   deps()          12: the libraries that this library needs, in its
  *                   folder (tests/cosmo/so_probe_dep.c)
+ *   dl()            7: dladdr() of this library and of a library that it
+ *                   needs, dlopen() of that library by its path (also
+ *                   with RTLD_NOLOAD), dlsym() of its names and of the
+ *                   names of its library, dlerror() after a failure, and
+ *                   dlopen(NULL) with the functions enif_* of the program
  */
 /* The compiler of cosmocc has no headers for Linux: the types come from
  * the compiler. */
@@ -766,6 +771,100 @@ static term deps(env_t *env, int argc, const term *argv)
     RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
+/* The functions of libdl, and the Dl_info of glibc and musl. */
+void *dlopen(const char *, int);
+void *dlsym(void *, const char *);
+char *dlerror(void);
+struct dl_info {
+    const char *fname;
+    void *fbase;
+    const char *sname;
+    void *saddr;
+};
+int dladdr(const void *, struct dl_info *);
+#define RTLD_NOW 2
+#define RTLD_NOLOAD 4
+#if defined(__x86_64__)
+#define SO_SFX "_x86_64"
+#else
+#define SO_SFX ""
+#endif
+
+static int ends_with(const char *s, const char *end)
+{
+    size_t n = 0, m = 0;
+    while (s[n])
+        n++;
+    while (end[m])
+        m++;
+    if (n < m)
+        return 0;
+    for (; m > 0; m--, n--)
+        if (s[n - 1] != end[m - 1])
+            return 0;
+    return 1;
+}
+
+/* The path of the library NAME in the folder of FILE, as the loader
+ * makes it for a library that a library needs: the folder, "/" and NAME. */
+static void in_folder(char *out, size_t size, const char *file, const char *name)
+{
+    size_t i, sep = 0;
+    int found = 0;
+    for (i = 0; file[i]; i++)
+        if (file[i] == '/' || file[i] == '\\')
+            sep = i, found = 1;
+    if (found)
+        snprintf(out, size, "%.*s/%s", (int)sep, file, name);
+    else
+        snprintf(out, size, "./%s", name);
+}
+
+static term dl(env_t *env, int argc, const term *argv)
+{
+    struct dl_info info;
+    char path[4096];
+    void *h = NULL, *self;
+    int ok = 0, (*add)(int, int) = NULL, (*mul)(int, int) = NULL;
+    (void)argc, (void)argv;
+    /* dladdr() of a function of this library: its path and its base. */
+    if (dladdr((const void *)deps, &info) && info.fname && info.fbase &&
+        ends_with(info.fname, "so_probe" SO_SFX ".so")) {
+        ok++;
+        in_folder(path, sizeof(path), info.fname, "libso_probe_dep" SO_SFX ".so");
+        /* dlopen() of the library that this library needs: the same
+         * library, once for each path. */
+        h = dlopen(path, RTLD_NOW);
+        if (h && dlopen(path, RTLD_NOW | RTLD_NOLOAD) == h)
+            ok++;
+    }
+    /* dlsym() of a name of the library, and of a name of its library. */
+    if (h) {
+        add = (int (*)(int, int))dlsym(h, "dep_add");
+        mul = (int (*)(int, int))dlsym(h, "dep2_mul");
+    }
+    if (add && add(40, 2) == 42 && mul && mul(6, 7) == 42)
+        ok++;
+    /* dladdr() of a function of that library. */
+    if (add && dladdr((const void *)add, &info) && info.fname &&
+        ends_with(info.fname, "libso_probe_dep" SO_SFX ".so"))
+        ok++;
+    /* A name that is not there: NULL, and dlerror() one time. */
+    if (h && !dlsym(h, "dep_none") && dlerror() && !dlerror())
+        ok++;
+    /* A file that is not there, and a name with no slash: NULL, and an
+     * error. */
+    in_folder(path, sizeof(path), "x/so_probe.so", "libso_probe_none.so");
+    if (!dlopen(path, RTLD_NOW) && dlerror() && !dlopen("libso_probe_none.so", RTLD_NOW) &&
+        dlerror())
+        ok++;
+    /* dlopen(NULL): the program, with the functions enif_* only. */
+    self = dlopen(NULL, RTLD_NOW);
+    if (self && dlsym(self, "enif_make_int") && !dlsym(self, "dep_add"))
+        ok++;
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
 /* ErlNifFunc and ErlNifEntry of erl_nif.h, NIF 2.16. */
 struct func {
     const char *name;
@@ -780,7 +879,7 @@ static struct func funcs[] = {
     { "enif_thread", 1, enif_thread, 0 }, { "jump", 0, jump, 0 },
     { "sig", 0, sig, 0 },           { "walk", 1, walk, 0 },
     { "unwind", 0, unwind, 0 },     { "mask", 0, mask, 0 },
-    { "deps", 0, deps, 0 },
+    { "deps", 0, deps, 0 },         { "dl", 0, dl, 0 },
 };
 static struct {
     int major, minor;

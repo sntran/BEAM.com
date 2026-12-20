@@ -1250,13 +1250,13 @@ static int bcn_glibc_initstate_r(unsigned seed, char *arg, size_t n, struct bcn_
     return 0;
 }
 
-/* dladdr(): the address is in no library that the loader knows, as
- * dl_iterate_phdr() of the program does not list the libraries. 0 is the
- * failure of glibc, and the callers (backtraces) go on without a name. */
+/* dladdr(): the path of the library of the address (bcn_so_dladdr()),
+ * with no name of a symbol. 0 for another address, the failure of glibc:
+ * the callers (backtraces) go on without a name. ex_pdfium finds its
+ * folder, and its libpdfium.so, with it. */
 static int bcn_glibc_dladdr(const void *addr, void *info)
 {
-    (void)addr, (void)info;
-    return 0;
+    return bcn_so_dladdr(addr, (struct bcn_dl_info *)info);
 }
 
 /* lutimes(): utimensat() of the link, with the struct timeval of Linux. */
@@ -1425,6 +1425,7 @@ static const struct {
     { "__libc_current_sigrtmax", (void *)bcn_glibc_sigrtmax },
     { "__libc_current_sigrtmin", (void *)bcn_glibc_sigrtmin },
     { "__libc_single_threaded", (void *)&bcn_glibc_single_threaded },
+    { "__mbrlen", (void *)mbrlen },
     { "__mbsnrtowcs_chk", (void *)bcn_glibc_mbsnrtowcs_chk },
     { "__mbsrtowcs_chk", (void *)bcn_glibc_mbsrtowcs_chk },
     { "__newlocale", (void *)bcn_glibc_newlocale },
@@ -1540,6 +1541,7 @@ static const struct {
     { "readdir64", (void *)readdir },
     { "recv", (void *)bcn_glibc_recv },
     { "recvfrom", (void *)bcn_glibc_recvfrom },
+    { "recvmmsg", (void *)bcn_glibc_enosys },
     { "removexattr", (void *)bcn_glibc_enotsup },
     { "renameat", (void *)bcn_glibc_renameat },
     { "sem_destroy", (void *)bcn_glibc_sem_destroy },
@@ -1551,6 +1553,7 @@ static const struct {
     { "sem_wait", (void *)bcn_glibc_sem_wait },
     { "send", (void *)bcn_glibc_send },
     { "sendfile64", (void *)sendfile },
+    { "sendmmsg", (void *)bcn_glibc_enosys },
     { "sendto", (void *)bcn_glibc_sendto },
     { "setrlimit", (void *)bcn_glibc_setrlimit },
     { "setrlimit64", (void *)bcn_glibc_setrlimit },

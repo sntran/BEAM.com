@@ -424,6 +424,13 @@ of the library into the C library goes to `beam.com`.
   unique name of GCC (`STB_GNU_UNIQUE`, for example a static member of a
   template) is one object: the copy of a library that the library needs
   wins over its own copy.
+- A library can load another shared object of Linux with `dlopen()` and
+  the path of the file, and get its names with `dlsym()`: ex_pdfium
+  loads the `libpdfium.so` of its folder so. The loader loads the file as
+  a library that a library needs, once for each path, and `dlclose()`
+  does nothing. `dlopen()` of a name with no slash fails, and
+  `dlerror()` gives the reason. `dlopen(NULL)` gives the program, whose
+  `dlsym()` gives only the `enif_*` functions.
 - `beam.com` has the `libstdc++.so.6` of GCC 16.2 for each CPU, in
   `nif/x86_64/` and `nif/aarch64/` of its zip: the libraries of the
   Ubuntu packages `libstdc++6-amd64-cross` and `libstdc++6-arm64-cross`
@@ -510,7 +517,8 @@ of the library into the C library goes to `beam.com`.
     it is. `getservbyname_r()` finds no service. `res_ninit()`,
     `res_nquery()` and `dn_expand()` fail, so glib finds no SRV or MX
     record. The extended attributes fail with `ENOTSUP`.
-    `backtrace()` gives no frames, and `dladdr()` finds no library.
+    `backtrace()` gives no frames. `dladdr()` finds only the libraries
+    of the loader.
     `pthread_setattr_default_np()` does nothing.
 - A NIF of C needs more of the C library. Shims give it `fcntl()` with
   the commands and the locks of Linux, the mutex types of Linux,

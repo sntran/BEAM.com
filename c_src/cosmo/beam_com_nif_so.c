@@ -143,12 +143,39 @@ size_t bcn_strlcat(char *, const char *, size_t) __asm__("strlcat");
 static bcn_lookup_fn bcn_so_lookup;
 static char bcn_so_self; /* the handle of dlopen(NULL) */
 
-/* dlopen(NULL) and dlsym() for the functions enif_* (the NIFs of
- * Rustler find them with dlsym()). RTLD_DEFAULT is 0 in musl and glibc. */
+/* The lock of the loads of libraries: load_nif/2 (load_once() of
+ * beam_com_nif.c) and dlopen(). It is recursive: a constructor can call
+ * dlopen() while its library loads. */
+static pthread_mutex_t bcn_so_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+
+/* The error of the last failed dl function of this thread, for
+ * dlerror(). */
+static _Thread_local char bcn_dl_error[600];
+static _Thread_local int bcn_dl_error_set;
+
+static void *bcn_dl_fail(const char *fmt, ...)
+{
+    va_list va;
+    va_start(va, fmt);
+    vsnprintf(bcn_dl_error, sizeof(bcn_dl_error), fmt, va);
+    va_end(va);
+    bcn_dl_error_set = 1;
+    return NULL;
+}
+
+static void *bcn_so_dlopen_file(const char *path, int flags);
+static int bcn_so_dl_handle(void *h);
+struct bcn_dl_info;
+static int bcn_so_dladdr(const void *addr, struct bcn_dl_info *info);
+
+/* dlopen(), dlsym() and dlerror() of a library. dlopen(NULL) gives the
+ * program, whose dlsym() gives the functions enif_* (the NIFs of Rustler
+ * find them with dlsym()). RTLD_DEFAULT is 0 in musl and glibc.
+ * dlopen(PATH) loads a shared object of Linux with this loader
+ * (bcn_so_dlopen_file()): libpdfium.so of ex_pdfium, for example. */
 static void *bcn_so_dlopen(const char *path, int flags)
 {
-    (void)flags;
-    return path ? NULL : &bcn_so_self;
+    return path ? bcn_so_dlopen_file(path, flags) : &bcn_so_self;
 }
 
 #if defined(__aarch64__)
@@ -162,6 +189,24 @@ static void *so_enter(void *target);
 
 static void *bcn_so_dlsym(void *h, const char *name)
 {
+    /* A library of dlopen(): its names, then the names of the libraries
+     * that it needs. Its functions run with the registers of the
+     * library, so they need no stub. */
+    if (h && h != &bcn_so_self && h != (void *)-1) {
+        struct bcn_module *m = h;
+        size_t i;
+        void *a;
+        if (!name || !bcn_so_dl_handle(h))
+            return bcn_dl_fail("dlsym: the handle is not a library of dlopen()");
+        if ((a = bcn_symbol(m, name)))
+            return a;
+        for (i = 0; i < m->ndeps; i++)
+            if (m->deps[i] && (a = bcn_symbol(m->deps[i], name)))
+                return a;
+        return bcn_dl_fail("undefined symbol: %.200s", name);
+    }
+    /* The program (dlopen(NULL), or RTLD_DEFAULT): the functions enif_*.
+     * RTLD_NEXT (-1) gives nothing. */
     if ((h && h != &bcn_so_self) || !name || strncmp(name, "enif_", 5) || !bcn_so_lookup)
         return NULL;
 #if defined(__aarch64__)
@@ -176,7 +221,10 @@ static void *bcn_so_dlsym(void *h, const char *name)
 
 static char *bcn_so_dlerror(void)
 {
-    return NULL;
+    if (!bcn_dl_error_set)
+        return NULL;
+    bcn_dl_error_set = 0;
+    return bcn_dl_error;
 }
 
 static int bcn_so_dlclose(void *h)
@@ -1083,10 +1131,25 @@ static const struct {
     { "openat64", (void *)beam_rs_openat },
     { "poll", (void *)bcn_so_poll },
     { "pread64", (void *)pread },
+    /* Each function of pthread_attr_t: the pthread_attr_t of a library
+     * holds the address of one of Cosmopolitan (beam_rs_pthread_attr_init). */
     { "pthread_attr_destroy", (void *)beam_rs_pthread_attr_destroy },
+    { "pthread_attr_getdetachstate", (void *)beam_rs_pthread_attr_getdetachstate },
     { "pthread_attr_getguardsize", (void *)beam_rs_pthread_attr_getguardsize },
+    { "pthread_attr_getinheritsched", (void *)beam_rs_pthread_attr_getinheritsched },
+    { "pthread_attr_getschedparam", (void *)beam_rs_pthread_attr_getschedparam },
+    { "pthread_attr_getschedpolicy", (void *)beam_rs_pthread_attr_getschedpolicy },
+    { "pthread_attr_getscope", (void *)beam_rs_pthread_attr_getscope },
     { "pthread_attr_getstack", (void *)beam_rs_pthread_attr_getstack },
+    { "pthread_attr_getstacksize", (void *)beam_rs_pthread_attr_getstacksize },
     { "pthread_attr_init", (void *)beam_rs_pthread_attr_init },
+    { "pthread_attr_setdetachstate", (void *)beam_rs_pthread_attr_setdetachstate },
+    { "pthread_attr_setguardsize", (void *)beam_rs_pthread_attr_setguardsize },
+    { "pthread_attr_setinheritsched", (void *)beam_rs_pthread_attr_setinheritsched },
+    { "pthread_attr_setschedparam", (void *)beam_rs_pthread_attr_setschedparam },
+    { "pthread_attr_setschedpolicy", (void *)beam_rs_pthread_attr_setschedpolicy },
+    { "pthread_attr_setscope", (void *)beam_rs_pthread_attr_setscope },
+    { "pthread_attr_setstack", (void *)beam_rs_pthread_attr_setstack },
     { "pthread_attr_setstacksize", (void *)beam_rs_pthread_attr_setstacksize },
     { "pthread_create", (void *)beam_rs_pthread_create },
     { "pthread_getattr_np", (void *)beam_rs_pthread_getattr_np },
@@ -1183,14 +1246,56 @@ static char bcn_so_bundle[1024] = "/zip/nif";
 #endif
 
 /* The folder of the library of the next bcn_load_so(): its $ORIGIN. The
- * callers set it with bcn_so_origin(). */
+ * callers set it with bcn_so_origin(), and also the path of the
+ * library, for dladdr(). */
 static char bcn_so_dir[4096] = ".";
+static char bcn_so_file[4096];
+
+/* The images of the libraries that the loader loaded (the NIFs, the
+ * libraries that they need, and the libraries of dlopen()), for
+ * dladdr(): the path and the range of each image. The list only grows
+ * (under bcn_so_lock), and dladdr() reads it with no lock. */
+struct bcn_so_image {
+    struct bcn_so_image *next;
+    char *path;
+    uintptr_t lo, hi;
+    void *base;
+};
+static struct bcn_so_image *_Atomic bcn_so_images;
+
+/* The Dl_info of glibc and musl. */
+struct bcn_dl_info {
+    const char *dli_fname;
+    void *dli_fbase;
+    const char *dli_sname;
+    void *dli_saddr;
+};
+
+/* dladdr(): the path and the base of the image of ADDR. No name of a
+ * symbol: dli_sname and dli_saddr are NULL. */
+static int bcn_so_dladdr(const void *addr, struct bcn_dl_info *info)
+{
+    struct bcn_so_image *im;
+    for (im = atomic_load(&bcn_so_images); im; im = im->next)
+        if ((uintptr_t)addr >= im->lo && (uintptr_t)addr < im->hi) {
+            info->dli_fname = im->path;
+            info->dli_fbase = im->base;
+            info->dli_sname = NULL;
+            info->dli_saddr = NULL;
+            return 1;
+        }
+    return 0;
+}
 
 static void bcn_so_origin(const char *path)
 {
     const char *a = strrchr(path, '/'), *b = strrchr(path, '\\');
     const char *slash = a > b ? a : b;
     size_t n = slash ? (size_t)(slash - path) : 0;
+    if (strlen(path) < sizeof(bcn_so_file))
+        strcpy(bcn_so_file, path);
+    else
+        bcn_so_file[0] = 0;
     if (!slash || n >= sizeof(bcn_so_dir)) {
         bcn_so_dir[0] = '.', bcn_so_dir[1] = 0;
         return;
@@ -3152,9 +3257,10 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     size_t j, ndyn;
     void *map;
     int ok = 0, have_runpath = 0, have_rpath = 0;
-    char dir[sizeof(bcn_so_dir)];
+    char dir[sizeof(bcn_so_dir)], file[sizeof(bcn_so_file)];
 
     memcpy(dir, bcn_so_dir, sizeof(dir)); /* a library that it needs changes it */
+    memcpy(file, bcn_so_file, sizeof(file));
     memset(&s, 0, sizeof(s));
     bcn_stack_guard_init();
     s.l.lookup = lookup;
@@ -3571,6 +3677,19 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     }
     if (s.l.tls_size)
         tls_write_threads(&s.l, 1);
+    /* The image, for dladdr(). */
+    {
+        struct bcn_so_image *im = calloc(1, sizeof(*im));
+        if (im && (im->path = strdup(file))) {
+            im->lo = (uintptr_t)map;
+            im->hi = (uintptr_t)map + (uintptr_t)total;
+            im->base = s.base;
+            im->next = atomic_load(&bcn_so_images);
+            atomic_store(&bcn_so_images, im);
+        } else {
+            free(im);
+        }
+    }
     ok = 1;
 out:
     free(prot);
@@ -3586,6 +3705,87 @@ out:
     m->deps = s.deps;
     m->ndeps = s.ndeps;
     return m;
+}
+
+/* dlopen(PATH): a shared object of Linux for this CPU, loaded with
+ * bcn_load_so() and with the lookup of the NIFs, once for each path, as
+ * a library that a library needs (so_needed()). The flags do not change
+ * the load, except RTLD_NOLOAD (4): no new load. A name with no slash is
+ * a library of the system, which the loader does not load. A library
+ * stays until the end of the program: dlclose() does nothing. */
+static void *bcn_so_dlopen_file(const char *path, int flags)
+{
+    struct bcn_so_dep *d;
+    struct bcn_module *m = NULL;
+    uint8_t *bytes = NULL;
+    size_t n = 0;
+    char err[512];
+
+    if (!strchr(path, '/'))
+        return bcn_dl_fail("%.300s: the loader of beam.com opens a library only by its path",
+                           path);
+    pthread_mutex_lock(&bcn_so_lock);
+    for (d = bcn_so_deps; d; d = d->next)
+        if (!strcmp(d->path, path)) {
+            m = d->m;
+            break;
+        }
+    if (m || (flags & 4)) {
+        pthread_mutex_unlock(&bcn_so_lock);
+        return m ? (void *)m : bcn_dl_fail("%.300s: not loaded", path);
+    }
+    if (!bcn_so_lookup) {
+        pthread_mutex_unlock(&bcn_so_lock);
+        return bcn_dl_fail("%.300s: no NIF library is loaded", path);
+    }
+    if (!so_read(path, &bytes, &n)) {
+        pthread_mutex_unlock(&bcn_so_lock);
+        return bcn_dl_fail("%.300s: %s", path, strerror(errno));
+    }
+    if (!bcn_is_so(bytes, n)) {
+        free(bytes);
+        pthread_mutex_unlock(&bcn_so_lock);
+        return bcn_dl_fail("%.300s: not a shared object of Linux for this CPU", path);
+    }
+    if (!(d = calloc(1, sizeof(*d))) || !(d->path = strdup(path))) {
+        free(d);
+        free(bytes);
+        pthread_mutex_unlock(&bcn_so_lock);
+        return bcn_dl_fail("%.300s: no memory", path);
+    }
+    d->next = bcn_so_deps;
+    bcn_so_deps = d;
+    bcn_so_origin(path);
+    m = bcn_load_so(bytes, n, bcn_so_lookup, err, sizeof(err));
+    free(bytes);
+    if (!m) {
+        struct bcn_so_dep **p;
+        for (p = &bcn_so_deps; *p; p = &(*p)->next)
+            if (*p == d) {
+                *p = d->next;
+                break;
+            }
+        free(d->path);
+        free(d);
+        pthread_mutex_unlock(&bcn_so_lock);
+        return bcn_dl_fail("%.300s: %.280s", path, err);
+    }
+    d->m = m;
+    pthread_mutex_unlock(&bcn_so_lock);
+    return m;
+}
+
+/* 1 when H is a library of the loader (dlopen(), or a library that a
+ * library needs). */
+static int bcn_so_dl_handle(void *h)
+{
+    struct bcn_so_dep *d;
+    int found = 0;
+    pthread_mutex_lock(&bcn_so_lock);
+    for (d = bcn_so_deps; d && !found; d = d->next)
+        found = d->m == h;
+    pthread_mutex_unlock(&bcn_so_lock);
+    return found;
 }
 
 /* ErlNifFunc and ErlNifEntry of erl_nif.h (their layout is the ABI). */
@@ -3664,6 +3864,8 @@ nomem:
 }
 
 #else /* not x86_64 or aarch64 */
+
+static pthread_mutex_t bcn_so_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 
 static int bcn_is_so(const uint8_t *bytes, size_t size)
 {

@@ -178,6 +178,91 @@ int beam_rs_pthread_attr_getguardsize(void *attr, size_t *size) {
   return real ? linux_errno(pthread_attr_getguardsize(real, size)) : 22;
 }
 
+int beam_rs_pthread_attr_getstacksize(void *attr, size_t *size) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_getstacksize(real, size)) : 22;
+}
+
+int beam_rs_pthread_attr_setguardsize(void *attr, size_t size) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setguardsize(real, size)) : 22;
+}
+
+int beam_rs_pthread_attr_setstack(void *attr, void *addr, size_t size) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setstack(real, addr, size)) : 22;
+}
+
+/* The detach state, the inherit-scheduler and the scope have the numbers
+ * of Linux in Cosmopolitan (0 and 1). */
+int beam_rs_pthread_attr_setdetachstate(void *attr, int state) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setdetachstate(real, state)) : 22;
+}
+
+int beam_rs_pthread_attr_getdetachstate(void *attr, int *state) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_getdetachstate(real, state)) : 22;
+}
+
+int beam_rs_pthread_attr_setinheritsched(void *attr, int inherit) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setinheritsched(real, inherit)) : 22;
+}
+
+int beam_rs_pthread_attr_getinheritsched(void *attr, int *inherit) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_getinheritsched(real, inherit)) : 22;
+}
+
+int beam_rs_pthread_attr_setscope(void *attr, int scope) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setscope(real, scope)) : 22;
+}
+
+int beam_rs_pthread_attr_getscope(void *attr, int *scope) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_getscope(real, scope)) : 22;
+}
+
+/* The scheduler policies of Linux: SCHED_OTHER 0, SCHED_FIFO 1 and
+ * SCHED_RR 2. */
+static int host_policy(int linux) {
+  switch (linux) {
+    case 0: return SCHED_OTHER;
+    case 1: return SCHED_FIFO;
+    case 2: return SCHED_RR;
+    default: return -1;
+  }
+}
+
+int beam_rs_pthread_attr_setschedpolicy(void *attr, int policy) {
+  pthread_attr_t *real = unbox(attr);
+  int h = host_policy(policy);
+  if (!real || h < 0) return 22;
+  return linux_errno(pthread_attr_setschedpolicy(real, h));
+}
+
+int beam_rs_pthread_attr_getschedpolicy(void *attr, int *policy) {
+  pthread_attr_t *real = unbox(attr);
+  int h, r;
+  if (!real) return 22;
+  if ((r = pthread_attr_getschedpolicy(real, &h))) return linux_errno(r);
+  *policy = h == SCHED_FIFO ? 1 : h == SCHED_RR ? 2 : 0;
+  return 0;
+}
+
+/* struct sched_param: one int, as in Linux. */
+int beam_rs_pthread_attr_setschedparam(void *attr, const struct sched_param *param) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setschedparam(real, param)) : 22;
+}
+
+int beam_rs_pthread_attr_getschedparam(void *attr, struct sched_param *param) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_getschedparam(real, param)) : 22;
+}
+
 int beam_rs_pthread_getattr_np(pthread_t thread, void *attr) {
   int r = beam_rs_pthread_attr_init(attr);
   if (r) return r;

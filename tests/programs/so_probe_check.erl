@@ -19,7 +19,8 @@
 %% signals of Linux,
 %% nftw(), the unwinder (a personality routine, the cleanup of an
 %% exception, a backtrace), the libraries in the folder of the NIF
-%% (tests/cosmo/so_probe_dep.c), and 50 processes at a time. It also
+%% (tests/cosmo/so_probe_dep.c) and dlopen() of them, and 50 processes at
+%% a time. It also
 %% loads so_probe_ie.so or so_probe_ie_x86_64.so (tests/cosmo/so_probe_ie.c),
 %% with the thread-local data of the initial exec model.
 %%
@@ -32,7 +33,8 @@
 
 funcs() ->
     [{regs, 0}, {threads, 1}, {sort, 1}, {resource, 0}, {dtors, 0}, {schedule, 1},
-     {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}, {deps, 0}].
+     {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}, {deps, 0},
+     {dl, 0}].
 
 %% so_probe.so is the build for aarch64, so_probe_x86_64.so the build for
 %% x86_64. beam.com loads a library of Linux on x86_64 on each system,
@@ -68,6 +70,7 @@ run(Lib) ->
     walk(Dir),
     check("the signal mask of sigsetjmp and siglongjmp", [], ?M:mask() =:= 2),
     check("2 libraries in the folder of the NIF", [], ?M:deps() =:= 12),
+    check("dlopen, dlsym, dlerror and dladdr of a library", [], ?M:dl() =:= 7),
     alone(Lib),
     initial_exec(Lib),
     {Unwind, Pers, Cleanups, Frames, Stub, Kept} = ?M:unwind(),

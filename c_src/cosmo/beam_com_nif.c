@@ -2292,7 +2292,9 @@ struct loaded {
     struct bcn_module *m;
 };
 static struct loaded *loaded_list;
-static pthread_mutex_t loaded_lock = PTHREAD_MUTEX_INITIALIZER;
+/* The lock of the loads: bcn_so_lock of beam_com_nif_so.c, which
+ * dlopen() of a library also takes. */
+#define loaded_lock bcn_so_lock
 
 static uint64_t fnv1a(const uint8_t *p, size_t n)
 {
