@@ -90,7 +90,8 @@ is_project(Dir) ->
 %% BEAM_COM_RUN_FILE), with the arguments after "--": the program gets
 %% the terminal, and its exit status is the one of beam.com. The
 %% executable keeps the libraries of the NIFs of Linux (nif/), because
-%% the program can load a NIF from a file (beam_com_build:nif_libs/2).
+%% the program can load a NIF from a file (beam_com_build:nif_libs/2). It
+%% has the precompiled NIFs of the current system only.
 run(#{target := _}) ->
     throw({error, "--target makes a file for another system: use it with -o", []});
 run(#{input := Input} = Opts0) ->
@@ -107,7 +108,8 @@ run(#{input := Input} = Opts0) ->
         true -> ok;
         {false, Inputs} ->
             ok = filelib:ensure_dir(File),
-            beam_com_build:run(Opts#{output => File, quiet => true, nif_libs => true}),
+            beam_com_build:run(Opts#{output => File, quiet => true, nif_libs => true,
+                                     nif_platforms => host}),
             write_inputs(File, after_build(Inputs, Input, Start))
     end,
     %% beam_com.c runs File at exit (execv): it names the file for its path.

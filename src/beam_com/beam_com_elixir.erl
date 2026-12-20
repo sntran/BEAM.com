@@ -11,7 +11,7 @@
 -module(beam_com_elixir).
 
 -export([available/0, script/1, is_mix/1, mix_project/1, mix_config/1, in_project/2,
-         compile/3, sys_config/1, precompiled_nif/2]).
+         compile/3, sys_config/1, precompiled_nif/2, platform_builds/3]).
 
 -ifdef(TEST).
 -export([mix_deps/1]).
@@ -156,8 +156,9 @@ compile_mix_exs(File) ->
 %% elixir_make), and the check of the SHA-256 of checksum.exs of the
 %% package, which is in Dir. The files go into Priv, the priv directory
 %% of the application. On a BSD system, the target is the target of Linux
-%% (beam_com_rustler:linux_target/0). ok, none (no precompiled NIF), or
-%% {error, Text}.
+%% (beam_com_rustler:linux_target/0). A program of -o also gets the
+%% builds of the other platforms (other_builds/5). ok, none (no
+%% precompiled NIF), or {error, Text}.
 precompiled_nif(Dir, Priv) ->
     with_project(Dir, fun(_File, _Project) ->
                               in_dir(Dir, fun() -> precompiled_nif(Priv) end)
@@ -173,26 +174,19 @@ precompiled_nif(Priv) ->
             Nif = list_to_binary(erlang:system_info(nif_version)),
             try Artefact:current_target_url(Config, Precompiler, Nif) of
                 {ok, Target, NifToUse, Url} ->
-                    Archive = Artefact:archive_path(Config, Target, NifToUse),
-                    Got = case filelib:is_regular(Archive) of
-                              true -> ok;
-                              false ->
-                                  case Artefact:download(Config, Url) of
-                                      {ok, Data} ->
-                                          ok = filelib:ensure_dir(Archive),
-                                          file:write_file(Archive, Data);
-                                      {error, R} ->
-                                          {error, R}
-                                  end
-                          end,
-                    case Got of
+                    case artefact(Config, Target, NifToUse, Url, Priv) of
                         ok ->
-                            case Artefact:verify_and_decompress(Archive, unicode:characters_to_binary(Priv)) of
-                                ok -> ok;
-                                {error, R2} -> {error, text(R2)}
-                            end;
-                        {error, R3} ->
-                            {error, text(R3)}
+                            beam_com_rustler:all_platforms() andalso
+                                try other_builds(Config, Precompiler, Target, NifToUse, Priv)
+                                catch
+                                    Class:Reason ->
+                                        beam_com_rustler:no_build(
+                                          proplists:get_value(app, Config), "the other platforms",
+                                          'Elixir.Exception':format(Class, Reason))
+                                end,
+                            ok;
+                        Error ->
+                            Error
                     end;
                 {error, R4} ->
                     {error, text(R4)}
@@ -203,6 +197,100 @@ precompiled_nif(Priv) ->
         _ ->
             none
     end.
+
+%% The archive of Target and Nif at Url (the file of the cache of
+%% elixir_make, else a download), checked with checksum.exs of the
+%% package and extracted into Dir. ok, or {error, Text}.
+artefact(Config, Target, Nif, Url, Dir) ->
+    Artefact = 'Elixir.ElixirMake.Artefact',
+    Archive = Artefact:archive_path(Config, Target, Nif),
+    Got = case filelib:is_regular(Archive) of
+              true -> ok;
+              false ->
+                  case Artefact:download(Config, Url) of
+                      {ok, Data} ->
+                          ok = filelib:ensure_dir(Archive),
+                          file:write_file(Archive, Data);
+                      {error, R} ->
+                          {error, R}
+                  end
+          end,
+    case Got of
+        ok ->
+            case Artefact:verify_and_decompress(Archive, unicode:characters_to_binary(Dir)) of
+                ok -> ok;
+                {error, R2} -> {error, text(R2)}
+            end;
+        {error, R3} ->
+            {error, text(R3)}
+    end.
+
+%% The child of a Mix release for each platform (beam_com_mix:
+%% platform_builds/0): the builds of the other platforms of the dep App
+%% (its source: Dir) into Priv, the priv directory of the dep in the
+%% build path, after the compile of Mix. Nothing for a dep with no
+%% precompiler of elixir_make. An error gives a warning.
+platform_builds(App, Dir, Priv) ->
+    try
+        'Elixir.Mix.Project':in_project(
+          App, unicode:characters_to_binary(Dir), [],
+          fun(_Module) ->
+                  Config = 'Elixir.Mix.Project':config(),
+                  Compilers = proplists:get_value(compilers, Config, []),
+                  case proplists:get_value(make_precompiler, Config) of
+                      {_Type, Precompiler} when is_atom(Precompiler), Precompiler =/= nil,
+                                                is_list(Compilers) ->
+                          lists:member(elixir_make, Compilers) andalso
+                              current_builds(Config, Precompiler, Priv),
+                          ok;
+                      _ ->
+                          ok
+                  end
+          end)
+    catch
+        Class:Reason ->
+            beam_com_rustler:no_build(App, "the other platforms",
+                                      'Elixir.Exception':format(Class, Reason))
+    end.
+
+current_builds(Config, Precompiler, Priv) ->
+    Nif = list_to_binary(erlang:system_info(nif_version)),
+    case 'Elixir.ElixirMake.Artefact':current_target_url(Config, Precompiler, Nif) of
+        {ok, Target, NifToUse, _Url} ->
+            other_builds(Config, Precompiler, Target, NifToUse, Priv);
+        {error, R} ->
+            beam_com_rustler:no_build(proplists:get_value(app, Config), "the other platforms",
+                                      text(R))
+    end.
+
+%% A program of -o: the builds of the package for the other platforms
+%% (beam_com_rustler:other_targets/2), for the NIF version of the build of
+%% the current system (Target). Each one goes into
+%% Priv/beam_com-PLATFORM/: the files of a build of cc_precompiler have
+%% the same names on each platform. A build that the package does not
+%% have, or that fails, gives a warning: the program then cannot load the
+%% NIF on that platform.
+other_builds(Config, Precompiler, Target, Nif, Priv) ->
+    App = proplists:get_value(app, Config),
+    Urls = 'Elixir.ElixirMake.Artefact':available_target_urls(Config, Precompiler),
+    Targets = [T || {{T, V}, _} <- Urls, V =:= Nif],
+    [case T of
+         none ->
+             beam_com_rustler:no_build(App, Platform, "the package has no build for it");
+         _ ->
+             {_, Url} = lists:keyfind({T, Nif}, 1, Urls),
+             Dir = filename:join(Priv, beam_com_rustler:platform_dir(Platform)),
+             try artefact(Config, T, Nif, Url, Dir) of
+                 ok -> ok;
+                 {error, Text} -> beam_com_rustler:no_build(App, Platform, Text)
+             catch
+                 Class:Reason ->
+                     beam_com_rustler:no_build(App, Platform,
+                                               'Elixir.Exception':format(Class, Reason))
+             end
+     end || {Platform, T} <- beam_com_rustler:other_targets(
+                               lists:reverse(Targets), beam_com_rustler:target_platform(Target))],
+    ok.
 
 text(R) when is_binary(R) -> R;
 text(R) when is_list(R) -> unicode:characters_to_binary(R);

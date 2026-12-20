@@ -70,9 +70,11 @@ reasons(Dir, Config) ->
 
 %% Make the release of the project Dir with Mix: the directory of the
 %% release. Opts: out (the directory of the release, else a new
-%% temporary directory), and exe (the path of this executable, for the
-%% tests). On an error, this function closes the port (the child then
-%% stops, see watch_input/2) and removes Out.
+%% temporary directory), nif_platforms (all, the default: the release
+%% gets the precompiled NIFs of each platform, see platform_builds/0; or
+%% host), and exe (the path of this executable, for the tests). On an
+%% error, this function closes the port (the child then stops, see
+%% watch_input/2) and removes Out.
 release(Dir0, Opts) ->
     %% The child starts in Dir, so a relative path is not correct there.
     Dir = filename:absname(Dir0),
@@ -86,21 +88,23 @@ release(Dir0, Opts) ->
               #{exe := E} -> E;
               _ -> beam_com_build:executable()
           end,
+    Platforms = maps:get(nif_platforms, Opts, all),
     try
-        release(Dir0, Dir, Out, Exe)
+        release(Dir0, Dir, Out, Exe, Platforms)
     catch
         Class:Reason:Stack ->
             _ = file:del_dir_r(Out),
             erlang:raise(Class, Reason, Stack)
     end.
 
-release(Dir0, Dir, Out, Exe) ->
+release(Dir0, Dir, Out, Exe, Platforms) ->
     %% Not through /bin/sh: the sh of NetBSD and OpenBSD cannot start an
     %% APE file, and the execve() of this executable can.
     Port = open_port({spawn_executable, Exe},
                      [{args, ["elixir", "-e", ":beam_com_mix.child()"]},
                       {env, child_env(Dir, Out, os:getenv("MIX_ENV"))
-                           ++ cache_env(os:getenv("BEAM_COM_CACHE"))},
+                           ++ cache_env(os:getenv("BEAM_COM_CACHE"))
+                           ++ [{"BEAM_COM_NIF_PLATFORMS", atom_to_list(Platforms)}]},
                       {cd, Dir}, exit_status, stderr_to_stdout, binary]),
     Status = try relay(Port)
              after
@@ -257,12 +261,23 @@ build(Dir, Out) when is_list(Dir), is_list(Out) ->
     %% The priv directory of beam_com now: compile removes beam_com from
     %% the code path.
     Priv = beam_com_make:priv(),
+    %% The precompiled NIFs of each platform, or of the computer only
+    %% (release/2). Compile removes beam_com from the code path, so the
+    %% modules of platform_builds/0 are loaded now.
+    beam_com_rustler:platforms(case os:getenv("BEAM_COM_NIF_PLATFORMS") of
+                                   "host" -> host;
+                                   _ -> all
+                               end),
+    {module, _} = code:ensure_loaded(beam_com_elixir),
     'Elixir.Mix.Project':in_project(App, unicode:characters_to_binary(Dir),
                                     [{releases, Releases}],
                                     fun(_Module) ->
                                             steps(Config, fun run/2, fun hex/0,
                                                   fun() -> windows_assets(os:type(), Config) end,
-                                                  fun() -> nif_files(Priv) end)
+                                                  fun() ->
+                                                          nif_files(Priv),
+                                                          platform_builds()
+                                                  end)
                                     end).
 
 %% The git client of beam.com (beam_com_git_scm) gets the git deps of an
@@ -349,6 +364,27 @@ steps(Config, Run, Hex, Assets, NifFiles) ->
 nif_files(Priv) ->
     Build = unicode:characters_to_list('Elixir.Mix.Project':build_path()),
     write_nif_files(Priv, deps(Build, 'Elixir.Mix.Dep.Lock':read()), Build).
+
+%% A release for each platform: the builds of the other platforms of the
+%% precompiled NIF of each dep of elixir_make with a precompiler
+%% (beam_com_elixir:platform_builds/3), in the priv directory of the dep
+%% in the build path, so the release has them. A crate of
+%% rustler_precompiled gets them while it compiles (beam_com_rustler:
+%% platforms/1).
+platform_builds() ->
+    case beam_com_rustler:all_platforms() of
+        true ->
+            Build = unicode:characters_to_list('Elixir.Mix.Project':build_path()),
+            Deps = unicode:characters_to_list('Elixir.Mix.Project':deps_path()),
+            [beam_com_elixir:platform_builds(App, Dir,
+                                             filename:join([Build, "lib", atom_to_list(App), "priv"]))
+             || {App, _Vsn} <- build_apps(Build),
+                Dir <- [filename:join(Deps, atom_to_list(App))],
+                filelib:is_regular(filename:join(Dir, "mix.exs"))],
+            ok;
+        false ->
+            ok
+    end.
 
 %% The deps of the build path Build with the NIF files of beam.com in
 %% mind: [{App, Vsn, Source}], with the version of the .app file in

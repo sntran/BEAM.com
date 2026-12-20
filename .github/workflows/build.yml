@@ -285,12 +285,35 @@ jobs:
           test -f build/cxx_probe-x86_64/cxx_probe.so
           test -f build/cxx_probe-aarch64/cxx_probe.so
 
+      # The program of -o of the Mix project with eight packages that have
+      # a NIF: it has the precompiled NIFs of each platform. The jobs test
+      # and test-bsd run it on each system (tests/run.sh, tests/run.ps1).
+      - name: Build the program of the NIF packages
+        if: matrix.out == 'beam.com'
+        run: |
+          for try in 1 2 3; do
+            timeout 900 build/beam.com tests/programs/nif_deps_check -o build/nif_deps_check.com &&
+              break
+            echo "Try $try to build the program failed."
+            [ "$try" = 3 ] && exit 1
+            sleep $((try * 20))
+          done
+          for p in x86_64-linux aarch64-linux aarch64-darwin; do
+            unzip -l build/nif_deps_check.com | grep -q "beam_com-$p/" || [ "$p" = x86_64-linux ] || {
+              echo "No build for $p in the program."
+              exit 1
+            }
+          done
+          build/nif_deps_check.com | tee build/nif_deps_check.out
+          grep -q '^nif_deps_check: 8 of 8 work$' build/nif_deps_check.out
+
       - name: Upload the check of the pipe writes
         if: matrix.out == 'beam.com'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: pipe_check.com
           path: |
+            build/nif_deps_check.com
             build/pipe_check.com
             build/agent_check.com
             build/sock_check.com

@@ -7,9 +7,12 @@
 #     the precompiled NIF libraries of the packages.
 #
 # NIF_DEPS_CHECK_OMIT names the packages to leave out, separated by
-# spaces. On macOS, tests/run.sh leaves out vix and ex_pdfium: their
-# builds for macOS need frameworks of macOS, and vix calls its NIF while
-# it compiles, so the compile of the project stops.
+# spaces. On an Intel Mac, tests/run.sh leaves out vix and ex_pdfium:
+# their builds for macOS need frameworks of macOS, and vix calls its NIF
+# while it compiles, so the compile of the project stops.
+#
+# CI also makes the program of -o of this project one time, on Linux,
+# and runs it on each system, also on an Intel Mac (build.yml).
 defmodule NifDepsCheck.MixProject do
   use Mix.Project
 

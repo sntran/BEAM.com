@@ -836,6 +836,21 @@ if [ -d examples ]; then
         unset NIF_DEPS_CHECK_OMIT
         limit=$limit_saved
     fi
+    # The program of -o of the same project, made once on Linux for
+    # x86_64 in the job build (build.yml). It has the precompiled NIFs of
+    # vix, rusty_csv and ex_pdfium for Linux on x86_64, Linux on aarch64
+    # and macOS on Apple silicon, and runs on each system: also on an
+    # Intel Mac, with the builds for Linux (docs/NIFS.md).
+    if [ -f "$dir/nif_deps_check.com" ]; then
+        case $os-$(uname -m) in
+        *-amd64|*-x86_64|linux-aarch64|linux-arm64|darwin-arm64)
+            limit_saved=$limit
+            limit=300
+            check nif_deps_check.com '^nif_deps_check: esqlite: ok$@@^nif_deps_check: exqlite: ok$@@^nif_deps_check: bcrypt_elixir: ok$@@^nif_deps_check: argon2_elixir: ok$@@^nif_deps_check: picosat_elixir: ok$@@^nif_deps_check: vix: ok$@@^nif_deps_check: rusty_csv: ok$@@^nif_deps_check: ex_pdfium: ok$@@^nif_deps_check: 8 of 8 work$'
+            limit=$limit_saved
+            ;;
+        esac
+    fi
     # Short timers (C67). No limit here: OpenBSD and NetBSD have a timer
     # of 10 ms. tests/run.ps1 gives a limit on Windows.
     check beam.com '^timer_check: ok$' tests/programs/timer_check.erl

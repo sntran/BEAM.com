@@ -25,7 +25,8 @@
          select_apps/3, app_files/1, release/5, relocate/2, with_dirs/1,
          parents/1, keep/3, nif_libs/1, slashes/2, generate/2, native/2,
          base_kind/1, check_base/2,
-         tool/2, main/3, with_main/2, priv_files/1, extract/3, hash/1,
+         tool/2, main/3, with_main/2, priv_files/1, extract/3, hash/1, platform_file/1,
+         platform_apps/1, nif_platforms/1,
          without_docs/3,
          with_extract/2, compile_all/2, first_names/1, mix_release/3, why/1,
          install_dep/3,
@@ -127,7 +128,8 @@ mix_release(Input, Output, Opts) ->
             io:format("~ts: Mix gets the deps of ~ts and makes its release (~ts)~n",
                       [beam_com:name(), Input, why(Reasons)]),
             Out = temp_dir("mix_release"),
-            {Out, beam_com_mix:release(Input, #{out => Out})}
+            {Out, beam_com_mix:release(Input, #{out => Out,
+                                                nif_platforms => nif_platforms(Opts)})}
     end.
 
 %% The options of the build (and the escript of mix.exs) that only the
@@ -172,11 +174,22 @@ check_edge_only(_Opts) ->
 
 build_input(Input, Output, Opts, ExtraApps, Base, Root) ->
     DepsLib = temp_dir("deps"),
+    %% The precompiled NIFs of the packages: a program of -o gets the
+    %% build of each platform, and runs on each system (beam_com_rustler:
+    %% platforms/1).
+    beam_com_rustler:platforms(nif_platforms(Opts)),
     try build(Input, Output, Opts, ExtraApps, Base, Root, DepsLib)
     after
+        beam_com_rustler:platforms(host),
         [code:del_path(P) || P <- code:get_path(), lists:prefix(DepsLib, P)],
         file:del_dir_r(DepsLib)
     end.
+
+%% The precompiled NIFs of a build: all, the build of each platform (a
+%% program of -o), or host, the build of the computer only (the run of a
+%% project, and a file for WebAssembly).
+nif_platforms(#{target := ?WASM}) -> host;
+nif_platforms(Opts) -> maps:get(nif_platforms, Opts, all).
 
 build(Input, Output, Opts, ExtraApps0, Base0, Root, DepsLib) ->
     Wasm = maps:get(target, Opts, none) =:= ?WASM,
@@ -276,7 +289,7 @@ release_exe(Dir, Output, Opts, #{name := Name, vsn := Vsn, kind := Kind, files :
     ZipDirs = ["lib/" ++ atom_to_list(A) ++ "-" ++ V ++ "/" || {A, V} <- InZip],
     Own = [F || {P, _} = F <- Files0, not lists:prefix("tmp/", P),
                 not lists:any(fun(D) -> lists:prefix(D, P) end, ZipDirs)],
-    Extract = release_extract(Own, maps:get(extract_priv, Opts, []), Dir),
+    Extract = release_extract(Own, maps:get(extract_priv, Opts, []) ++ platform_apps(Own), Dir),
     %% The boot script calls beam_com_script, from the zip of beam.com.
     Env = maps:get(build_env, Opts, []),
     Script = [beam_com_script || Extract =/= [] orelse Env =/= [],
@@ -351,11 +364,12 @@ executable(File) ->
     end.
 
 %% --extract-priv for a release: [{App, Vsn, Hash, Executables}] of the
-%% applications that it names, as extract/3 gives them for the builder of
-%% a plain project. A release does not copy each priv with an executable
-%% file, as that builder does: a program of the zip runs as it is (docs/
-%% PROGRAMS.md), and a copy of a large priv (the static files of Phoenix)
-%% costs time and disk at the first start.
+%% applications that it names, and of the applications with the builds
+%% of each platform of a precompiled NIF (platform_apps/1), as extract/3
+%% gives them for the builder of a plain project. A release does not copy
+%% each priv with an executable file, as that builder does: a program of
+%% the zip runs as it is (docs/PROGRAMS.md), and a copy of a large priv
+%% (the static files of Phoenix) costs time and disk at the first start.
 release_extract(Files, Named, Dir) ->
     [release_extract_app(Files, App, Dir) || App <- lists:usort(Named)].
 
@@ -1250,7 +1264,27 @@ extract(App, Deps, Named) ->
             "priv directory", [Name, Name]}) || Name <- Named, not HasPriv(Name)],
     [{N, V, hash(Priv), Exec}
      || #{name := N, vsn := V, priv := Priv, priv_exec := Exec} <- All,
-        Priv =/= [], Exec =/= [] orelse lists:member(N, Named)].
+        Priv =/= [], Exec =/= [] orelse lists:member(N, Named)
+            orelse lists:any(fun({F, _}) -> platform_file(F) end, Priv)].
+
+%% A file of the build of a platform of a precompiled NIF, in a folder
+%% beam_com-PLATFORM (beam_com_rustler:platforms/1). The program copies
+%% such a priv directory at its start: dyld on Apple silicon loads only a
+%% real file, and the copy has only the build of the computer
+%% (beam_com_script:extract/2).
+platform_file(File) ->
+    lists:any(fun(D) -> lists:prefix("beam_com-", D) end,
+              tl(lists:reverse(filename:split(File)))).
+
+%% The applications of the files of a release with the builds of a
+%% platform of a precompiled NIF in their priv directories
+%% (platform_file/1).
+platform_apps(Files) ->
+    lists:usort([list_to_atom(App)
+                 || {"lib/" ++ P, _} <- Files,
+                    [AppVsn, "priv/" ++ F] <- [string:split(P, "/")],
+                    platform_file(F),
+                    [App, _Vsn] <- [string:split(AppVsn, "-", trailing)]]).
 
 hash(Priv) ->
     Data = [[F, 0, integer_to_list(byte_size(D)), 0, D] || {F, D} <- lists:sort(Priv)],

@@ -48,10 +48,12 @@
 %%     too: config :APP, MODULE, skip_compilation?: true.
 -module(beam_com_rustler).
 
--export([force_build/1, config/2, using/1, linux_target/0]).
+-export([force_build/1, config/2, using/1, linux_target/0, platforms/1, all_platforms/0,
+         target_platform/1, other_targets/2, platform_dir/1, no_build/3]).
 
 -ifdef(TEST).
--export([linked/1, check/3, unlinked/0, bsd_target/2, metadata/1, precompiled/2]).
+-export([linked/1, check/3, unlinked/0, bsd_target/2, metadata/1, precompiled/2,
+         other_builds/3]).
 -endif.
 
 %% The environment variable of rustler_precompiled that forces the build
@@ -60,6 +62,15 @@
 %% The environment variable of the switch for a crate that is not linked:
 %% "stub", or not set (an error).
 -define(UNLINKED, "BEAM_COM_UNLINKED_NIFS").
+
+%% The platforms of the precompiled NIFs in a program of -o. The build
+%% of each one loads on these systems (docs/NIFS.md):
+%%
+%%   - x86_64-linux: each system on x86_64 (Linux, Windows, the BSDs and
+%%     macOS).
+%%   - aarch64-linux: Linux and Windows on aarch64.
+%%   - aarch64-darwin: macOS on Apple silicon.
+-define(PLATFORMS, ["x86_64-linux", "aarch64-linux", "aarch64-darwin"]).
 
 %% The packages with a NIF of Rust that beam.com can link: the package,
 %% the module of the NIF and the name of the crate.
@@ -115,6 +126,54 @@ bsd_target(Arch, [false, false, false]) ->
     end;
 bsd_target(_Arch, _Values) ->
     [].
+
+%% The precompiled NIFs that a build gets (beam_com_build): host, the
+%% build of the current system only (the run of a project), or all, also
+%% the builds of the other platforms of ?PLATFORMS (a program of -o). The
+%% program then loads on each platform: the loader of beam.com takes the
+%% build in the folder beam_com-PLATFORM beside the NIF first
+%% (c_src/cosmo/beam_com_nif.c).
+platforms(Which) when Which =:= host; Which =:= all ->
+    persistent_term:put({?MODULE, platforms}, Which).
+
+all_platforms() ->
+    persistent_term:get({?MODULE, platforms}, host) =:= all.
+
+%% The platform of ?PLATFORMS of a target of a package (a triple of Rust
+%% such as x86_64-unknown-linux-gnu, or a target of cc_precompiler such
+%% as aarch64-linux-gnu), or none. Of Linux, only the builds for glibc.
+target_platform(Target) ->
+    case string:split(unicode:characters_to_list(Target), "-", all) of
+        [Cpu | [_ | _] = Rest] ->
+            Arch = case Cpu of
+                       "amd64" -> "x86_64";
+                       "arm64" -> "aarch64";
+                       _ -> Cpu
+                   end,
+            Darwin = lists:any(fun(P) -> lists:prefix("darwin", P) end, Rest),
+            Linux = lists:member("linux", Rest) andalso lists:last(Rest) =:= "gnu",
+            if Darwin, Arch =:= "aarch64" -> "aarch64-darwin";
+               Linux, Arch =:= "x86_64"; Linux, Arch =:= "aarch64" -> Arch ++ "-linux";
+               true -> none
+            end;
+        _ ->
+            none
+    end.
+
+%% The builds that a program of -o adds to the build of the current
+%% system (its platform: Host, or none): for each other platform of
+%% ?PLATFORMS, the first target of Targets for it, or none.
+%% [{Platform, Target | none}].
+other_targets(Targets, Host) ->
+    [{P, case [T || T <- Targets, target_platform(T) =:= P] of
+             [T | _] -> T;
+             [] -> none
+         end} || P <- ?PLATFORMS, P =/= Host].
+
+%% The folder of the build of Platform, beside the NIF of the current
+%% system.
+platform_dir(Platform) ->
+    "beam_com-" ++ Platform.
 
 %% The crates of ?CRATES that are linked: [{App, Module, Crate, Vsn}].
 linked(Nifs) ->
@@ -240,7 +299,11 @@ metadata(Module) ->
                        end,
                   filename:basedir(user_cache, "rustler_precompiled/metadata", Os)
           end,
-    File = filename:join(Dir, "metadata-" ++ atom_to_list(Module) ++ ".exs"),
+    read_map(filename:join(Dir, "metadata-" ++ atom_to_list(Module) ++ ".exs")).
+
+%% A map of Elixir in File (a metadata file or a checksum file of
+%% rustler_precompiled), or none.
+read_map(File) ->
     case file:read_file(File) of
         {ok, Text} ->
             try 'Elixir.Code':eval_string(Text) of
@@ -264,6 +327,12 @@ precompiled_using(Module, Opts1) ->
                          "priv/" ++ R -> R;
                          R -> R
                      end,
+            all_platforms() andalso
+                try other_builds(Module, App, Native)
+                catch
+                    Class:Reason ->
+                        no_build(App, "the other platforms", 'Elixir.Exception':format(Class, Reason))
+                end,
             %% :filename.join(:code.priv_dir(App), Native), at the load.
             {ok, {{'.', [], [filename, join]}, [],
                   [{{'.', [], [code, priv_dir]}, [], [App]}, Native]}, LoadData};
@@ -272,6 +341,97 @@ precompiled_using(Module, Opts1) ->
         {force_build, _} ->
             none
     end.
+
+%% A program of -o: the builds of the crate for the other platforms
+%% (other_targets/2), as rustler_precompiled gets the build of the
+%% current system: the file of the cache of rustler_precompiled, else a
+%% download from the URL of the metadata file. The checksum file of the
+%% package (in the current directory, the source of the package while
+%% it compiles) checks each file. Each build goes into
+%% priv/native/beam_com-PLATFORM/ of App, with the name of the NIF of the
+%% current system (Native: native/LIB_NAME, the file LIB_NAME.so). A
+%% build that the package does not have, or that fails, gives a warning:
+%% the program then cannot load the NIF on that platform.
+other_builds(Module, App, Native) ->
+    Meta = metadata(Module),
+    "nif-" ++ NifTarget = unicode:characters_to_list(maps:get(target, Meta)),
+    [NifVsn, Triple] = string:split(NifTarget, "-"),
+    Checksums = case read_map("checksum-" ++ atom_to_list(Module) ++ ".exs") of
+                    none -> #{};
+                    Map -> Map
+                end,
+    {ok, Nifs} = 'Elixir.RustlerPrecompiled':nifs_from_metadata(Meta),
+    Cache = filename:dirname(unicode:characters_to_list(maps:get(cached_tar_gz, Meta))),
+    Priv = code:priv_dir(App),
+    [case Target of
+         none ->
+             no_build(App, Platform, "the package has no build for it");
+         _ ->
+             %% Not a variant: LIB_NAME--VARIANT.so.tar.gz.
+             Suffix = "-nif-" ++ NifVsn ++ "-" ++ unicode:characters_to_list(Target)
+                 ++ ".so.tar.gz",
+             case [E || {N, _} = E <- Nifs, lists:suffix(Suffix, unicode:characters_to_list(N))] of
+                 [{Name, Url} | _] ->
+                     Dir = filename:join([Priv, filename:dirname(Native), platform_dir(Platform)]),
+                     Nif = filename:basename(Native) ++ ".so",
+                     try other_build(Module, Name, Url, Checksums, Cache, Dir, Nif) of
+                         ok -> ok;
+                         {error, Text} -> no_build(App, Platform, Text)
+                     catch
+                         Class:Reason ->
+                             no_build(App, Platform, 'Elixir.Exception':format(Class, Reason))
+                     end;
+                 [] ->
+                     no_build(App, Platform, ["the package has no build for NIF ", NifVsn])
+             end
+     end || {Platform, Target} <- other_targets(maps:get(targets, Meta), target_platform(Triple))],
+    ok.
+
+%% The archive Name (LIB_NAME.so.tar.gz) extracted into Dir, as
+%% rustler_precompiled extracts it into priv/native: the NIF and the
+%% libraries that it needs (ex_pdfium has libpdfium.so), with their
+%% modes. The NIF LIB_NAME.so then gets the name Nif. ok, or {error, Text}.
+other_build(Module, Name, Url, Checksums, Cache, Dir, Nif) ->
+    Cached = filename:join(Cache, unicode:characters_to_list(Name)),
+    Path = case filelib:is_regular(Cached) of
+               true -> Cached;
+               false ->
+                   case 'Elixir.RustlerPrecompiled':'download_nif_artifacts_with_checksums!'(
+                          [{Name, Url}], [{ignore_unavailable, true}]) of
+                       [#{path := P}] -> unicode:characters_to_list(P);
+                       [] -> none
+                   end
+           end,
+    Lib = filename:join(Dir, filename:rootname(unicode:characters_to_list(Name), ".tar.gz")),
+    case Path =/= none andalso
+        'Elixir.RustlerPrecompiled':check_integrity_from_map(
+          Checksums, unicode:characters_to_binary(Path), Module) of
+        false ->
+            {error, "the download failed"};
+        ok ->
+            ok = filelib:ensure_path(Dir),
+            case erl_tar:extract(Path, [compressed, {cwd, Dir}]) of
+                ok ->
+                    case filelib:is_regular(Lib) of
+                        true ->
+                            case file:rename(Lib, filename:join(Dir, Nif)) of
+                                ok -> ok;
+                                {error, R} -> {error, file:format_error(R)}
+                            end;
+                        false -> {error, "the archive has no NIF"}
+                    end;
+                {error, R} ->
+                    {error, erl_tar:format_error(R)}
+            end;
+        {error, Text} ->
+            {error, Text}
+    end.
+
+%% The warning for a build of a platform that a program of -o does not
+%% have.
+no_build(App, Platform, Text) ->
+    io:format(standard_error, "~ts: warning: ~p: no precompiled NIF for ~ts: ~ts~n",
+              [beam_com:name(), App, Platform, Text]).
 
 %% The native NIF objects of App in beam.com, in the priv directory of App
 %% while it compiles (beam_com_build puts them there too). A file that is

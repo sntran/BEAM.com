@@ -2371,14 +2371,43 @@ static int read_whole(const char *path, uint8_t **bytes, size_t *size)
     return 1;
 }
 
+/* The platform of the precompiled NIFs that this system loads: a
+ * program of beam.com -o has the build of each platform in a folder
+ * beam_com-PLATFORM beside the NIF (beam_com_rustler:platforms/1). The
+ * build of Linux for x86_64 loads on each system on x86_64, and the
+ * build of Linux for aarch64 on Linux and Windows. Apple silicon loads
+ * the dylib of macOS. beam_com_script:platform/0 gives the same name. */
+static const char *bcn_platform(void)
+{
+#ifdef __aarch64__
+    return IsXnuSilicon() ? "aarch64-darwin" : "aarch64-linux";
+#else
+    return "x86_64-linux";
+#endif
+}
+
+/* FILE: the build of this platform of the NIF PATH,
+ * DIR/beam_com-PLATFORM/NAME.so. 0 when the name is too long. */
+static int bcn_platform_file(const char *path, char *file, size_t size)
+{
+    const char *slash = strrchr(path, '/'), *back = strrchr(path, '\\');
+    int dir;
+    if (back && (!slash || back > slash))
+        slash = back;
+    dir = slash ? (int)(slash - path) + 1 : 0;
+    return snprintf(file, size, "%.*sbeam_com-%s/%s.so", dir, path, bcn_platform(),
+                    path + dir) < (int)size;
+}
+
 /* PATH.ARCH.o, else PATH.so when it is a shared object of Linux for this
  * CPU (beam_com_nif_so.c) or, on macOS on Apple silicon, a dylib of macOS
- * for aarch64 (beam_com_nif_macho.c), else the loader of WebAssembly. A
- * PATH.so of another system goes to the loader of WebAssembly. The entry
- * of a native
- * object is the function LIB_nif_init of a static NIF
- * (STATIC_ERLANG_NIF_LIBNAME, LIB: the name of the file), else
- * nif_init, else the one global function NAME_nif_init: Rustler loads
+ * for aarch64 (beam_com_nif_macho.c), else the loader of WebAssembly. The
+ * build of this platform in a program of -o (bcn_platform_file()) comes
+ * before PATH.so. A PATH.so of another system goes to the loader of
+ * WebAssembly. The entry of a native object is the function
+ * LIB_nif_init of a static NIF (STATIC_ERLANG_NIF_LIBNAME, LIB: the name
+ * of the file), else nif_init, else the one global function
+ * NAME_nif_init: Rustler loads
  * priv/native/libCRATE, and the object of the store has CRATE_nif_init.
  * The code of the object stays: its constructors ran. */
 static ErlNifEntry *native_open(const char *path, char *error, size_t size)
@@ -2389,14 +2418,18 @@ static ErlNifEntry *native_open(const char *path, char *error, size_t size)
     uint8_t *bytes = NULL;
     size_t n = 0;
     void *fn;
-    int r, kind = 0; /* 0: object, 1: shared object, 2: dylib */
+    int i, r, kind = 0; /* 0: object, 1: shared object, 2: dylib */
 
     error[0] = '\0';
     if ((native && !strcmp(native, "0")) ||
         snprintf(file, sizeof(file), "%s%s", path, bcn_suffix()) >= (int)sizeof(file))
         goto next;
     r = read_whole(file, &bytes, &n);
-    if (r == 0 && snprintf(file, sizeof(file), "%s.so", path) < (int)sizeof(file)) {
+    /* PATH.so, after the build of this platform in a program of -o. */
+    for (i = 0; r == 0 && i < 2; i++) {
+        if (i == 0 ? !bcn_platform_file(path, file, sizeof(file))
+                   : snprintf(file, sizeof(file), "%s.so", path) >= (int)sizeof(file))
+            continue;
         r = read_whole(file, &bytes, &n);
         if (r > 0) {
             kind = bcn_is_so(bytes, n) ? 1 : bcm_is_macho(bytes, n) ? 2 : 0;

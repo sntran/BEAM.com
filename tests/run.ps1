@@ -434,6 +434,13 @@ if (Test-Path "examples") {
     # NIF libraries of Linux of vix, rusty_csv and ex_pdfium.
     $script:Limit = 600
     Check "beam.com" '(?m)^nif_deps_check: esqlite: ok@@(?m)^nif_deps_check: exqlite: ok@@(?m)^nif_deps_check: bcrypt_elixir: ok@@(?m)^nif_deps_check: argon2_elixir: ok@@(?m)^nif_deps_check: picosat_elixir: ok@@(?m)^nif_deps_check: vix: ok@@(?m)^nif_deps_check: rusty_csv: ok@@(?m)^nif_deps_check: ex_pdfium: ok@@(?m)^nif_deps_check: 8 of 8 work' @("tests/programs/nif_deps_check") -Net
+    # The program of -o of the same project, made once on Linux for x86_64
+    # in the job build (build.yml), with the precompiled NIFs of each
+    # platform.
+    $script:Limit = 300
+    if ((Test-Path (Join-Path $Dir "nif_deps_check.com")) -or (Skip "nif_deps_check.com: not in $Dir")) {
+        Check "nif_deps_check.com" '(?m)^nif_deps_check: esqlite: ok@@(?m)^nif_deps_check: exqlite: ok@@(?m)^nif_deps_check: bcrypt_elixir: ok@@(?m)^nif_deps_check: argon2_elixir: ok@@(?m)^nif_deps_check: picosat_elixir: ok@@(?m)^nif_deps_check: vix: ok@@(?m)^nif_deps_check: rusty_csv: ok@@(?m)^nif_deps_check: ex_pdfium: ok@@(?m)^nif_deps_check: 8 of 8 work' @()
+    }
     $script:Limit = 120
     # A small NIF library of Linux (tests/cosmo/so_probe.c, from build.yml)
     # for the CPU of the process: on arm64, the stubs keep x18 (the TEB).

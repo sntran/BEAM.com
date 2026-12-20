@@ -116,6 +116,14 @@ notes of its release.
   a thread that the dylib starts gets a thread pointer of Cosmopolitan at
   its first call of beam.com. The build needs `clang` and `ld64.lld` for
   the helper. See "dyld on Apple silicon" in `docs/NIFS.md`.
+- A program of `beam.com DIR -o FILE` runs on each system, wherever it
+  is made. It has three builds of each precompiled NIF: Linux on x86_64
+  (for each system on x86_64), Linux on aarch64 (Linux and Windows) and
+  macOS on Apple silicon. Each one is in a folder `beam_com-PLATFORM`
+  beside the NIF, and the loader takes the build of its platform. The
+  builds of vix, rusty_csv and ex_pdfium add about 13 MB for each
+  platform. `beam.com DIR` gets only the build of the computer. See "One
+  program for each platform" in `docs/NIFS.md`.
 - beam.com has the NIF of picosat_elixir 0.2.3 as NIF files: native NIF
   objects for x86_64 and aarch64 in its zip, not linked. The build option
   `HEX_FILE_NIFS` names these packages (`HEX_FILE_NIFS=` for none).

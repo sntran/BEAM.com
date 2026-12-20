@@ -131,6 +131,76 @@ defmodule BeamComRustlerTest do
     end
   end
 
+  # A program of -o has the precompiled NIFs of three platforms.
+  describe "the platforms of the precompiled NIFs" do
+    test "target_platform/1: the triples of Rust and the targets of cc_precompiler" do
+      p = &:beam_com_rustler.target_platform/1
+
+      for {target, platform} <- [
+            {"x86_64-unknown-linux-gnu", ~c"x86_64-linux"},
+            {"x86_64-linux-gnu", ~c"x86_64-linux"},
+            {~c"amd64-pc-linux-gnu", ~c"x86_64-linux"},
+            {"aarch64-unknown-linux-gnu", ~c"aarch64-linux"},
+            {"aarch64-linux-gnu", ~c"aarch64-linux"},
+            {"aarch64-apple-darwin", ~c"aarch64-darwin"},
+            {"arm64-apple-darwin23.1.0", ~c"aarch64-darwin"}
+          ] do
+        assert platform == p.(target), target
+      end
+
+      for target <- [
+            "x86_64-unknown-linux-musl",
+            "aarch64-linux-musl",
+            "x86_64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "riscv64gc-unknown-linux-gnu",
+            "armv7l-linux-gnueabihf",
+            "x86_64-unknown-freebsd",
+            "x86_64",
+            ""
+          ] do
+        assert :none == p.(target), target
+      end
+    end
+
+    test "other_targets/2: the first target of each other platform" do
+      targets = [
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-linux-gnu",
+        "aarch64-unknown-linux-gnu"
+      ]
+
+      assert [
+               {~c"aarch64-linux", "aarch64-unknown-linux-gnu"},
+               {~c"aarch64-darwin", "aarch64-apple-darwin"}
+             ] ==
+               :beam_com_rustler.other_targets(targets, ~c"x86_64-linux")
+
+      # The build of the current system is for no platform (macOS on
+      # x86_64): the program gets the three builds.
+      assert [
+               {~c"x86_64-linux", "x86_64-unknown-linux-gnu"},
+               {~c"aarch64-linux", "aarch64-unknown-linux-gnu"},
+               {~c"aarch64-darwin", "aarch64-apple-darwin"}
+             ] == :beam_com_rustler.other_targets(targets, :none)
+
+      assert [{~c"x86_64-linux", :none}, {~c"aarch64-linux", :none}] ==
+               :beam_com_rustler.other_targets(["aarch64-apple-darwin"], ~c"aarch64-darwin")
+    end
+
+    test "platform_dir/1, and the choice of the build" do
+      assert ~c"beam_com-aarch64-darwin" == :beam_com_rustler.platform_dir(~c"aarch64-darwin")
+      refute :beam_com_rustler.all_platforms()
+      :beam_com_rustler.platforms(:all)
+      assert :beam_com_rustler.all_platforms()
+      :beam_com_rustler.platforms(:host)
+      refute :beam_com_rustler.all_platforms()
+    end
+  end
+
   # rustler_precompiled writes the metadata file of the module of the NIF
   # just before it gives {:force_build, opts}: beam.com reads base_url,
   # version, targets and nif_versions there.

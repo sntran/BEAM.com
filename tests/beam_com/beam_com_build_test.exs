@@ -2272,6 +2272,35 @@ defmodule BeamComBuildTest do
                :beam_com_build.hash([{~c"b", "2"}, {~c"a", "1"}])
     end
 
+    # A program of -o has the builds of each platform of a precompiled
+    # NIF, in folders beam_com-PLATFORM: the program copies such a priv
+    # directory at its start, also with no executable file.
+    test "the priv directories with the builds of each platform" do
+      p = [{~c"native/libn.so", "x"}, {~c"native/beam_com-aarch64-darwin/libn.so", "y"}]
+      app = %{name: :a, vsn: ~c"1.0", priv: p, priv_exec: []}
+      assert [{:a, ~c"1.0", :beam_com_build.hash(p), []}] == :beam_com_build.extract(app, [], [])
+      assert :beam_com_build.platform_file(~c"beam_com-x86_64-linux/vix.so")
+      refute :beam_com_build.platform_file(~c"native/libn.so")
+      refute :beam_com_build.platform_file(~c"beam_com-x86_64-linux")
+
+      files = [
+        {~c"lib/vix-0.44.0/priv/beam_com-aarch64-linux/vix.so", "1"},
+        {~c"lib/vix-0.44.0/priv/vix.so", "2"},
+        {~c"lib/ex_pdfium-0.7.0/priv/native/beam_com-aarch64-darwin/libpdfium.so", "3"},
+        {~c"lib/other-1.0/priv/data.txt", "4"},
+        {~c"lib/other-1.0/ebin/beam_com-x/other.beam", "5"},
+        {~c"releases/1.0/start.boot", "6"}
+      ]
+
+      assert [:ex_pdfium, :vix] == :beam_com_build.platform_apps(files)
+    end
+
+    test "the precompiled NIFs of a build" do
+      assert :all == :beam_com_build.nif_platforms(%{})
+      assert :host == :beam_com_build.nif_platforms(%{nif_platforms: :host})
+      assert :host == :beam_com_build.nif_platforms(%{target: ~c"wasm32-unknown-emscripten"})
+    end
+
     test "sys.config for beam_com_script" do
       x = [{:a, ~c"1.0", ~c"0123456789abcdef", [~c"run.sh"]}]
 

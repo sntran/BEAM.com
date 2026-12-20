@@ -105,15 +105,52 @@ loader of dylibs loads only a dylib that needs `libSystem` and
 the packages that the project leaves out. On an Intel Mac,
 `tests/run.sh` sets it to `vix ex_pdfium`.
 
+### One program for each platform
+
+A program of `beam.com DIR -o OUTPUT` runs on each system, wherever you
+make it. It has three builds of each precompiled NIF library:
+
+| Build | Systems that load it |
+| --- | --- |
+| Linux, x86_64 (glibc) | Linux, Windows, the BSDs and macOS on x86_64 |
+| Linux, aarch64 (glibc) | Linux and Windows on aarch64 |
+| macOS, aarch64 | macOS on Apple silicon |
+
+The builder gets the build of the computer as above. It then gets the
+builds of the other two platforms from the same release, with the same
+checksum file of the package and the same cache:
+
+- rustler_precompiled: the targets of the metadata file
+  (`beam_com_rustler:other_builds/3`).
+- elixir_make: `ElixirMake.Artefact.available_target_urls/2`
+  (`beam_com_elixir:other_builds/5`).
+
+Each build goes into a folder `beam_com-PLATFORM` beside the NIF of the
+computer (`priv/native/beam_com-aarch64-darwin/` for a crate of Rust,
+`priv/beam_com-aarch64-darwin/` for vix), with the name of that NIF. The
+loader of `beam.com` opens `DIR/beam_com-PLATFORM/NAME.so` before
+`DIR/NAME.so` (`bcn_platform_file()` of `c_src/cosmo/beam_com_nif.c`).
+`PLATFORM` is `x86_64-linux`, `aarch64-linux` or `aarch64-darwin`. When
+a program copies a priv directory to the cache at its start, it copies
+only the folder of its platform (`beam_com_script:platform/0`).
+
+The Mix release of a project (with `config/runtime.exs`, or with
+`--tool mix-release`) gets the builds too: a crate of
+rustler_precompiled while it compiles, and a package of elixir_make
+after the compile of Mix (`beam_com_mix:platform_builds/0`). The
+program copies the priv directory of each such package at its start,
+also with no `--extract-priv`: dyld loads only a real file.
+
+A package with no build for a platform gives a warning, and the program
+then cannot load that NIF on that platform. The three builds make a
+program larger: about 13 MB for each platform of vix, rusty_csv and
+ex_pdfium together. `beam.com DIR` gets only the build of the computer.
+
+CI makes the program of `tests/programs/nif_deps_check` one time, on
+Linux for x86_64, and runs it on each system: all 8 packages work.
+
 The limits:
 
-- A program of `beam.com DIR -o OUTPUT` has the precompiled file of the
-  computer that made it. A shared object of Linux for x86_64 loads on
-  each x86_64 system, and not on aarch64. A dylib of macOS loads only on
-  macOS with the same CPU. Elsewhere, the module of that NIF fails at its
-  load. The linked NIFs and the NIF files work on each CPU and system.
-  Make the program on a computer with the CPU and the system of the
-  computers that run it, or run `beam.com DIR` on each computer.
 - A package of Rustler with no rustler_precompiled, or of elixir_make
   with no precompiler, needs a compiler of the system. `beam.com` does
   not compile its code: the compilation of a crate of Rustler stops with
@@ -864,7 +901,9 @@ macOS, with their malloc, their threads and their unwinder.
   libSystem: they become the streams of the program. Another stream
   gives `EBADF`.
 - A program of `beam.com INPUT -o OUTPUT` keeps `nif/macos/` (43 KB)
-  when one of its files is a dylib of macOS for arm64.
+  when one of its files is a dylib of macOS for arm64: also a program
+  made on Linux or Windows, with the builds of each platform ("One
+  program for each platform", above).
 
 The limits:
 
