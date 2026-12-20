@@ -187,7 +187,8 @@ EX_PDFIUM_SHA256=${EX_PDFIUM_SHA256:-c2497163ddc091dd0d2540dd3ac94b48c87acd42599
 # hex_nif_recipe(): for example "picosat_elixir". Only with ELIXIR=1.
 EXTRA_NIFS=${EXTRA_NIFS:-}
 # The libstdc++.so.6 of GCC for the NIFs of C++ (stage_libstdcxx), with
-# the SHA-256 of each package of Ubuntu.
+# the SHA-256 of each package of Ubuntu. Caution: a new version needs a
+# new list of the source in scripts/libstdcxx_source.sh, for the releases.
 LIBSTDCXX=${LIBSTDCXX:-1}
 LIBSTDCXX_VERSION=${LIBSTDCXX_VERSION:-16.2.0-8ubuntu1cross1}
 LIBSTDCXX_AMD64_SHA256=${LIBSTDCXX_AMD64_SHA256:-c1700d8125ac402534ab1f88efa9258e98f3b4f8148e09b487523ca48e3cd41d}

@@ -1426,7 +1426,8 @@ jobs:
         needs.page.result == 'success' && needs.test.result == 'success' &&
         needs.test-bsd.result == 'success' && needs.test-no-landlock.result == 'success'))
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # The source of libstdc++ adds a download and an upload of 116 MB.
+    timeout-minutes: 20
     permissions:
       actions: read
       contents: write
@@ -1450,6 +1451,15 @@ jobs:
             identical | ahead) echo "the commit $GITHUB_SHA is on main" ;;
             *) echo "The commit $GITHUB_SHA of $TAG is not on main ($status)" >&2; exit 1 ;;
           esac
+
+      # The source of the libstdc++ of GCC in nif/ of beam.com: the Ubuntu
+      # source packages, with their SHA-256 (scripts/libstdcxx_source.sh).
+      # The release has them as assets (the GPL 3.0; see NOTICE). This step
+      # comes before the tag: a failed download publishes nothing.
+      - name: Get the source of libstdc++
+        run: |
+          sh scripts/libstdcxx_source.sh "$RUNNER_TEMP/libstdcxx-source" \
+            > "$RUNNER_TEMP/libstdcxx-source.txt"
 
       # A token gives the files of another run (the tested run of reuse);
       # with no token, the files of this run.
@@ -1582,6 +1592,11 @@ jobs:
           - \`SHA256SUMS\`: check the files with \`sha256sum -c SHA256SUMS\`.
             To check where they come from: \`gh attestation verify beam.com
             --repo $GITHUB_REPOSITORY\`.
+          - \`gcc-16_*\` and \`gcc-16-cross_*\`: the source of the libstdc++
+            of GCC in \`nif/\` of \`beam.com\`, the Ubuntu source packages
+            (GPL 3.0 with the GCC Runtime Library Exception 3.1; see
+            \`licenses/NOTICE\` in the zip). The \`.dsc\` files hold the
+            SHA-256 of the other files.
 
           On Windows, copy the file to a name that ends with \`.exe\`.
           EOF
@@ -1591,12 +1606,14 @@ jobs:
               *-*) pre=--prerelease ;;
               *) pre= ;;
           esac
+          # The files of the source of libstdc++ (no space in their paths).
+          src=$(sed "s|^|$RUNNER_TEMP/libstdcxx-source/|" "$RUNNER_TEMP/libstdcxx-source.txt")
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             # A re-run: the release is there. Its notes stay.
-            gh release upload "$TAG" beam.com beam-emu.com "$tgz" SHA256SUMS \
+            gh release upload "$TAG" beam.com beam-emu.com "$tgz" SHA256SUMS $src \
               --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" beam.com beam-emu.com "$tgz" SHA256SUMS \
+            gh release create "$TAG" beam.com beam-emu.com "$tgz" SHA256SUMS $src \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $pre \
               --title "BEAM.com $TAG" --notes-file notes.md --generate-notes
           fi

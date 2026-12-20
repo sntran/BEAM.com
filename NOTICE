@@ -100,7 +100,12 @@ with LIBSTDCXX=0 does not have it)
   libstdc++6-amd64-cross and libstdc++6-arm64-cross, version
   16.2.0-8ubuntu1cross1, without changes. Their source is the Ubuntu
   source package gcc-16-cross 16ubuntu2, which builds the source
-  package gcc-16 16.2.0-8ubuntu1:
+  package gcc-16 16.2.0-8ubuntu1. Each GitHub release of BEAM.com with
+  this libstdc++ has the files of these source packages as assets:
+  gcc-16_16.2.0-8ubuntu1.dsc, gcc-16_16.2.0.orig.tar.gz,
+  gcc-16_16.2.0-8ubuntu1.debian.tar.xz, gcc-16-cross_16ubuntu2.dsc and
+  gcc-16-cross_16ubuntu2.tar.xz.
+  https://github.com/sntran/BEAM.com/releases
   https://launchpad.net/ubuntu/+source/gcc-16-cross/16ubuntu2
   https://launchpad.net/ubuntu/+source/gcc-16/16.2.0-8ubuntu1
   https://gcc.gnu.org

@@ -427,7 +427,9 @@ of the library into the C library goes to `beam.com`.
 - `beam.com` has the `libstdc++.so.6` of GCC 16.2 for each CPU, in
   `nif/x86_64/` and `nif/aarch64/` of its zip: the libraries of the
   Ubuntu packages `libstdc++6-amd64-cross` and `libstdc++6-arm64-cross`
-  (the build option `LIBSTDCXX`; `LIBSTDCXX=0` leaves them out). Thus a
+  (the build option `LIBSTDCXX`; `LIBSTDCXX=0` leaves them out). Each
+  GitHub release of BEAM.com has their source as assets
+  (`scripts/libstdcxx_source.sh`). Thus a
   precompiled NIF of C++ for glibc loads with no other file. The
   `libstdc++.so.6` of the folder of the NIF wins, as a package can give
   its own. All the NIFs that use the copy of `beam.com` share one C++

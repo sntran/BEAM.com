@@ -80,7 +80,8 @@ notes of its release.
   `beam.com INPUT -o OUTPUT` keeps `nif/` only when one of its shared
   objects needs libstdc++. The build option `LIBSTDCXX=0` leaves it out.
   libstdc++ is under the GPL 3.0 with the GCC Runtime Library Exception
-  3.1 (see `NOTICE`).
+  3.1 (see `NOTICE`). Each release has its source, the Ubuntu source
+  packages `gcc-16` and `gcc-16-cross`, as assets.
 - More precompiled NIFs of Linux load. All 16 packages of the survey
   (with mdex_native and typst) load on x86_64 and aarch64:
   - The loader runs the resolvers of `IRELATIVE` relocations (GCC
