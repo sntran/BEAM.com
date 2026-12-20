@@ -86,13 +86,21 @@ packages. CI runs it on each system:
 | Linux, x86_64 and aarch64 | all 8 |
 | Windows, x86_64 and ARM64 | all 8 |
 | FreeBSD, OpenBSD, NetBSD (x86_64) | all 8 |
-| macOS | 6: not vix and ex_pdfium |
+| macOS | 6: not vix and ex_pdfium (CI leaves them out) |
 
 On macOS, the builds of vix and ex_pdfium for macOS need frameworks of
 macOS (AppKit, CoreFoundation, CoreGraphics) and `libc++`. The loader
 of dylibs loads only a dylib that needs `libSystem` and `libiconv`, so
-these two NIFs do not load. The module of the NIF then fails at its
-load, and each function of the NIF raises `UndefinedFunctionError`.
+these two NIFs do not load:
+
+- vix calls its NIF while it compiles, so the compile of a project with
+  vix stops, after the error of `load_nif/2`.
+- The module of the NIF of ex_pdfium fails at its load, and each
+  function of the NIF raises `UndefinedFunctionError`.
+
+`NIF_DEPS_CHECK_OMIT` of `tests/programs/nif_deps_check/mix.exs` names
+the packages that the project leaves out. On macOS, `tests/run.sh` sets
+it to `vix ex_pdfium`.
 
 The limits:
 

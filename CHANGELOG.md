@@ -104,9 +104,11 @@ notes of its release.
   module of such a NIF had no NIF, or its compilation stopped. A project
   with esqlite, exqlite, bcrypt_elixir, argon2_elixir, picosat_elixir,
   vix, rusty_csv and ex_pdfium runs with no custom build
-  (`tests/programs/nif_deps_check`). On macOS, vix and ex_pdfium do not
-  load: their builds for macOS need frameworks of macOS. See "A Mix
-  project with NIF packages" in `docs/NIFS.md`.
+  (`tests/programs/nif_deps_check`) on Linux, Windows and the BSDs. On
+  macOS, vix and ex_pdfium do not load: their builds for macOS need
+  frameworks of macOS. vix calls its NIF while it compiles, so a project
+  with vix does not compile on macOS. See "A Mix project with NIF
+  packages" in `docs/NIFS.md`.
 - beam.com has the NIF of picosat_elixir 0.2.3 as NIF files: native NIF
   objects for x86_64 and aarch64 in its zip, not linked. The build option
   `HEX_FILE_NIFS` names these packages (`HEX_FILE_NIFS=` for none).

@@ -810,12 +810,17 @@ if [ -d examples ]; then
     # A Mix project with eight packages that have a NIF
     # (tests/programs/nif_deps_check), with no custom build: the linked
     # NIFs, the native NIF objects of picosat_elixir, and the precompiled
-    # NIF libraries of vix, rusty_csv and ex_pdfium. On macOS, the builds
-    # of vix and ex_pdfium need frameworks of macOS, which the loader of
-    # dylibs does not load (docs/NIFS.md).
+    # NIF libraries of vix, rusty_csv and ex_pdfium. On macOS, the project
+    # leaves out vix and ex_pdfium: their builds for macOS need frameworks
+    # of macOS, which the loader of dylibs does not load, and vix calls its
+    # NIF while it compiles (docs/NIFS.md).
     nif_deps='^nif_deps_check: esqlite: ok$@@^nif_deps_check: exqlite: ok$@@^nif_deps_check: bcrypt_elixir: ok$@@^nif_deps_check: argon2_elixir: ok$@@^nif_deps_check: picosat_elixir: ok$@@^nif_deps_check: rusty_csv: ok$'
+    nif_deps_omit=
     case $os-$(uname -m) in
-    darwin-*) nif_deps="$nif_deps@@^nif_deps_check: 6 of 8 work\$" ;;
+    darwin-*)
+        nif_deps_omit='vix ex_pdfium'
+        nif_deps="$nif_deps@@^nif_deps_check: vix: skip\$@@^nif_deps_check: ex_pdfium: skip\$@@^nif_deps_check: 6 of 6 work\$"
+        ;;
     *-amd64|*-x86_64|linux-aarch64|linux-arm64)
         nif_deps="$nif_deps@@^nif_deps_check: vix: ok\$@@^nif_deps_check: ex_pdfium: ok\$@@^nif_deps_check: 8 of 8 work\$"
         ;;
@@ -824,7 +829,10 @@ if [ -d examples ]; then
     if [ -n "$nif_deps" ]; then
         limit_saved=$limit
         limit=600
+        NIF_DEPS_CHECK_OMIT=$nif_deps_omit
+        export NIF_DEPS_CHECK_OMIT
         net_check beam.com "$nif_deps" tests/programs/nif_deps_check
+        unset NIF_DEPS_CHECK_OMIT
         limit=$limit_saved
     fi
     # Short timers (C67). No limit here: OpenBSD and NetBSD have a timer
