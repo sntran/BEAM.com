@@ -882,9 +882,23 @@ any code of the library runs (`so_raw_scan()` of
   before.
 - A library that does not load gives its addresses back, so other code
   at these addresses is not changed.
-- The loader runs `read`, `write`, `close`, `getpid` and `gettid` today.
-  Each other call gives `-ENOSYS`: the library gets an error, and never a
-  wrong system call of the host.
+- The loader runs these calls with the shims of the C library of Linux
+  (above), so the numbers, the flags and the structures are of Linux:
+  - Files and folders: `openat` (and `open`), `read`, `write`, `lseek`,
+    `pread64`, `pwrite64`, `readv`, `writev`, `close`, `fstat`,
+    `newfstatat` (and `stat`, `lstat`), `mkdirat`, `unlinkat`,
+    `renameat`, `renameat2` with no flags, `faccessat`, `fcntl`, `flock`,
+    `fsync`, `fdatasync`, `ftruncate` and `fallocate`.
+  - Descriptors: `pipe2` (and `pipe`), `dup`, `dup3`, and `ioctl` with
+    `FIONREAD`, `FIONBIO` and `TIOCGWINSZ`.
+  - Other calls: `getrandom`, `clock_gettime`, `getpid`, `gettid`,
+    `getuid`, `geteuid`, `getgid`, `getegid`, `getcwd` and `sched_yield`.
+  - `statx` gives `-ENOSYS` (rustix then uses `newfstatat`), the calls
+    of extended attributes give `-EOPNOTSUPP`, and `renameat2` with a
+    flag gives `-EINVAL`.
+- Each other call gives `-ENOSYS`: the library gets an error, and never
+  a wrong system call of the host. The settings of a terminal (`TCGETS`),
+  the memory (`mmap`), the sockets and epoll are not done yet.
 - The decoder reads only the functions with the bytes `0f 05`. The load
   of the build of wasmex (68 MB) takes approximately 0.05 s more. For
   explorer, typst and wasmex, the loader finds the same count of calls
@@ -894,8 +908,8 @@ any code of the library runs (`so_raw_scan()` of
 the tests, and `BEAM_COM_NIF_SYSCALL=0` never changes them. With
 `BEAM_COM_NIF_DEBUG`, the line `nif_syscall:` gives the count of each
 library. `raw()` of `tests/cosmo/so_probe.c` makes raw calls of five
-kinds, and `tests/programs/so_probe_check.erl` checks them on each
-system. `scripts/steps.sh` runs them on Linux as they are and with
+kinds, `raw2()` makes 17 checks of files, folders and pipes, and
+`tests/programs/so_probe_check.erl` checks them on each system. `scripts/steps.sh` runs them on Linux as they are and with
 `BEAM_COM_NIF_SYSCALL=trap`, for x86_64 and aarch64.
 
 ## Precompiled NIF libraries of macOS

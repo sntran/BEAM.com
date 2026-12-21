@@ -34,7 +34,7 @@
 funcs() ->
     [{regs, 0}, {threads, 1}, {sort, 1}, {resource, 0}, {dtors, 0}, {schedule, 1},
      {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}, {deps, 0},
-     {dl, 0}, {raw, 0}].
+     {dl, 0}, {raw, 0}, {raw2, 0}].
 
 %% so_probe.so is the build for aarch64, so_probe_x86_64.so the build for
 %% x86_64. beam.com loads a library of Linux on x86_64 on each system,
@@ -72,6 +72,8 @@ run(Lib) ->
     check("2 libraries in the folder of the NIF", [], ?M:deps() =:= 12),
     check("dlopen, dlsym, dlerror and dladdr of a library", [], ?M:dl() =:= 7),
     check("raw system calls of Linux (~b)", [?M:raw()], ?M:raw() =:= 31),
+    Raw2 = ?M:raw2(),
+    check("raw system calls of Linux for files (~b)", [Raw2], Raw2 =:= 131071),
     alone(Lib),
     initial_exec(Lib),
     {Unwind, Pers, Cleanups, Frames, Stub, Kept} = ?M:unwind(),

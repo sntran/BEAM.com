@@ -117,6 +117,12 @@ typedef struct {
 #include <poll.h>
 #include <signal.h>
 #include <ucontext.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <sys/ioctl.h>
+#include <sys/random.h>
+#include <sys/uio.h>
+#include <termios.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <sys/random.h>
@@ -988,46 +994,283 @@ static int so_raw_publish(const uintptr_t *a, size_t n, int add)
 }
 
 /* The calls of Linux that so_raw_call() runs. */
-enum { SO_RAW_NONE, SO_RAW_READ, SO_RAW_WRITE, SO_RAW_CLOSE, SO_RAW_GETPID, SO_RAW_GETTID };
+enum {
+    SO_RAW_NONE, SO_RAW_READ, SO_RAW_WRITE, SO_RAW_CLOSE, SO_RAW_GETPID, SO_RAW_GETTID,
+    SO_RAW_LSEEK, SO_RAW_PREAD, SO_RAW_PWRITE, SO_RAW_READV, SO_RAW_WRITEV, SO_RAW_FSTAT,
+    SO_RAW_STAT, SO_RAW_LSTAT, SO_RAW_FSTATAT, SO_RAW_STATX, SO_RAW_OPEN, SO_RAW_OPENAT,
+    SO_RAW_MKDIR, SO_RAW_MKDIRAT, SO_RAW_UNLINK, SO_RAW_RMDIR, SO_RAW_UNLINKAT, SO_RAW_RENAME,
+    SO_RAW_RENAMEAT, SO_RAW_RENAMEAT2, SO_RAW_ACCESS, SO_RAW_FACCESSAT, SO_RAW_FACCESSAT2,
+    SO_RAW_FCNTL, SO_RAW_FLOCK, SO_RAW_FSYNC, SO_RAW_FDATASYNC, SO_RAW_FTRUNCATE,
+    SO_RAW_FALLOCATE, SO_RAW_IOCTL, SO_RAW_PIPE, SO_RAW_PIPE2, SO_RAW_DUP, SO_RAW_DUP3,
+    SO_RAW_GETRANDOM, SO_RAW_CLOCK_GETTIME, SO_RAW_GETUID, SO_RAW_GETEUID, SO_RAW_GETGID,
+    SO_RAW_GETEGID, SO_RAW_XATTR, SO_RAW_SCHED_YIELD, SO_RAW_GETCWD,
+};
 
+/* The number of the call of the system call NR of Linux. */
 static int so_raw_op(long nr)
 {
 #if defined(__x86_64__)
     switch (nr) {
     case 0: return SO_RAW_READ;
     case 1: return SO_RAW_WRITE;
+    case 2: return SO_RAW_OPEN;
     case 3: return SO_RAW_CLOSE;
+    case 4: return SO_RAW_STAT;
+    case 5: return SO_RAW_FSTAT;
+    case 6: return SO_RAW_LSTAT;
+    case 8: return SO_RAW_LSEEK;
+    case 16: return SO_RAW_IOCTL;
+    case 17: return SO_RAW_PREAD;
+    case 18: return SO_RAW_PWRITE;
+    case 19: return SO_RAW_READV;
+    case 20: return SO_RAW_WRITEV;
+    case 21: return SO_RAW_ACCESS;
+    case 22: return SO_RAW_PIPE;
+    case 24: return SO_RAW_SCHED_YIELD;
+    case 32: return SO_RAW_DUP;
     case 39: return SO_RAW_GETPID;
+    case 72: return SO_RAW_FCNTL;
+    case 73: return SO_RAW_FLOCK;
+    case 74: return SO_RAW_FSYNC;
+    case 75: return SO_RAW_FDATASYNC;
+    case 77: return SO_RAW_FTRUNCATE;
+    case 79: return SO_RAW_GETCWD;
+    case 82: return SO_RAW_RENAME;
+    case 83: return SO_RAW_MKDIR;
+    case 84: return SO_RAW_RMDIR;
+    case 87: return SO_RAW_UNLINK;
+    case 102: return SO_RAW_GETUID;
+    case 104: return SO_RAW_GETGID;
+    case 107: return SO_RAW_GETEUID;
+    case 108: return SO_RAW_GETEGID;
     case 186: return SO_RAW_GETTID;
+    case 228: return SO_RAW_CLOCK_GETTIME;
+    case 257: return SO_RAW_OPENAT;
+    case 258: return SO_RAW_MKDIRAT;
+    case 262: return SO_RAW_FSTATAT;
+    case 263: return SO_RAW_UNLINKAT;
+    case 264: return SO_RAW_RENAMEAT;
+    case 269: return SO_RAW_FACCESSAT;
+    case 285: return SO_RAW_FALLOCATE;
+    case 292: return SO_RAW_DUP3;
+    case 293: return SO_RAW_PIPE2;
+    case 316: return SO_RAW_RENAMEAT2;
+    case 318: return SO_RAW_GETRANDOM;
+    case 332: return SO_RAW_STATX;
+    case 439: return SO_RAW_FACCESSAT2;
     }
+    if (nr >= 188 && nr <= 199) /* setxattr to fremovexattr */
+        return SO_RAW_XATTR;
 #else
     switch (nr) {
+    case 17: return SO_RAW_GETCWD;
+    case 23: return SO_RAW_DUP;
+    case 24: return SO_RAW_DUP3;
+    case 25: return SO_RAW_FCNTL;
+    case 29: return SO_RAW_IOCTL;
+    case 32: return SO_RAW_FLOCK;
+    case 34: return SO_RAW_MKDIRAT;
+    case 35: return SO_RAW_UNLINKAT;
+    case 38: return SO_RAW_RENAMEAT;
+    case 46: return SO_RAW_FTRUNCATE;
+    case 47: return SO_RAW_FALLOCATE;
+    case 48: return SO_RAW_FACCESSAT;
+    case 56: return SO_RAW_OPENAT;
+    case 57: return SO_RAW_CLOSE;
+    case 59: return SO_RAW_PIPE2;
+    case 62: return SO_RAW_LSEEK;
     case 63: return SO_RAW_READ;
     case 64: return SO_RAW_WRITE;
-    case 57: return SO_RAW_CLOSE;
+    case 65: return SO_RAW_READV;
+    case 66: return SO_RAW_WRITEV;
+    case 67: return SO_RAW_PREAD;
+    case 68: return SO_RAW_PWRITE;
+    case 79: return SO_RAW_FSTATAT;
+    case 80: return SO_RAW_FSTAT;
+    case 82: return SO_RAW_FSYNC;
+    case 83: return SO_RAW_FDATASYNC;
+    case 113: return SO_RAW_CLOCK_GETTIME;
+    case 124: return SO_RAW_SCHED_YIELD;
     case 172: return SO_RAW_GETPID;
+    case 174: return SO_RAW_GETUID;
+    case 175: return SO_RAW_GETEUID;
+    case 176: return SO_RAW_GETGID;
+    case 177: return SO_RAW_GETEGID;
     case 178: return SO_RAW_GETTID;
+    case 276: return SO_RAW_RENAMEAT2;
+    case 278: return SO_RAW_GETRANDOM;
+    case 291: return SO_RAW_STATX;
+    case 439: return SO_RAW_FACCESSAT2;
     }
+    if (nr >= 5 && nr <= 16) /* setxattr to fremovexattr */
+        return SO_RAW_XATTR;
 #endif
     return SO_RAW_NONE;
 }
 
 int gettid(void); /* not in each set of headers of the tests */
 
+/* The shims of beam_com_nif_glibc.c and of this file, below. */
+static int bcn_glibc_mkdirat(int dir, const char *path, mode_t mode);
+static int bcn_glibc_unlinkat(int dir, const char *path, int flags);
+static int bcn_glibc_renameat(int od, const char *op, int nd, const char *np);
+static int bcn_glibc_flock(int fd, int op);
+static int bcn_glibc_fallocate(int fd, int mode, int64_t off, int64_t n);
+static int bcn_glibc_dir(int dir);
+static int bcn_so_fcntl(int fd, int cmd, uintptr_t arg);
+
+/* The flags O_CLOEXEC, O_NONBLOCK and O_DIRECT of Linux (pipe2(), dup3()):
+ * the flags of the system, or -1 for another flag. */
+static int so_raw_oflags(long f)
+{
+    int r = 0;
+    if (f & ~(0x80000L | 0x800L | 0x4000L))
+        return -1;
+    if (f & 0x80000)
+        r |= O_CLOEXEC;
+    if (f & 0x800)
+        r |= O_NONBLOCK;
+    if (f & 0x4000)
+        r |= O_DIRECT;
+    return r;
+}
+
+/* The flags AT_SYMLINK_NOFOLLOW (0x100) and AT_EACCESS (0x200) of Linux
+ * (faccessat()): the flags of the system, or -1 for another flag. */
+static int so_raw_atflags(long f)
+{
+    int r = 0;
+    if (f & ~0x300L)
+        return -1;
+    if (f & 0x100)
+        r |= AT_SYMLINK_NOFOLLOW;
+    if (f & 0x200)
+        r |= AT_EACCESS;
+    return r;
+}
+
+/* ioctl(): FIONREAD, FIONBIO and TIOCGWINSZ of Linux. The other requests
+ * (the settings of a terminal) give ENOTTY. */
+static long so_raw_ioctl(int fd, unsigned long req, void *arg)
+{
+    switch (req) {
+    case 0x541b: /* FIONREAD */
+        return ioctl(fd, FIONREAD, arg);
+    case 0x5421: { /* FIONBIO */
+        int fl = fcntl(fd, F_GETFL);
+        if (fl < 0)
+            return -1;
+        return fcntl(fd, F_SETFL, *(const int *)arg ? fl | O_NONBLOCK : fl & ~O_NONBLOCK);
+    }
+    case 0x5413: /* TIOCGWINSZ: struct winsize has the same form */
+        return ioctl(fd, TIOCGWINSZ, arg);
+    }
+    errno = ENOTTY;
+    return -1;
+}
+
 /* The system call NR of Linux with the arguments A: the result of Linux,
- * a negative number of Linux for an error. */
+ * a negative number of Linux for an error. The functions of the shims
+ * (above) give errno in the numbers of Linux or of the system: with
+ * last_errno at -1, beam_rs___errno_location() gives the number of Linux
+ * for both (c_src/rust/cosmo_rust.c). */
 static long so_raw_call(long nr, const long *a)
 {
     long r;
+    int fl;
+    last_errno = -1;
     switch (so_raw_op(nr)) {
     case SO_RAW_READ: r = read((int)a[0], (void *)a[1], (size_t)a[2]); break;
     case SO_RAW_WRITE: r = write((int)a[0], (const void *)a[1], (size_t)a[2]); break;
     case SO_RAW_CLOSE: r = close((int)a[0]); break;
     case SO_RAW_GETPID: return getpid();
     case SO_RAW_GETTID: return gettid();
+    case SO_RAW_LSEEK: r = lseek((int)a[0], (off_t)a[1], (int)a[2]); break;
+    case SO_RAW_PREAD: r = pread((int)a[0], (void *)a[1], (size_t)a[2], (off_t)a[3]); break;
+    case SO_RAW_PWRITE:
+        r = pwrite((int)a[0], (const void *)a[1], (size_t)a[2], (off_t)a[3]);
+        break;
+    case SO_RAW_READV: r = readv((int)a[0], (const struct iovec *)a[1], (int)a[2]); break;
+    case SO_RAW_WRITEV: r = writev((int)a[0], (const struct iovec *)a[1], (int)a[2]); break;
+    case SO_RAW_FSTAT: r = beam_rs_fstat((int)a[0], (struct musl_stat *)a[1]); break;
+    case SO_RAW_STAT: r = beam_rs_stat((const char *)a[0], (struct musl_stat *)a[1]); break;
+    case SO_RAW_LSTAT: r = beam_rs_lstat((const char *)a[0], (struct musl_stat *)a[1]); break;
+    case SO_RAW_FSTATAT:
+        r = beam_rs_fstatat((int)a[0], (const char *)a[1], (struct musl_stat *)a[2], (int)a[3]);
+        break;
+    case SO_RAW_STATX: return -38; /* ENOSYS: rustix then uses newfstatat */
+    case SO_RAW_OPEN: r = beam_rs_open((const char *)a[0], (int)a[1], (unsigned)a[2]); break;
+    case SO_RAW_OPENAT:
+        r = beam_rs_openat((int)a[0], (const char *)a[1], (int)a[2], (unsigned)a[3]);
+        break;
+    case SO_RAW_MKDIR: r = mkdir((const char *)a[0], (mode_t)a[1]); break;
+    case SO_RAW_MKDIRAT:
+        r = bcn_glibc_mkdirat((int)a[0], (const char *)a[1], (mode_t)a[2]);
+        break;
+    case SO_RAW_UNLINK: r = unlink((const char *)a[0]); break;
+    case SO_RAW_RMDIR: r = rmdir((const char *)a[0]); break;
+    case SO_RAW_UNLINKAT: r = bcn_glibc_unlinkat((int)a[0], (const char *)a[1], (int)a[2]); break;
+    case SO_RAW_RENAME: r = rename((const char *)a[0], (const char *)a[1]); break;
+    case SO_RAW_RENAMEAT:
+        r = bcn_glibc_renameat((int)a[0], (const char *)a[1], (int)a[2], (const char *)a[3]);
+        break;
+    case SO_RAW_RENAMEAT2:
+        /* RENAME_NOREPLACE and the other flags are of Linux only: EINVAL,
+         * as for a file system with no support. */
+        if (a[4])
+            return -22;
+        r = bcn_glibc_renameat((int)a[0], (const char *)a[1], (int)a[2], (const char *)a[3]);
+        break;
+    case SO_RAW_ACCESS: r = access((const char *)a[0], (int)a[1]); break;
+    case SO_RAW_FACCESSAT:
+    case SO_RAW_FACCESSAT2:
+        if ((fl = so_raw_op(nr) == SO_RAW_FACCESSAT ? 0 : so_raw_atflags(a[3])) < 0)
+            return -22;
+        r = faccessat(bcn_glibc_dir((int)a[0]), (const char *)a[1], (int)a[2], fl);
+        break;
+    case SO_RAW_FCNTL: r = bcn_so_fcntl((int)a[0], (int)a[1], (uintptr_t)a[2]); break;
+    case SO_RAW_FLOCK: r = bcn_glibc_flock((int)a[0], (int)a[1]); break;
+    case SO_RAW_FSYNC: r = fsync((int)a[0]); break;
+    case SO_RAW_FDATASYNC: r = fdatasync((int)a[0]); break;
+    case SO_RAW_FTRUNCATE: r = ftruncate((int)a[0], (off_t)a[1]); break;
+    case SO_RAW_FALLOCATE:
+        r = bcn_glibc_fallocate((int)a[0], (int)a[1], (int64_t)a[2], (int64_t)a[3]);
+        break;
+    case SO_RAW_IOCTL: r = so_raw_ioctl((int)a[0], (unsigned long)a[1], (void *)a[2]); break;
+    case SO_RAW_PIPE: r = pipe((int *)a[0]); break;
+    case SO_RAW_PIPE2:
+        if ((fl = so_raw_oflags(a[1])) < 0)
+            return -22;
+        r = pipe2((int *)a[0], fl);
+        break;
+    case SO_RAW_DUP: r = dup((int)a[0]); break;
+    case SO_RAW_DUP3:
+        if ((fl = so_raw_oflags(a[2])) < 0 || (fl & ~O_CLOEXEC))
+            return -22;
+        r = dup3((int)a[0], (int)a[1], fl);
+        break;
+    case SO_RAW_GETRANDOM:
+        /* GRND_NONBLOCK (1) and GRND_RANDOM (2) */
+        r = getrandom((void *)a[0], (size_t)a[1], ((a[2] & 1) ? GRND_NONBLOCK : 0) |
+                                                       ((a[2] & 2) ? GRND_RANDOM : 0));
+        break;
+    case SO_RAW_CLOCK_GETTIME:
+        r = beam_rs_clock_gettime((int)a[0], (struct timespec *)a[1]);
+        break;
+    case SO_RAW_GETUID: return getuid();
+    case SO_RAW_GETEUID: return geteuid();
+    case SO_RAW_GETGID: return getgid();
+    case SO_RAW_GETEGID: return getegid();
+    case SO_RAW_XATTR: return -95; /* EOPNOTSUPP: the extended attributes */
+    case SO_RAW_SCHED_YIELD: return sched_yield();
+    case SO_RAW_GETCWD:
+        /* The system call gives the size with the 0 at the end. */
+        if (!getcwd((char *)a[0], (size_t)a[1]))
+            return -(long)*beam_rs___errno_location();
+        return (long)strlen((char *)a[0]) + 1;
     default: return -38; /* ENOSYS */
     }
-    return r < 0 ? -(long)linux_errno(errno) : r;
+    return r < 0 ? -(long)*beam_rs___errno_location() : r;
 }
 
 /* 1 when the SIGILL of the context CTX comes from a changed instruction:

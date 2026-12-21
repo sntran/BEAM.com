@@ -63,6 +63,14 @@
  *                   bytes of syscall in another instruction (8, x86_64),
  *                   and -EBADF for a bad fd (16). Off Linux, the loader
  *                   runs them (so_raw_trap() of beam_com_nif_so.c).
+ *   raw2()          131071 (17 bits): raw system calls of Linux for files,
+ *                   folders and pipes, in the current folder: openat,
+ *                   write, lseek and read, fstat, newfstatat, statx (or
+ *                   ENOSYS), fcntl, flock, faccessat, fgetxattr (an
+ *                   error), renameat and renameat2, getrandom,
+ *                   clock_gettime, pipe2 with ioctl(FIONREAD), getuid,
+ *                   mkdirat and unlinkat, ftruncate and fsync, and the
+ *                   unlinkat of the file.
  */
 /* The compiler of cosmocc has no headers for Linux: the types come from
  * the compiler. */
@@ -917,6 +925,151 @@ int pipe(int *);
 long read(int, void *, size_t);
 int close(int);
 
+/* A raw system call of Linux with six arguments. */
+static long raw6(long nr, long a, long b, long c, long d, long e, long f)
+{
+#if defined(__x86_64__)
+    long r;
+    register long r10 __asm__("r10") = d;
+    register long r8 __asm__("r8") = e;
+    register long r9 __asm__("r9") = f;
+    __asm__ volatile("syscall"
+                     : "=a"(r)
+                     : "a"(nr), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
+                     : "rcx", "r11", "memory");
+    return r;
+#else
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a;
+    register long x1 __asm__("x1") = b;
+    register long x2 __asm__("x2") = c;
+    register long x3 __asm__("x3") = d;
+    register long x4 __asm__("x4") = e;
+    register long x5 __asm__("x5") = f;
+    __asm__ volatile("svc #0"
+                     : "+r"(x0)
+                     : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
+                     : "memory");
+    return x0;
+#endif
+}
+
+/* The numbers of the system calls of Linux. */
+#if defined(__x86_64__)
+#define NR_READ 0
+#define NR_WRITE 1
+#define NR_CLOSE 3
+#define NR_FSTAT 5
+#define NR_LSEEK 8
+#define NR_IOCTL 16
+#define NR_FCNTL 72
+#define NR_FLOCK 73
+#define NR_FSYNC 74
+#define NR_FTRUNCATE 77
+#define NR_GETUID 102
+#define NR_FGETXATTR 193
+#define NR_CLOCK_GETTIME 228
+#define NR_OPENAT 257
+#define NR_MKDIRAT 258
+#define NR_FSTATAT 262
+#define NR_UNLINKAT 263
+#define NR_RENAMEAT 264
+#define NR_FACCESSAT 269
+#define NR_PIPE2 293
+#define NR_RENAMEAT2 316
+#define NR_GETRANDOM 318
+#define NR_STATX 332
+#else
+#define NR_READ 63
+#define NR_WRITE 64
+#define NR_CLOSE 57
+#define NR_FSTAT 80
+#define NR_LSEEK 62
+#define NR_IOCTL 29
+#define NR_FCNTL 25
+#define NR_FLOCK 32
+#define NR_FSYNC 82
+#define NR_FTRUNCATE 46
+#define NR_GETUID 174
+#define NR_FGETXATTR 10
+#define NR_CLOCK_GETTIME 113
+#define NR_OPENAT 56
+#define NR_MKDIRAT 34
+#define NR_FSTATAT 79
+#define NR_UNLINKAT 35
+#define NR_RENAMEAT 38
+#define NR_FACCESSAT 48
+#define NR_PIPE2 59
+#define NR_RENAMEAT2 276
+#define NR_GETRANDOM 278
+#define NR_STATX 291
+#endif
+
+int getuid(void);
+
+static term raw2(env_t *env, int argc, const term *argv)
+{
+    char path[64], path2[64], dir[64], buf[32];
+    long st[32], fd, p[1] = { 0 };
+    int pf[2] = { -1, -1 }, n = 0, i, ok = 0;
+    const long at = -100; /* AT_FDCWD */
+    (void)argc, (void)argv;
+    snprintf(path, sizeof(path), "so_probe_raw_%d.tmp", getpid());
+    snprintf(path2, sizeof(path2), "so_probe_raw_%d.tmp2", getpid());
+    snprintf(dir, sizeof(dir), "so_probe_raw_%d.dir", getpid());
+    /* O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC */
+    fd = raw6(NR_OPENAT, at, (long)path, 2 | 0x40 | 0x200 | 0x80000, 0600, 0, 0);
+    if (fd < 0)
+        RET(env ? enif_make_int(env, -1) : (term)-1);
+    ok |= 1;
+    if (raw6(NR_WRITE, fd, (long)"hello", 5, 0, 0, 0) == 5 && raw6(NR_LSEEK, fd, 0, 0, 0, 0, 0) == 0 &&
+        raw6(NR_READ, fd, (long)buf, 5, 0, 0, 0) == 5 && buf[0] == 'h' && buf[4] == 'o')
+        ok |= 2;
+    if (raw6(NR_FSTAT, fd, (long)st, 0, 0, 0, 0) == 0 && st[6] == 5) /* st_size: offset 48 */
+        ok |= 4;
+    if (raw6(NR_FSTATAT, at, (long)path, (long)st, 0, 0, 0) == 0 && st[6] == 5)
+        ok |= 8;
+    i = (int)raw6(NR_STATX, at, (long)path, 0, 0x200, (long)st, 0); /* STATX_SIZE */
+    if ((i == 0 && st[5] == 5) || i == -38) /* stx_size: offset 40; or ENOSYS */
+        ok |= 16;
+    if ((raw6(NR_FCNTL, fd, 1, 0, 0, 0, 0) & 1) && (raw6(NR_FCNTL, fd, 3, 0, 0, 0, 0) & 3) == 2)
+        ok |= 32; /* F_GETFD: FD_CLOEXEC; F_GETFL: O_RDWR */
+    if (raw6(NR_FLOCK, fd, 2 | 4, 0, 0, 0, 0) == 0 && raw6(NR_FLOCK, fd, 8, 0, 0, 0, 0) == 0)
+        ok |= 64; /* LOCK_EX | LOCK_NB, then LOCK_UN */
+    if (raw6(NR_FACCESSAT, at, (long)path, 6, 0, 0, 0) == 0 &&
+        raw6(NR_FACCESSAT, at, (long)"so_probe_no_such_file", 0, 0, 0, 0) == -2)
+        ok |= 128;
+    if (raw6(NR_FGETXATTR, fd, (long)"user.so_probe", (long)buf, 8, 0, 0) < 0)
+        ok |= 256;
+    if (raw6(NR_RENAMEAT, at, (long)path, at, (long)path2, 0, 0) == 0 &&
+        raw6(NR_RENAMEAT2, at, (long)path2, at, (long)path, 0, 0) == 0)
+        ok |= 512;
+    if (raw6(NR_GETRANDOM, (long)buf, 16, 0, 0, 0, 0) == 16)
+        ok |= 1024;
+    if (raw6(NR_CLOCK_GETTIME, 1, (long)st, 0, 0, 0, 0) == 0) /* CLOCK_MONOTONIC */
+        ok |= 2048;
+    if (raw6(NR_PIPE2, (long)pf, 0x80000 | 0x800, 0, 0, 0, 0) == 0) { /* O_CLOEXEC | O_NONBLOCK */
+        if (raw6(NR_READ, pf[0], (long)buf, 1, 0, 0, 0) == -11 && /* EAGAIN */
+            raw6(NR_WRITE, pf[1], (long)"abc", 3, 0, 0, 0) == 3 &&
+            raw6(NR_IOCTL, pf[0], 0x541b, (long)&n, 0, 0, 0) == 0 && n == 3) /* FIONREAD */
+            ok |= 4096;
+        raw6(NR_CLOSE, pf[0], 0, 0, 0, 0, 0);
+        raw6(NR_CLOSE, pf[1], 0, 0, 0, 0, 0);
+    }
+    if (raw6(NR_GETUID, 0, 0, 0, 0, 0, 0) == getuid())
+        ok |= 8192;
+    if (raw6(NR_MKDIRAT, at, (long)dir, 0700, 0, 0, 0) == 0 &&
+        raw6(NR_UNLINKAT, at, (long)dir, 0x200, 0, 0, 0) == 0) /* AT_REMOVEDIR */
+        ok |= 16384;
+    if (raw6(NR_FTRUNCATE, fd, 0, 0, 0, 0, 0) == 0 && raw6(NR_FSYNC, fd, 0, 0, 0, 0, 0) == 0)
+        ok |= 32768;
+    if (raw6(NR_CLOSE, fd, 0, 0, 0, 0, 0) == 0 && raw6(NR_UNLINKAT, at, (long)path, 0, 0, 0, 0) == 0 &&
+        raw6(NR_OPENAT, at, (long)path, 0, 0, 0, 0) == -2) /* ENOENT */
+        ok |= 65536;
+    (void)p;
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
 static term raw(env_t *env, int argc, const term *argv)
 {
 #if defined(__x86_64__)
@@ -952,7 +1105,7 @@ static struct func funcs[] = {
     { "sig", 0, sig, 0 },           { "walk", 1, walk, 0 },
     { "unwind", 0, unwind, 0 },     { "mask", 0, mask, 0 },
     { "deps", 0, deps, 0 },         { "dl", 0, dl, 0 },
-    { "raw", 0, raw, 0 },
+    { "raw", 0, raw, 0 },           { "raw2", 0, raw2, 0 },
 };
 static struct {
     int major, minor;

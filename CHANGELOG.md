@@ -147,8 +147,9 @@ notes of its release.
   itself (the `syscall` or `svc #0` instruction, as the backend
   `linux_raw` of rustix does) no longer runs other system calls of the
   host. The loader changes each such instruction to a trap and runs the
-  call: `read`, `write`, `close`, `getpid` and `gettid` today, and
-  `-ENOSYS` for each other call. 13 of 68 popular packages make such
+  call with the numbers and the structures of Linux: the calls of files,
+  folders, pipes and file locks, `getrandom`, `clock_gettime` and others.
+  Each other call gives `-ENOSYS`. 13 of 68 popular packages make such
   calls. See "Raw system calls of Linux" in `docs/NIFS.md`.
 - FreeBSD on arm64 runs the arm64 half of beam.com with its Linux layer
   (`kldload linux64` and `sysctl kern.elf64.fallback_brand=3`). CI runs
