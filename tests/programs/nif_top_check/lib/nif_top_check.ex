@@ -1,0 +1,119 @@
+defmodule NifTopCheck do
+  @moduledoc """
+  One call of the NIF of each of 16 popular Hex packages with a
+  precompiled NIF library. Each package gives the line
+  "nif_top_check: NAME: ok", or "nif_top_check: NAME: failed" and the
+  error. A package that is not in the project gives
+  "nif_top_check: NAME: skip". The last line gives the count of the
+  packages that work, of the packages in the project.
+  """
+
+  def main(_args) do
+    results = for {name, module, fun} <- checks(), do: check(name, module, fun)
+    present = Enum.reject(results, &(&1 == :skip))
+    IO.puts("nif_top_check: #{Enum.count(present, & &1)} of #{length(present)} work")
+  end
+
+  # Each package: its name, a module of it, and the check, which gets the
+  # module. The modules come from their names at run time, so a package
+  # that the project leaves out gives no warning when the project compiles.
+  defp checks do
+    [
+      {"adbc", "Adbc.Nif",
+       fn m ->
+         {:ok, ref} = m.adbc_database_new()
+         true = is_reference(ref)
+       end},
+      {"autumn", "Autumn",
+       fn m -> true = ok(m.highlight("1 + 1", language: "elixir")) =~ "<pre" end},
+      {"duckdbex", "Duckdbex",
+       fn m ->
+         {:ok, db} = m.open()
+         {:ok, conn} = m.connection(db)
+         {:ok, res} = m.query(conn, "SELECT 40 + 2")
+         [[42]] = m.fetch_all(res)
+       end},
+      {"ex_keccak", "ExKeccak",
+       fn m ->
+         "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470" =
+           Base.encode16(ok(m.hash_256("")), case: :lower)
+       end},
+      {"ex_secp256k1", "ExSecp256k1",
+       fn m -> <<4, 0x79, 0xBE, _::binary-size(62)>> = ok(m.create_public_key(<<1::256>>)) end},
+      {"explorer", "Explorer.Series", fn m -> 6 = [1, 2, 3] |> m.from_list() |> m.sum() end},
+      {"html5ever", "Html5ever", fn m -> true = inspect(ok(m.parse("<p>hi</p>"))) =~ "hi" end},
+      {"lazy_html", "LazyHTML",
+       fn m -> "<b>hi</b>" = "<b>hi</b>" |> m.from_fragment() |> m.to_html() end},
+      {"mdex", "MDEx", fn m -> true = ok(m.to_html("# Hi")) =~ "<h1>Hi</h1>" end},
+      {"mjml", "Mjml",
+       fn m ->
+         true = ok(m.to_html("<mjml><mj-body><mj-text>hi</mj-text></mj-body></mjml>")) =~ "hi"
+       end},
+      {"resvg", "Resvg",
+       fn m ->
+         svg =
+           ~s(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>)
+
+         # A list of the bytes of the PNG file.
+         <<0x89, "PNG", _::binary>> =
+           :erlang.list_to_binary(
+             ok(m.svg_string_to_png_buffer(svg, resources_dir: System.tmp_dir!()))
+           )
+       end},
+      {"tiktoken", "Tiktoken", fn m -> [_ | _] = ok(m.encode("gpt-4", "hello world")) end},
+      {"tokenizers", "Tokenizers.PreTokenizer",
+       fn m ->
+         [{"hello", _}, {"world", _}] = ok(m.pre_tokenize(ok(m.whitespace()), "hello world"))
+       end},
+      {"typst", "Typst", fn m -> "%PDF" <> _ = ok(m.render_to_pdf("= Hello")) end},
+      {"vix", "Vix.Vips.Operation",
+       fn m ->
+         {:ok, img} = m.black(8, 8)
+         image = module("Vix.Vips.Image")
+         {:ok, <<0x89, "PNG", _::binary>>} = image.write_to_buffer(img, ".png")
+       end},
+      {"wasmex", "Wasmex",
+       fn m ->
+         wat = ~s{(module (func (export "add") (param i32 i32) (result i32)
+                  local.get 0 local.get 1 i32.add))}
+         {:ok, pid} = m.start_link(%{bytes: wat})
+         {:ok, [42]} = m.call_function(pid, "add", [40, 2])
+       end}
+    ]
+  end
+
+  defp ok({:ok, value}), do: value
+  defp ok(value), do: value
+
+  defp module(name), do: Module.concat([name])
+
+  # true, false, or :skip when the package is not in the project.
+  defp check(name, module, fun) do
+    m = module(module)
+
+    if Code.ensure_loaded?(m) do
+      try do
+        fun.(m)
+        IO.puts("nif_top_check: #{name}: ok")
+        true
+      rescue
+        e ->
+          IO.puts(
+            "nif_top_check: #{name}: failed: #{Exception.message(e) |> String.slice(0, 300)}"
+          )
+
+          false
+      catch
+        kind, reason ->
+          IO.puts(
+            "nif_top_check: #{name}: failed: #{inspect({kind, reason}) |> String.slice(0, 300)}"
+          )
+
+          false
+      end
+    else
+      IO.puts("nif_top_check: #{name}: skip")
+      :skip
+    end
+  end
+end

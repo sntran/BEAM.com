@@ -826,6 +826,22 @@ if [ -d examples ]; then
         net_check beam.com "$nif_deps" tests/programs/nif_deps_check
         limit=$limit_saved
     fi
+    # A Mix project with 16 popular packages that have a precompiled NIF
+    # (tests/programs/nif_top_check), and the program of -o of it, made
+    # once on Linux for x86_64 in the job build (build.yml). The check
+    # shows the line of each package; it fails only when the program does
+    # not end with its count.
+    case $os-$(uname -m) in
+    *-amd64|*-x86_64|linux-aarch64|linux-arm64|darwin-arm64)
+        limit_saved=$limit
+        limit=1200
+        net_check beam.com '^nif_top_check: [0-9]* of 16 work$' tests/programs/nif_top_check
+        if [ -f "$dir/nif_top_check.com" ]; then
+            check nif_top_check.com '^nif_top_check: [0-9]* of 16 work$'
+        fi
+        limit=$limit_saved
+        ;;
+    esac
     # The program of -o of the same project, made once on Linux for
     # x86_64 in the job build (build.yml). It has the precompiled NIFs of
     # vix, rusty_csv and ex_pdfium for Linux on x86_64, Linux on aarch64

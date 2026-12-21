@@ -441,6 +441,15 @@ if (Test-Path "examples") {
     if ((Test-Path (Join-Path $Dir "nif_deps_check.com")) -or (Skip "nif_deps_check.com: not in $Dir")) {
         Check "nif_deps_check.com" '(?m)^nif_deps_check: esqlite: ok@@(?m)^nif_deps_check: exqlite: ok@@(?m)^nif_deps_check: bcrypt_elixir: ok@@(?m)^nif_deps_check: argon2_elixir: ok@@(?m)^nif_deps_check: picosat_elixir: ok@@(?m)^nif_deps_check: vix: ok@@(?m)^nif_deps_check: rusty_csv: ok@@(?m)^nif_deps_check: ex_pdfium: ok@@(?m)^nif_deps_check: 8 of 8 work' @()
     }
+    # A Mix project with 16 popular packages that have a precompiled NIF
+    # (tests/programs/nif_top_check), and the program of -o of it from
+    # the job build. The check shows the line of each package; it fails
+    # only when the program does not end with its count.
+    $script:Limit = 1200
+    Check "beam.com" '(?m)^nif_top_check: [0-9]+ of 16 work' @("tests/programs/nif_top_check") -Net
+    if ((Test-Path (Join-Path $Dir "nif_top_check.com")) -or (Skip "nif_top_check.com: not in $Dir")) {
+        Check "nif_top_check.com" '(?m)^nif_top_check: [0-9]+ of 16 work' @()
+    }
     $script:Limit = 120
     # A small NIF library of Linux (tests/cosmo/so_probe.c, from build.yml)
     # for the CPU of the process: on arm64, the stubs keep x18 (the TEB).

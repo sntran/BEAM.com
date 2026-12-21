@@ -116,6 +116,24 @@ notes of its release.
   a thread that the dylib starts gets a thread pointer of Cosmopolitan at
   its first call of beam.com. The build needs `clang` and `ld64.lld` for
   the helper. See "dyld on Apple silicon" in `docs/NIFS.md`.
+- A Mix project with 16 popular packages that have a precompiled NIF
+  (adbc, autumn, duckdbex, ex_keccak, ex_secp256k1, explorer, html5ever,
+  lazy_html, mdex, mjml, resvg, tiktoken, tokenizers, typst, vix and
+  wasmex) runs 16 of 16 on Linux for x86_64 and for aarch64, with
+  `beam.com DIR` and as a program of `-o`
+  (`tests/programs/nif_top_check`). CI runs it on each system. For it:
+  - `strerror_r()` and `__xpg_strerror_r()` of a NIF library of Linux
+    have the results of glibc and musl, and `strerror()` takes the error
+    numbers of Linux. Before, Rust std panicked at the text of an error
+    (`strerror_r failure`), and the VM stopped.
+  - On Linux, a NIF library of Linux gets `epoll`, `eventfd` and
+    `membarrier` of the kernel: the runtime of Tokio (wasmex) starts,
+    and wasmtime runs code on aarch64. On the other systems they fail
+    with `ENOSYS`.
+  - The builder of a plain Mix project copies the priv directory of a
+    package before its code compiles, keeps the module `Rustler` of
+    beam.com when the package `rustler` is a dependency (tiktoken), and
+    reads `extra_applications: [inets: :optional]` of Elixir 1.15.
 - The reader of an `app.com` for the hosts of the edge is `app.com.js`
   (before: `app-com.js`). The npm package exports it as
   `beam.com/app.com`, and `beam.com/app-com` stays for the code of

@@ -147,6 +147,35 @@ ex_pdfium together. `beam.com DIR` gets only the build of the computer.
 CI makes the program of `tests/programs/nif_deps_check` one time, on
 Linux for x86_64, and runs it on each system: all 8 packages work.
 
+### Popular packages
+
+`tests/programs/nif_top_check` is a Mix project with 16 popular Hex
+packages that have a precompiled NIF library: adbc, autumn, duckdbex,
+ex_keccak, ex_secp256k1, explorer, html5ever, lazy_html, mdex, mjml,
+resvg, tiktoken, tokenizers, typst, vix and wasmex. Its program calls
+the NIF of each one. `beam.com DIR` and the program of `-o` (about
+530 MB with the builds of three platforms) both give 16 of 16 on Linux
+for x86_64 and for aarch64. CI runs both on each system, and the log
+gives the line of each package.
+
+The project needs three overrides of its `mix.exs`, as any Mix project
+with these versions does: `fine` (adbc and lazy_html), `rustler_precompiled`
+(resvg and mjml) and `rustler` (tiktoken and explorer). tiktoken needs
+the package `rustler` itself. Its module `Rustler` replaces the module
+of `beam.com` while it compiles, and the builder loads the module of
+`beam.com` again after the compile of each package
+(`beam_com_rustler:own_rustler/0`). The builder also copies the priv
+directory of the source of each package before it compiles, as Mix does:
+the mix task `rustler.new` of rustler reads its templates then.
+
+wasmex starts a runtime of Tokio, whose I/O driver needs `epoll` and
+`eventfd`, and wasmtime calls `membarrier` on aarch64. On Linux, the
+library gets these system calls of the kernel. On the other systems,
+they fail with `ENOSYS`, and the call of wasmex gives an error
+(`nif_panicked`). explorer uses the initial exec model of thread-local
+data, so its build for Linux on x86_64 loads only on Linux ("Precompiled
+NIF libraries of Linux", below).
+
 The limits:
 
 - A package of Rustler with no rustler_precompiled, or of elixir_make
@@ -610,10 +639,12 @@ of the library into the C library goes to `beam.com`.
   resources of `getrlimit()`, and the advice of `madvise()`
   (`MADV_DONTNEED` gives zeros on each system). `__register_frame()`
   takes a section of `.eh_frame` (libgcc) or one FDE (libunwind), for the
-  code of wasmtime. A function of Linux that the system does not have
-  (`epoll_*`, `eventfd()`, `waitid()`, `mkfifo()`, `inotify_*`) fails
-  with `ENOSYS`. An address of IPv6 in the network functions works only
-  on Linux.
+  code of wasmtime. On Linux, `epoll_*`, `eventfd()` and `membarrier`
+  (through `syscall()`) are the system calls of the kernel. A function
+  of Linux that the system does not have (`epoll_*`, `eventfd()` and
+  `membarrier` on another system, `waitid()`, `mkfifo()`, `inotify_*`)
+  fails with `ENOSYS`. An address of IPv6 in the network functions works
+  only on Linux.
 - The libraries of C and C++ name more of glibc (libvips and glib,
   DuckDB, typst). The shims give:
   - The semaphores of POSIX: the `sem_t` of glibc has 32 bytes, and the

@@ -307,6 +307,34 @@ jobs:
           build/nif_deps_check.com | tee build/nif_deps_check.out
           grep -q '^nif_deps_check: 8 of 8 work$' build/nif_deps_check.out
 
+      # The program of -o of a Mix project with 16 popular packages that
+      # have a precompiled NIF (tests/programs/nif_top_check). It has the
+      # builds of three platforms, about 530 MB, so it is an artifact of
+      # its own, kept for 3 days.
+      - name: Build the program of the popular NIF packages
+        if: matrix.out == 'beam.com'
+        run: |
+          for try in 1 2 3; do
+            timeout 1800 build/beam.com tests/programs/nif_top_check -o build/nif_top_check.com &&
+              break
+            echo "Try $try to build the program failed."
+            [ "$try" = 3 ] && exit 1
+            sleep $((try * 20))
+          done
+          ls -l build/nif_top_check.com
+          build/nif_top_check.com | tee build/nif_top_check.out
+          grep -q '^nif_top_check: 16 of 16 work$' build/nif_top_check.out
+
+      - name: Upload the program of the popular NIF packages
+        if: matrix.out == 'beam.com'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: nif_top_check.com
+          path: build/nif_top_check.com
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
       - name: Upload the check of the pipe writes
         if: matrix.out == 'beam.com'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -900,7 +928,7 @@ jobs:
         with:
           path: bin
           merge-multiple: true
-          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,ape-loader,examples,store_nifs}"
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs}"
 
       - name: Run (Unix)
         if: runner.os != 'Windows'
@@ -989,7 +1017,7 @@ jobs:
         with:
           path: bin
           merge-multiple: true
-          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,ape-loader,examples,store_nifs}"
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs}"
 
       # The packages of QEMU for the VM actions, with time limits: when the
       # Ubuntu archives do not answer, the job stops before its own limit,
@@ -1107,7 +1135,7 @@ jobs:
         with:
           path: bin
           merge-multiple: true
-          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,ape-loader,examples,store_nifs}"
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs}"
 
       # QEMU with time limits, as in the job test-bsd. virtme-ng 1.42 from
       # its wheel, with its SHA-256, and its two dependencies from Ubuntu.
