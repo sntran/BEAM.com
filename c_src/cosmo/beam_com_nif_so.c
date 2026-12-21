@@ -2744,12 +2744,20 @@ static int so_tpoff(bcn_so_t *s, size_t i, int64_t addend, uint64_t *out)
 
 #if defined(__x86_64__)
 /* The initial exec model of x86_64 (R_X86_64_TPOFF64) reads the thread
- * data at %fs plus an offset from the thread pointer. On Linux, the %fs
- * of each thread of pthread_create() is its TIB, the thread pointer of
- * the program, and the first word of the TIB is its address (%fs:0). The
- * main thread has the %fs 0: when the load runs there, the loader gives
- * it the TIB. Cosmopolitan keeps other values in %fs on the other
- * systems, so the model loads only on Linux. */
+ * data at %fs plus an offset from the thread pointer. The first word of
+ * the TIB, the thread pointer of the program, is its address (%fs:0).
+ *
+ *   - Linux: the %fs of each thread of pthread_create() is its TIB. The
+ *     main thread has the %fs 0: when the load runs there, the loader
+ *     gives it the TIB (arch_prctl()).
+ *   - OpenBSD and NetBSD: Cosmopolitan keeps the TIB in %fs of each
+ *     thread, and its own code reads %fs (__morph_tls()).
+ *   - FreeBSD: Cosmopolitan keeps the TIB in %gs, and thr_new() also
+ *     gives each new thread the TIB in %fs (tls_base). The main thread
+ *     has the %fs 0: the loader gives it the TIB (sysarch()).
+ *
+ * On Windows and macOS, a program cannot set %fs, so the model does not
+ * load there. */
 static long so_arch_prctl(long code, long arg)
 {
     long r;
@@ -2757,20 +2765,45 @@ static long so_arch_prctl(long code, long arg)
     return r;
 }
 
+/* sysarch() of FreeBSD (165): 0, or the error. The carry flag tells an
+ * error. PARMS is the address of the value. */
+static long so_sysarch(long op, void *parms)
+{
+    long r;
+    unsigned char cf;
+    __asm__ volatile("syscall\n\tsetc %1"
+                     : "=a"(r), "=q"(cf)
+                     : "a"(165L), "D"(op), "S"(parms)
+                     : "rcx", "rdx", "r11", "memory", "cc");
+    return cf ? (r ? r : -1) : 0;
+}
+
+#define SO_IE_TEXT "the library uses the initial exec model of thread-local data"
+
 static int so_ie_ok(bcn_so_t *s)
 {
-    uint64_t fs = 0;
-    uintptr_t tib = (uintptr_t)__get_tls();
+    uint64_t fs = 0, tib = (uint64_t)(uintptr_t)__get_tls();
+    if (IsOpenbsd() || IsNetbsd()) {
+        /* The code of the program reads %fs, so %fs:0 can be read. */
+        __asm__ volatile("mov %%fs:0,%0" : "=r"(fs));
+        if (fs == tib)
+            return 1;
+        return fail(&s->l, SO_IE_TEXT ", and %%fs is not the thread pointer");
+    }
+    if (IsFreebsd()) {
+        if (so_sysarch(128 /* AMD64_GET_FSBASE */, &fs))
+            return fail(&s->l, SO_IE_TEXT ", and %%fs cannot be read");
+        if (fs == tib || (!fs && !so_sysarch(129 /* AMD64_SET_FSBASE */, &tib)))
+            return 1;
+        return fail(&s->l, SO_IE_TEXT ", and %%fs is not the thread pointer");
+    }
     if (!IsLinux())
-        return fail(&s->l, "the library uses the initial exec model of thread-local data, "
-                           "which loads only on Linux");
+        return fail(&s->l, SO_IE_TEXT ", which loads only on Linux, FreeBSD, NetBSD and OpenBSD");
     if (so_arch_prctl(0x1003 /* ARCH_GET_FS */, (long)(uintptr_t)&fs))
-        return fail(&s->l, "the library uses the initial exec model of thread-local data, "
-                           "and %%fs cannot be read");
+        return fail(&s->l, SO_IE_TEXT ", and %%fs cannot be read");
     if (fs == tib || (!fs && !so_arch_prctl(0x1002 /* ARCH_SET_FS */, (long)tib)))
         return 1;
-    return fail(&s->l, "the library uses the initial exec model of thread-local data, and %%fs "
-                       "is not the thread pointer");
+    return fail(&s->l, SO_IE_TEXT ", and %%fs is not the thread pointer");
 }
 #endif
 

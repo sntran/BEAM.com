@@ -2,7 +2,8 @@
  * so_probe_ie: a small NIF library of Linux with thread-local data of the
  * initial exec model, for the loader of c_src/cosmo/beam_com_nif_so.c:
  * the relocations R_X86_64_TPOFF64 on x86_64 and R_AARCH64_TLS_TPREL64 on
- * aarch64. On x86_64, the loader loads it only on Linux.
+ * aarch64. On x86_64, the loader loads it on Linux, FreeBSD, NetBSD and
+ * OpenBSD.
  *
  * tests/cosmo/so_probe.sh builds it with the compilers of cosmocc, as
  * so_probe_ie.so (aarch64) and so_probe_ie_x86_64.so. scripts/steps.sh

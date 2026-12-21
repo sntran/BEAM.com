@@ -115,7 +115,8 @@ alone(Lib) ->
 
 %% The thread-local data of the initial exec model: 20 processes call
 %% ie/0 at a time, and each call gives 5. On x86_64, the loader loads the
-%% library only on Linux: on another system, the error names the model.
+%% library on Linux, FreeBSD, NetBSD and OpenBSD: on Windows and macOS,
+%% the error names the model.
 initial_exec(Lib) ->
     Ie = filename:join(filename:dirname(Lib),
                        "so_probe_ie" ++ lists:nthtail(length("so_probe"), filename:basename(Lib))),
@@ -126,7 +127,8 @@ initial_exec(Lib) ->
     {ok, Toks, _} = erl_scan:string(lists:flatten(Src)),
     {ok, _, Bin} = compile:forms(forms(Toks, [], [])),
     {module, so_probe_ie} = code:load_binary(so_probe_ie, "so_probe_ie.erl", Bin),
-    Loads = os:type() =:= {unix, linux}
+    Loads = lists:member(os:type(), [{unix, linux}, {unix, freebsd}, {unix, netbsd},
+                                     {unix, openbsd}])
         orelse lists:prefix("aarch64", erlang:system_info(system_architecture)),
     Ok = case persistent_term:get(so_probe_ie) of
              ok when Loads ->
