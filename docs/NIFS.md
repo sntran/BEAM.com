@@ -188,7 +188,18 @@ wasmex starts a runtime of Tokio, whose I/O driver needs `epoll` and
 `eventfd`, and wasmtime calls `membarrier` on aarch64. On Linux, the
 library gets these system calls of the kernel. On the other systems,
 they fail with `ENOSYS`, and the call of wasmex gives an error
-(`nif_panicked`). explorer uses the initial exec model of thread-local
+(`nif_panicked`).
+
+epoll on kqueue is not sufficient for wasmex. A test with it ran the
+runtime of Tokio on FreeBSD, NetBSD, OpenBSD and an Intel Mac, but then
+the VM stopped with `SIGSEGV`. wasmtime makes the system calls of Linux
+itself, with the `syscall` instruction (the backend `linux_raw` of
+rustix): the build for x86_64 has 365 of them, for example `mmap`,
+`munmap`, `mprotect`, `fcntl`, `openat` and the calls of sockets. The
+loader does not see these calls. On another system, the same numbers
+are other system calls: `mmap` (9) is `link()` on FreeBSD, and wasmtime
+used its error, 14, as the address of its memory. wasmex can run there
+only when beam.com emulates these system calls. explorer uses the initial exec model of thread-local
 data, so its build for Linux on x86_64 does not load on Windows and on
 an Intel Mac ("Precompiled NIF libraries of Linux", below).
 
