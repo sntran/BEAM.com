@@ -22,7 +22,7 @@ if [ -z "$vsn" ] || [ "$vsn" != "$pkg" ]; then
     echo "$0: the version of package.json ($pkg) is not the version of beam.com ($vsn)" >&2
     exit 1
 fi
-for f in worker.js app-com.js runtime-id.js beam.mjs beam.wasm; do
+for f in worker.js app.com.js runtime-id.js beam.mjs beam.wasm; do
     [ -f "$dir/$f" ] || { echo "$0: $dir/$f: no such file (DIR of --target wasm32)" >&2; exit 1; }
 done
 if command -v sha256sum > /dev/null; then

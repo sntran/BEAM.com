@@ -14,7 +14,7 @@
 %%   worker.capnp     both Workers for workerd, to test on this computer
 %%   tcp-proxy.mjs    a local TCP port for a listener of the program
 %%   runtime-id.js    the identity of the runtime (runtime_id/1), for the
-%%                    hosts that read a native app.com (app-com.js)
+%%                    hosts that read a native app.com (app.com.js)
 %%
 %% The release gets the application wasm_host (the TCP sockets of the
 %% host, and distributed Erlang over them), which starts after stdlib.
@@ -51,7 +51,7 @@
 
 -define(HOST_APP, wasm_host).
 %% The files of the runtime, in the order of runtime_id/1.
--define(RUNTIME_FILES, ["app-com.js", "beam.mjs", "beam.wasm", "worker.js"]).
+-define(RUNTIME_FILES, ["app.com.js", "beam.mjs", "beam.wasm", "worker.js"]).
 -define(CACERTS, "etc/cacerts.pem").
 
 %% A release directory (with releases/start_erl.data) as the input.
@@ -121,7 +121,7 @@ apps(Files) ->
 %% The edge part of a native app.com (beam_com_build): the files that the
 %% WebAssembly runtime needs beyond the files of the native release, under
 %% .wasm/ in the zip. The runtime reads lib/ and releases/ of the zip, with
-%% the files of .wasm/ in their place (app-com.js of wasm_host):
+%% the files of .wasm/ in their place (app.com.js of wasm_host):
 %%
 %%   .wasm/.release.json    the boot of the VM (meta/1), the snapshot key,
 %%                          and the runtime and the beam.com of the build
@@ -168,17 +168,17 @@ overlay(View, Native, #{name := Name, vsn := Vsn, kind := Kind}, Opts) ->
             end
     end.
 
-%% The runtime of the edge part: worker.js and app-com.js of wasm_host,
+%% The runtime of the edge part: worker.js and app.com.js of wasm_host,
 %% beam.mjs and beam.wasm (runtime_dir/1). none when the zip has no
 %% runtime.
 edge_runtime(Root) ->
     Js = [filelib:wildcard(filename:join([Root, "lib", "wasm_host-*", "priv", "worker", F]))
-          || F <- ["worker.js", "app-com.js"]],
+          || F <- ["worker.js", "app.com.js"]],
     case Js of
         [[WorkerJs], [AppComJs]] ->
             try runtime_dir(Root) of
                 Dir -> [{"worker.js", read(WorkerJs)},
-                        {"app-com.js", read(AppComJs)},
+                        {"app.com.js", read(AppComJs)},
                         {"beam.mjs", read(filename:join(Dir, "beam.mjs"))},
                         {"beam.wasm", read(filename:join(Dir, "beam.wasm"))}]
             catch
@@ -189,10 +189,10 @@ edge_runtime(Root) ->
     end.
 
 %% The identity of a runtime: the SHA-256 of the output of
-%% "sha256sum app-com.js beam.mjs beam.wasm worker.js" (?RUNTIME_FILES).
+%% "sha256sum app.com.js beam.mjs beam.wasm worker.js" (?RUNTIME_FILES).
 %% The edge part of a native file holds the identity of the runtime of the
 %% build, and the hosts give the identity of their runtime (runtime-id.js
-%% of DIR): the loader (app-com.js) refuses a file for another runtime. A
+%% of DIR): the loader (app.com.js) refuses a file for another runtime. A
 %% Worker cannot calculate it (it gets beam.wasm as a module, not as
 %% bytes), so DIR has it as a value.
 runtime_id(Files) ->
@@ -205,7 +205,7 @@ runtime_id(Files) ->
 %% runtime-id.js of DIR: the identity of its runtime, as a module.
 runtime_id_module(Files) ->
     ["// The identity of this runtime (beam_com_wasm:runtime_id/1): the SHA-256 of\n"
-     "// the output of \"sha256sum app-com.js beam.mjs beam.wasm worker.js\".\n"
+     "// the output of \"sha256sum app.com.js beam.mjs beam.wasm worker.js\".\n"
      "export default '", runtime_id(Files), "';\n"].
 
 warn(true, _Format, _Args) -> ok;
@@ -390,7 +390,7 @@ without_native(Files) ->
 %% native NIF object, an AOT file, or a file of the build of a platform of
 %% a precompiled NIF (a folder beam_com-PLATFORM, beam_com_rustler:
 %% platforms/1). The reader of the edge part of a native file
-%% (native(name) of app-com.js of wasm_host) has the same rule.
+%% (native(name) of app.com.js of wasm_host) has the same rule.
 native_file(P) ->
     case filename:split(P) of
         ["lib", _, "priv" | [_ | _] = Rest] ->
@@ -609,7 +609,7 @@ worker_files(Rel, Runtime, Root) ->
     Worker = fun(F) -> read(filename:join(Priv, F)) end,
     %% The VM restored in the global scope (global.js): a runtime Worker,
     %% or a spare VM for the Durable Objects (durable-global.js).
-    Files = [{F, Worker(F)} || F <- ["worker.js", "app-com.js", "durable.js", "global.js",
+    Files = [{F, Worker(F)} || F <- ["worker.js", "app.com.js", "durable.js", "global.js",
                                      "durable-global.js", "tcp-proxy.mjs"]] ++
             [{"beam.mjs", read(filename:join(Runtime, "beam.mjs"))},
              {"beam.wasm", read(filename:join(Runtime, "beam.wasm"))},
@@ -811,7 +811,7 @@ licenses(Root) ->
 %%   worker.js     worker.js with the imports of browser/: the VM runs in a
 %%                 module Web Worker, which has no import map
 %%   browser.js, browser/, beam.mjs, licenses/
-%%   app-com.js, runtime-id.js   the reader of a native app.com, for a site
+%%   app.com.js, runtime-id.js   the reader of a native app.com, for a site
 %%                 that runs one (main.js, with the option app)
 %%   app/static.json, app/...   the files of priv/static of the app, which
 %%                 the site serves (not the VM)
@@ -827,7 +827,7 @@ page_files(#{name := Name, files := Files} = Rel, Worker, Root) ->
             {"worker.js", page_worker(proplists:get_value("worker.js", Worker))},
             {".nojekyll", <<>>}]
         ++ [{F, D} || {F, D} <- Worker,
-                      F =:= "browser.js" orelse F =:= "beam.mjs" orelse F =:= "app-com.js"
+                      F =:= "browser.js" orelse F =:= "beam.mjs" orelse F =:= "app.com.js"
                           orelse F =:= "runtime-id.js"
                           orelse lists:prefix("browser/", F) orelse lists:prefix("licenses/", F)]
         ++ [{"app/static.json", json:encode([unicode:characters_to_binary(P) || {P, _} <- Statics])}

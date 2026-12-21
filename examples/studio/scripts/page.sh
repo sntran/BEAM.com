@@ -8,7 +8,7 @@
 # with the page of the studio in place of the page of beam.com:
 # - index.html, sw.js, vm.js, ws-shim.js: the page (see page/index.html);
 # - release.bin: the release of the studio;
-# - beam.wasm, beam.mjs, worker.js, browser.js, browser/, app-com.js,
+# - beam.wasm, beam.mjs, worker.js, browser.js, browser/, app.com.js,
 #   runtime-id.js: the runtime. The VM runs in a Web Worker, which has no
 #   import map, so this worker.js imports the files of browser/;
 # - app/static.json: the static files that the site serves. It is empty:

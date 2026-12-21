@@ -12,8 +12,8 @@
 import { registerHooks } from 'node:module';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-// app-com.js and runtime-id.js import nothing: they load before the hooks.
-import { appFiles, appRelease } from '../runtime/app-com.js';
+// app.com.js and runtime-id.js import nothing: they load before the hooks.
+import { appFiles, appRelease } from '../runtime/app.com.js';
 import runtimeId from '../runtime/runtime-id.js';
 
 const runtimeUrl = new URL('../runtime/', import.meta.url);
@@ -42,7 +42,7 @@ export { appRelease, runtimeId };
 
 // The release of an app.com for this runtime (release.bin as an
 // ArrayBuffer). The file must come from the beam.com of the version of
-// this package: app-com.js refuses a file for another runtime.
+// this package: app.com.js refuses a file for another runtime.
 export function release(app) {
   return readApp(app, appRelease);
 }

@@ -440,7 +440,7 @@ The other modules of the package:
 
 | Import | What |
 |---|---|
-| `beam.com/app-com` | The reader of an `app.com`, for any host: `appRelease(read, size, { runtime })`. |
+| `beam.com/app.com` | The reader of an `app.com`, for any host: `appRelease(read, size, { runtime })`. `beam.com/app-com` is the same module, for the code of 0.1.0-rc.8 and before. |
 | `beam.com/runtime-id` | The identity of this runtime, for `appRelease`. |
 | `beam.com/worker` | The runtime (`worker.js` of Cloudflare Workers). |
 | `beam.com/beam.wasm` | The VM: ERTS built for WebAssembly. |

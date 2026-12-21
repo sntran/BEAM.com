@@ -116,6 +116,12 @@ notes of its release.
   a thread that the dylib starts gets a thread pointer of Cosmopolitan at
   its first call of beam.com. The build needs `clang` and `ld64.lld` for
   the helper. See "dyld on Apple silicon" in `docs/NIFS.md`.
+- The reader of an `app.com` for the hosts of the edge is `app.com.js`
+  (before: `app-com.js`). The npm package exports it as
+  `beam.com/app.com`, and `beam.com/app-com` stays for the code of
+  0.1.0-rc.8 and before. The name is in the identity of the runtime
+  (`sha256sum app.com.js beam.mjs beam.wasm worker.js`), so an `app.com`
+  of an older beam.com needs a new build for this runtime.
 - beam.com has no build of lazy_html. A project with lazy_html (the HTML
   parser of LiveViewTest) uses its precompiled NIF library of C++, with
   the libstdc++ of beam.com, or dyld on Apple silicon. beam.com is

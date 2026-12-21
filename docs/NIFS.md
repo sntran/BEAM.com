@@ -1195,7 +1195,7 @@ no code of a CPU, so it leaves out the native files of each priv
 directory: the AOT files, the native NIF objects, each `.so`, `.dylib`
 and `.dll`, and the builds of the platforms of a precompiled NIF
 (`beam_com-PLATFORM`). `native_file/1` of `beam_com_wasm` and
-`native()` of `app-com.js` have the rule. A package with only a native
+`native()` of `app.com.js` have the rule. A package with only a native
 NIF (vix, rusty_csv, ex_pdfium, lazy_html) has no NIF at the edge.
 
 - **Workers.** A Worker cannot compile WebAssembly at run time. So

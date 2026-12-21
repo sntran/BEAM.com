@@ -30,7 +30,7 @@
 // its path is the first argument (deno serve -A deno.js app.com, or
 // "args" of the "runtime" of Deno Deploy), else BEAM_APP. Then the same
 // file runs natively and here, with the runtime of DIR or of the npm
-// package (of the same beam.com: app-com.js checks it):
+// package (of the same beam.com: app.com.js checks it):
 //   deno serve -A node_modules/beam.com/runtime/deno.js app.com
 // This file is also the module "beam.com" of the npm package in Deno (the
 // condition "deno" of its exports), so the entry of a Worker runs here as

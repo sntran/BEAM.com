@@ -1405,7 +1405,7 @@ defmodule BeamComBuildTest do
 
       assert meta["runtime"] ==
                :beam_com_wasm.runtime_id([
-                 {~c"app-com.js", "the reader"},
+                 {~c"app.com.js", "the reader"},
                  {~c"beam.mjs", "the loader"},
                  {~c"beam.wasm", "the runtime"},
                  {~c"worker.js", "the worker"}
@@ -2688,7 +2688,7 @@ defmodule BeamComBuildTest do
   end
 
   # The fake root of prepare/1 with wasm_host: its application (wasm_tcp,
-  # with debug information), worker.js, app-com.js, and a runtime ("the
+  # with debug information), worker.js, app.com.js, and a runtime ("the
   # runtime" in beam.wasm). The fake executable has the new application too.
   defp edge_prepare(dir) do
     {root, _} = prepare(dir)
@@ -2708,7 +2708,7 @@ defmodule BeamComBuildTest do
 
     write(:filename.join(host, ~c"ebin"), ~c"wasm_tcp.beam", beam)
     write(:filename.join([host, ~c"priv", ~c"worker"]), ~c"worker.js", "the worker")
-    write(:filename.join([host, ~c"priv", ~c"worker"]), ~c"app-com.js", "the reader")
+    write(:filename.join([host, ~c"priv", ~c"worker"]), ~c"app.com.js", "the reader")
     write(:filename.join([host, ~c"priv", ~c"runtime"]), ~c"beam.wasm", "the runtime")
     write(:filename.join([host, ~c"priv", ~c"runtime"]), ~c"beam.mjs", "the loader")
     {root, fake_exe(dir, root)}

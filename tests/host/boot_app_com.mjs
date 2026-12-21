@@ -5,7 +5,7 @@
 //
 //   node tests/host/boot_app_com.mjs DIR APP.com [--get PATH] [--expect TEXT]
 //
-// The release comes from APP.com through app-com.js of DIR, with the
+// The release comes from APP.com through app.com.js of DIR, with the
 // identity of the runtime of DIR (runtime-id.js). Before the boot, each
 // .beam of the release must be a module after one gunzip at most: a
 // deflated entry of a gzip file would give a gzip file in a gzip file,
@@ -53,7 +53,7 @@ registerHooks({
 
 const t0 = performance.now();
 const { default: runtime } = await import(pathToFileURL(path.join(runtimeDir, 'runtime-id.js')).href);
-const { appRelease } = await import(pathToFileURL(path.join(runtimeDir, 'app-com.js')).href);
+const { appRelease } = await import(pathToFileURL(path.join(runtimeDir, 'app.com.js')).href);
 const file = await fs.open(app);
 const { size } = await file.stat();
 const read = async (at, n) => {

@@ -697,7 +697,7 @@ kept_data(Name, Root) ->
     end.
 
 %% --target wasm32 with -o FILE.com: the entries that the WebAssembly
-%% runtime reads (lib/, releases/ and .wasm/, see app-com.js of wasm_host)
+%% runtime reads (lib/, releases/ and .wasm/, see app.com.js of wasm_host)
 %% and the licenses, in a zip with no native program before them.
 output_data(Bin, Keep, New, Edge, _Exec, #{edge_only := true}) ->
     Edge =:= [] andalso

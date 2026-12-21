@@ -10,7 +10,7 @@
 # the page of Livebook in place of the page of beam.com:
 # - index.html, sw.js, vm.js, ws-shim.js: the page (see index.html);
 # - release.bin: the release of Livebook;
-# - beam.wasm, beam.mjs, worker.js, browser.js, browser/, app-com.js,
+# - beam.wasm, beam.mjs, worker.js, browser.js, browser/, app.com.js,
 #   runtime-id.js: the runtime. The VM runs in a Web Worker, which has no
 #   import map, so this worker.js imports the files of browser/;
 # - app/: the static files of Livebook, and app/static.json, their list;

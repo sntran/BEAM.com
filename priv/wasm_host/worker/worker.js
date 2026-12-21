@@ -57,7 +57,7 @@ async function loadRelease(env) {
 }
 
 // release.bin: "BEAMFS1\n", then (length, path, length, data) for each file.
-// Or the files of appFiles (app-com.js): {meta, files}, with no copy.
+// Or the files of appFiles (app.com.js): {meta, files}, with no copy.
 function unpack(FS, bytes) {
   if (bytes.files) {
     const dirs = new Set();
@@ -138,7 +138,7 @@ async function snapshotKey(env, meta, host) {
 }
 
 // A buffer of the files of the release: release.bin, or a buffer of
-// appFiles (app-com.js).
+// appFiles (app.com.js).
 const ofRelease = (release, buffer) => (release.buffers ? release.buffers.has(buffer) : buffer === release);
 
 // The memory and the open files of a VM whose threads all returned
@@ -1416,7 +1416,7 @@ export class Vm {
     // this.died itself keeps one reaction for each race until the VM stops.
     this.stopWaits = new Set();
     this.onDead = null;
-    // The static files of the release (appFiles of app-com.js), when the
+    // The static files of the release (appFiles of app.com.js), when the
     // release is loaded: a request for one of them needs no VM.
     this.statics = new Promise((resolve) => { this.gotStatics = resolve; });
     this.ready = this.boot(env);
