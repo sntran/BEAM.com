@@ -177,18 +177,31 @@ slow_output(Port, Acc) ->
 %% A node that writes 4097 bytes to a port program and halts at once. The
 %% program reads its input after 300 ms, and writes the number of bytes to
 %% a file.
+%%
+%% The program first makes a ready file (a built-in command of sh), and
+%% the node writes and halts only after the file exists. On Windows, the
+%% halt waits at most 2 s for the byte in the pipe, and the start of sh
+%% alone can take more time on a slow computer: CI on Windows arm64 once
+%% got 4096.
 halt_reader(Exe) ->
     Dir = filename:dirname(Exe),
     File = filename:join(Dir, "peer_check_halt.txt"),
+    Ready = filename:join(Dir, "peer_check_ready.txt"),
     _ = file:delete(File),
+    _ = file:delete(Ready),
     Code = lists:flatten(
-             io_lib:format("P = open_port({spawn, \"sh -c 'sleep 0.3; wc -c > peer_check_halt.txt'\"},"
-                           " [binary, use_stdio, {cd, ~p}]),"
-                           " port_command(P, binary:copy(<<\"h\">>, 4097)), halt().", [Dir])),
+             io_lib:format("P = open_port({spawn, \"sh -c ': > peer_check_ready.txt; sleep 0.3;"
+                           " wc -c > peer_check_halt.txt'\"}, [binary, use_stdio, {cd, ~p}]),"
+                           " W = fun W(0) -> ok; W(N) -> case filelib:is_regular(~p) of"
+                           " true -> ok; false -> timer:sleep(10), W(N - 1) end end,"
+                           " W(6000),"
+                           " port_command(P, binary:copy(<<\"h\">>, 4097)), halt().",
+                           [Dir, Ready])),
     Port = erl_port(Exe, Code, []),
     _ = port_output(Port, [], "halt reader"),
     Count = halt_count(File, erlang:monotonic_time(millisecond) + 60000),
     _ = file:delete(File),
+    _ = file:delete(Ready),
     io:format("halt reader ~ts~n", [Count]).
 
 %% The content of FILE when it has a complete line, or a text at the end
