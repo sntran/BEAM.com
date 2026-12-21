@@ -75,9 +75,18 @@
  *                   uses them: edge-triggered events of an eventfd and of
  *                   a socket, a wake from another thread, the close of
  *                   the peer, and EPOLL_CTL_DEL. -ENOSYS (of Linux) when
- *                   the system has no epoll (Windows).
+ *                   the system has no epoll (OpenBSD).
  *   ep_raw()        the same with raw system calls, as async-io uses them
  *                   (the backend linux_raw of rustix).
+ *   ep2()           4095 (12 bits): more of epoll and eventfd, on TCP
+ *                   sockets and between two threads (the comment of
+ *                   ep2()).
+ *   vm()            127 (7 bits): mappings of 4 GB with PROT_NONE, as
+ *                   wasmtime makes them, and munmap() of a part of a
+ *                   mapping (the comment of vm()).
+ *   fault()         7: handlers of SIGSEGV and SIGILL that return, the
+ *                   address of the fault, and code that the library
+ *                   writes (the comment of fault()).
  */
 /* The compiler of cosmocc has no headers for Linux: the types come from
  * the compiler. */
@@ -1230,6 +1239,393 @@ static term ep(env_t *env, int argc, const term *argv)
     RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
+/*
+ * ep2(): the rest of epoll that Tokio, async-io and hyper use, on TCP
+ * sockets of 127.0.0.1 and on eventfds. Linux itself gives each bit, so
+ * the harness runs it with the epoll of Linux and with the epoll on poll()
+ * of the loader (BEAM_COM_NIF_EPOLL=poll), which Windows uses.
+ */
+struct lin_sockaddr_in {
+    unsigned short family, port;
+    unsigned addr;
+    char zero[8];
+};
+int socket(int, int, int);
+int bind(int, const void *, unsigned);
+int listen(int, int);
+int connect(int, const void *, unsigned);
+int accept4(int, void *, unsigned *, int);
+int getsockname(int, void *, unsigned *);
+int shutdown(int, int);
+int fcntl(int, int, ...);
+long send(int, const void *, size_t, int);
+long recv(int, void *, size_t, int);
+
+#define EP_ONESHOT 0x40000000u
+#define EP_AGAIN 11
+#define EP_SOCK (EP_NONBLOCK | EP_CLOEXEC)
+
+static int ep_add(int e, int op, int fd, unsigned events, uint64_t data)
+{
+    struct lepoll_event ev;
+    ev.events = events;
+    ev.data = data;
+    return epoll_ctl(e, op, fd, &ev);
+}
+
+/* A pair of connected TCP sockets with O_NONBLOCK in SV, each in the epoll
+ * E (sv[0] with the data 10, sv[1] with 11). The listener is in it, too
+ * (12). 1 when each step gives its event. */
+static int ep_tcp(int e, int sv[2])
+{
+    struct lin_sockaddr_in a = { 2, 0, 0x0100007f, { 0 } }; /* AF_INET, 127.0.0.1 */
+    unsigned n = sizeof(a);
+    int l = socket(2, 1 | EP_SOCK, 0), r, ok;
+    sv[0] = sv[1] = -1;
+    if (l < 0 || bind(l, &a, sizeof(a)) || listen(l, 16) || getsockname(l, &a, &n) ||
+        ep_add(e, 1, l, EP_IN | EP_ET, 12))
+        return 0;
+    ok = accept4(l, NULL, NULL, EP_SOCK) == -1 && *__errno_location() == EP_AGAIN;
+    sv[0] = socket(2, 1 | EP_SOCK, 0);
+    r = connect(sv[0], &a, sizeof(a));
+    ok &= r == 0 || *__errno_location() == 115; /* EINPROGRESS */
+    ok &= !ep_add(e, 1, sv[0], EP_IN | EP_OUT | EP_RDHUP | EP_ET, 10);
+    ok &= ep_wait(0, e, 12, EP_IN, 5000) == 1 || ep_wait(0, e, 12, EP_IN, 5000) == 1;
+    sv[1] = accept4(l, NULL, NULL, EP_SOCK);
+    ok &= sv[1] >= 0 && accept4(l, NULL, NULL, EP_SOCK) == -1 && *__errno_location() == EP_AGAIN;
+    ok &= !ep_add(e, 1, sv[1], EP_IN | EP_OUT | EP_RDHUP | EP_ET, 11);
+    close(l);
+    return ok;
+}
+
+/* The events of E until none comes for 20 ms. */
+static void ep_quiet(int e)
+{
+    struct lepoll_event ev[8];
+    int i;
+    for (i = 0; i < 100 && epoll_wait(e, ev, 8, 20) > 0; i++)
+        ;
+}
+
+/* Writes to FD until EAGAIN: the count of the bytes, or -1. */
+static long ep_fill(int fd)
+{
+    static char b[65536];
+    long sum = 0, r;
+    while ((r = send(fd, b, sizeof(b), 0x4000)) > 0) /* MSG_NOSIGNAL */
+        if ((sum += r) > 256L * 1024 * 1024)
+            return -1;
+    return *__errno_location() == EP_AGAIN ? sum : -1;
+}
+
+/* Reads SUM bytes of FD, with the wait of EV for each EAGAIN. */
+static int ep_take(int e, int fd, uint64_t data, long sum)
+{
+    char b[8192];
+    long r;
+    while (sum > 0) {
+        r = recv(fd, b, sizeof(b), 0);
+        if (r > 0)
+            sum -= r;
+        else if (r == 0 || *__errno_location() != EP_AGAIN || ep_wait(0, e, data, EP_IN, 5000) != 1)
+            return 0;
+    }
+    return 1;
+}
+
+/* Two threads with one epoll and one eventfd each: PAIR.fd[1] goes to the
+ * other thread. A lost wake is a timeout of 5 s. */
+struct ep_pair {
+    int e[2], fd[2], bad;
+};
+
+static void *ep_pong(void *arg)
+{
+    struct ep_pair *p = arg;
+    uint64_t v = 1;
+    int i;
+    for (i = 0; i < 2000; i++) {
+        if (ep_wait(0, p->e[1], 1, EP_IN, 5000) != 1) {
+            p->bad = 1;
+            break;
+        }
+        write(p->fd[0], &v, 8);
+    }
+    return NULL;
+}
+
+static term ep2(env_t *env, int argc, const term *argv)
+{
+    struct lepoll_event ev;
+    struct ep_pair p = { { -1, -1 }, { -1, -1 }, 0 };
+    uint64_t v, thread;
+    int e = epoll_create1(EP_CLOEXEC), sv[2] = { -1, -1 }, ok = 0, fd, e2, i;
+    char b[64];
+    long n;
+    (void)argc, (void)argv;
+    if (e < 0) {
+        ok = -*__errno_location();
+        RET(env ? enif_make_int(env, ok) : (term)ok);
+    }
+    /* 1: listen, accept and connect with O_NONBLOCK. */
+    if (ep_tcp(e, sv))
+        ok |= 1;
+    ep_quiet(e);
+    /* 2: a read of fewer bytes than the library asks for, with no EAGAIN:
+     * the next data is an event. */
+    if (send(sv[1], b, 4, 0) == 4 && ep_wait(0, e, 10, EP_IN, 5000) == 1 &&
+        read(sv[0], b, sizeof(b)) == 4 && ep_wait(0, e, 10, EP_IN, 20) == 0 &&
+        send(sv[1], b, 5, 0) == 5 && ep_wait(0, e, 10, EP_IN, 5000) == 1 &&
+        recv(sv[0], b, sizeof(b), 0) == 5 && recv(sv[0], b, sizeof(b), 0) == -1 &&
+        *__errno_location() == EP_AGAIN)
+        ok |= 2;
+    /* 4: a full socket: EAGAIN, and EPOLLOUT when the peer reads. */
+    n = ep_fill(sv[0]);
+    if (n > 0 && ep_wait(0, e, 10, EP_OUT, 20) == 0) {
+        /* 8: the peer closes its half: EPOLLRDHUP and the end of the data,
+         * and the other half still sends. */
+        if (!shutdown(sv[1], 1) && ep_wait(0, e, 10, EP_RDHUP, 5000) == 1 &&
+            recv(sv[0], b, sizeof(b), 0) == 0 && ep_wait(0, e, 10, EP_OUT | EP_HUP, 50) == 0)
+            ok |= 8;
+        if (ep_take(e, sv[1], 11, n) && ep_wait(0, e, 10, EP_OUT, 5000) == 1 &&
+            send(sv[0], b, 6, 0) == 6 && ep_take(e, sv[1], 11, 6))
+            ok |= 4;
+    }
+    /* 16: a closed fd is not in the epoll: its number can come again. */
+    fd = sv[0];
+    close(sv[0]);
+    ep_quiet(e);
+    if (epoll_ctl(e, 3, fd, &ev) == -1 && *__errno_location() == 9) /* EBADF */
+        ok |= 16;
+    close(sv[1]);
+    ep_quiet(e);
+    /* 32: the value of an eventfd: the sum of the writes, then EAGAIN. */
+    fd = eventfd(5, EP_SOCK);
+    v = 7;
+    if (!ep_add(e, 1, fd, EP_IN | EP_ET, 1) && ep_wait(0, e, 1, EP_IN, 5000) == 1 &&
+        write(fd, &v, 8) == 8 && ep_wait(0, e, 1, EP_IN, 5000) == 1 && read(fd, &v, 8) == 8 &&
+        v == 12 && read(fd, &v, 8) == -1 && *__errno_location() == EP_AGAIN)
+        ok |= 32;
+    /* 64: with no EPOLLET, each wait gives the event until the read. */
+    v = 1;
+    if (!ep_add(e, 3, fd, EP_IN, 2) && ep_wait(0, e, 2, EP_IN, 20) == 0 && write(fd, &v, 8) == 8 &&
+        ep_wait(0, e, 2, EP_IN, 5000) == 1 && ep_wait(0, e, 2, EP_IN, 0) == 1 &&
+        read(fd, &v, 8) == 8 && ep_wait(0, e, 2, EP_IN, 20) == 0)
+        ok |= 64;
+    /* 128: EPOLLONESHOT gives one event until EPOLL_CTL_MOD. */
+    if (!ep_add(e, 3, fd, EP_IN | EP_ONESHOT, 3) && write(fd, &v, 8) == 8 &&
+        ep_wait(0, e, 3, EP_IN, 5000) == 1 && write(fd, &v, 8) == 8 &&
+        ep_wait(0, e, 3, EP_IN, 20) == 0 && !ep_add(e, 3, fd, EP_IN | EP_ONESHOT, 4) &&
+        ep_wait(0, e, 4, EP_IN, 5000) == 1)
+        ok |= 128;
+    /* 256: a copy of the epoll fd (the registry of mio), after the close of
+     * the first fd. */
+    e2 = fcntl(e, 1030, 0); /* F_DUPFD_CLOEXEC */
+    close(e);
+    if (e2 >= 0 && !ep_add(e2, 3, fd, EP_IN | EP_ET, 5) && ep_wait(0, e2, 5, EP_IN, 5000) == 1 &&
+        write(fd, &v, 8) == 8 && ep_wait(0, e2, 5, EP_IN, 5000) == 1)
+        ok |= 256;
+    /* 512: the errors EEXIST, ENOENT, and EBADF. */
+    if (ep_add(e2, 1, fd, EP_IN, 0) == -1 && *__errno_location() == 17 &&
+        ep_add(e2, 2, fd, 0, 0) == 0 && ep_add(e2, 2, fd, 0, 0) == -1 &&
+        *__errno_location() == 2 && epoll_wait(e, &ev, 1, 0) == -1 && *__errno_location() == 9)
+        ok |= 512;
+    close(fd);
+    close(e2);
+    /* 1024: 2000 round trips of two threads. */
+    for (i = 0; i < 2; i++) {
+        p.e[i] = epoll_create1(EP_CLOEXEC);
+        p.fd[i] = eventfd(0, EP_SOCK);
+        ep_add(p.e[i], 1, p.fd[i], EP_IN | EP_ET, 1);
+    }
+    if (!pthread_create(&thread, NULL, ep_pong, &p)) {
+        for (i = 0; i < 2000 && !p.bad; i++)
+            if (write(p.fd[1], &v, 8) != 8 || ep_wait(0, p.e[0], 1, EP_IN, 5000) != 1)
+                break;
+        if (i == 2000)
+            ok |= 1024;
+        pthread_join(thread, NULL);
+    }
+    /* 2048: socketpair() with SOCK_NONBLOCK, as the signal pipe of Tokio. */
+    if (!socketpair(1, 1 | EP_SOCK, 0, sv)) { /* AF_UNIX, SOCK_STREAM */
+        if (!ep_add(p.e[0], 1, sv[0], EP_IN | EP_RDHUP | EP_ET, 6) &&
+            read(sv[0], b, sizeof(b)) == -1 && *__errno_location() == EP_AGAIN &&
+            ep_wait(0, p.e[0], 6, EP_IN, 20) == 0 && write(sv[1], b, 3) == 3 &&
+            ep_wait(0, p.e[0], 6, EP_IN, 5000) == 1 && read(sv[0], b, sizeof(b)) == 3 &&
+            read(sv[0], b, sizeof(b)) == -1 && *__errno_location() == EP_AGAIN)
+            ok |= 2048;
+        close(sv[0]);
+        close(sv[1]);
+    }
+    for (i = 0; i < 2; i++) {
+        close(p.e[i]);
+        close(p.fd[i]);
+    }
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
+/*
+ * vm(): the memory of wasmtime. 64 mappings of 4 GB with PROT_NONE, which
+ * use no memory until mprotect() makes pages accessible, with the
+ * functions of glibc. On Windows, the loader reserves them
+ * (bcn_glibc_mmap() of beam_com_nif_glibc.c).
+ */
+void *mmap(void *, size_t, int, int, int, long);
+int munmap(void *, size_t);
+int mprotect(void *, size_t, int);
+int madvise(void *, size_t, int);
+void *mremap(void *, size_t, size_t, int, ...);
+
+static term vm(env_t *env, int argc, const term *argv)
+{
+    static char *m[64];
+    char *p;
+    size_t size = (size_t)4 << 30;
+    int i, n, ok = 0, bad = 0;
+    (void)argc, (void)argv;
+    for (n = 0; n < 64; n++) {
+        m[n] = mmap(NULL, size, 0, 0x4022, -1, 0); /* PRIVATE, ANONYMOUS, NORESERVE */
+        if (m[n] == (char *)-1)
+            break;
+    }
+    if (n == 64)
+        ok |= 1;
+    /* 2: the first pages for each one, and the pages after them later. */
+    for (i = 0; i < n; i++) {
+        if (mprotect(m[i], 65536, 3)) { /* PROT_READ | PROT_WRITE */
+            bad = 1;
+            break;
+        }
+        bad |= m[i][0] || m[i][65535];
+        m[i][0] = m[i][65535] = (char)(i + 1);
+        if (mprotect(m[i], 131072, 3)) {
+            bad = 1;
+            break;
+        }
+        bad |= m[i][0] != (char)(i + 1) || m[i][65535] != (char)(i + 1) || m[i][65536];
+        m[i][131071] = 7;
+    }
+    if (n && !bad)
+        ok |= 2;
+    if (n > 1 && !bad) {
+        /* 4: MADV_DONTNEED gives zeros, and the pages stay accessible. */
+        if (!madvise(m[0], 65536, 4) && !m[0][0] && !m[0][65535] && m[0][131071] == 7) {
+            m[0][5] = 5;
+            ok |= 4;
+        }
+        /* 8: PROT_NONE, and then the data again. */
+        if (!mprotect(m[0], size, 0) && !mprotect(m[0], 131072, 1) && m[0][5] == 5 &&
+            m[0][131071] == 7)
+            ok |= 8;
+        /* 16: MAP_FIXED gives new pages of zeros in the mapping. */
+        if (mmap(m[1], 65536, 3, 0x32, -1, 0) == m[1] && !m[1][0] && !m[1][65535] &&
+            m[1][131071] == 7)
+            ok |= 16;
+    }
+    /* 64: munmap() of the end and of the start of a mapping, as wasmtime
+     * cuts its code, and mremap(). */
+    p = mmap(NULL, 196608, 3, 0x22, -1, 0);
+    if (p != (char *)-1) {
+        p[0] = 1, p[65536] = 2, p[131072] = 3;
+        if (!munmap(p + 131072, 65536) && !munmap(p, 65536) && p[65536] == 2 &&
+            !mprotect(p + 65536, 65536, 1) && p[65536] == 2 && !munmap(p + 65536, 65536) &&
+            (p = mmap(NULL, 65536, 3, 0x22, -1, 0)) != (char *)-1) {
+            p[0] = 4, p[65535] = 5;
+            p = mremap(p, 65536, 1 << 20, 1); /* MREMAP_MAYMOVE */
+            if (p != (char *)-1 && p[0] == 4 && p[65535] == 5 && !p[65536] && !p[(1 << 20) - 1] &&
+                mremap(p, 1 << 20, 65536, 0) == p && p[65535] == 5 && !munmap(p, 65536))
+                ok |= 64;
+        }
+    }
+    /* 32: each mapping goes away. */
+    for (i = bad = 0; i < n; i++)
+        bad |= munmap(m[i], size) != 0;
+    if (n && !bad)
+        ok |= 32;
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
+/*
+ * fault(): a handler of a crash signal, as wasmtime uses it. 1: SIGSEGV
+ * gives the address that the instruction used, and the instruction runs
+ * again after the handler. 2: SIGILL, whose handler goes to the next
+ * instruction with the context. 4: code that the library writes, as
+ * wasmtime does it: on aarch64, with a read of CTR_EL0 and ic ivau, which
+ * Windows does not permit (the loader changes the instructions).
+ */
+static char *volatile fault_page;
+static volatile int fault_ok;
+
+static void fault_handler(int sig, void *info, void *ctx)
+{
+    if (sig == 11) { /* SIGSEGV: si_addr is at 16 */
+        if (*(char **)((char *)info + 16) == fault_page + 100)
+            fault_ok |= 1;
+        mprotect(fault_page, 4096, 3);
+    } else {
+#if defined(__x86_64__)
+        *(uint64_t *)((char *)ctx + 168) += 2; /* rip, ud2 */
+#else
+        *(uint64_t *)((char *)ctx + 440) += 4; /* pc, udf */
+#endif
+        fault_ok |= 2;
+    }
+}
+
+static term fault(env_t *env, int argc, const term *argv)
+{
+    struct lsigaction a, segv, ill;
+    int ok = 0;
+    size_t i;
+    (void)argc, (void)argv;
+    for (i = 0; i < sizeof(a); i++)
+        ((char *)&a)[i] = 0;
+    a.handler = (void *)fault_handler;
+    a.flags = 4; /* SA_SIGINFO */
+    fault_page = mmap(NULL, 65536, 0, 0x22, -1, 0);
+    if (fault_page != (char *)-1 && !sigaction(11, &a, &segv) &&
+        !sigaction(4, &a, &ill)) {
+        fault_ok = 0;
+        *(volatile char *)(fault_page + 100) = 9;
+        if (fault_page[100] == 9 && fault_ok == 1)
+            ok |= 1;
+#if defined(__x86_64__)
+        __asm__ volatile("ud2");
+#else
+        __asm__ volatile("udf #0");
+#endif
+        if (fault_ok & 2)
+            ok |= 2;
+        sigaction(11, &segv, NULL);
+        sigaction(4, &ill, NULL);
+        {
+#if defined(__x86_64__)
+            static const unsigned char code[] = { 0xb8, 42, 0, 0, 0, 0xc3 }; /* mov $42,%eax; ret */
+#else
+            static const unsigned code[] = { 0x52800540, 0xd65f03c0 }; /* mov w0, #42; ret */
+            uint64_t ctr, line, p;
+#endif
+            for (i = 0; i < sizeof(code); i++)
+                fault_page[i] = ((const char *)code)[i];
+#if defined(__aarch64__)
+            __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+            line = 4u << (ctr >> 16 & 15);
+            for (p = (uint64_t)fault_page & -line; p < (uint64_t)fault_page + sizeof(code); p += line)
+                __asm__ volatile("dc cvau, %0" : : "r"(p));
+            __asm__ volatile("dsb ish");
+            line = 4u << (ctr & 15);
+            for (p = (uint64_t)fault_page & -line; p < (uint64_t)fault_page + sizeof(code); p += line)
+                __asm__ volatile("ic ivau, %0" : : "r"(p));
+            __asm__ volatile("dsb ish\n\tisb");
+#endif
+            if (!mprotect(fault_page, 4096, 5) && ((int (*)(void))fault_page)() == 42)
+                ok |= 4;
+        }
+        munmap(fault_page, 65536);
+    }
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
 static term ep_raw(env_t *env, int argc, const term *argv)
 {
     int ok;
@@ -1275,6 +1671,8 @@ static struct func funcs[] = {
     { "deps", 0, deps, 0 },         { "dl", 0, dl, 0 },
     { "raw", 0, raw, 0 },           { "raw2", 0, raw2, 0 },
     { "ep", 0, ep, 0 },             { "ep_raw", 0, ep_raw, 0 },
+    { "ep2", 0, ep2, 0 },           { "vm", 0, vm, 0 },
+    { "fault", 0, fault, 0 },
 };
 static struct {
     int major, minor;

@@ -652,6 +652,8 @@ static int bcn_so_linux_oflags(int h)
     return r;
 }
 
+static int bcn_ep_copied(int fd, int fd2);
+
 /* fcntl() and fcntl64() of glibc and musl: the commands, the lock types
  * and the flags of Linux. struct flock of Linux has the layout of
  * Cosmopolitan; l_type has other numbers. */
@@ -661,10 +663,10 @@ static int bcn_so_fcntl(int fd, int cmd, uintptr_t arg)
     int r;
     switch (cmd) {
     case 0: /* F_DUPFD */
-        r = fcntl(fd, F_DUPFD, (int)arg);
+        r = bcn_ep_copied(fd, fcntl(fd, F_DUPFD, (int)arg));
         break;
     case 1030: /* F_DUPFD_CLOEXEC */
-        r = fcntl(fd, F_DUPFD_CLOEXEC, (int)arg);
+        r = bcn_ep_copied(fd, fcntl(fd, F_DUPFD_CLOEXEC, (int)arg));
         break;
     case 1: /* F_GETFD */
         r = fcntl(fd, F_GETFD);
@@ -740,6 +742,8 @@ static int bcn_so_mutexattr_gettype(const pthread_mutexattr_t *a, int *type)
     return r;
 }
 
+static void *bcn_res_mremap(void *old, size_t oldsize, size_t size, int flags);
+
 /* mremap(): MREMAP_MAYMOVE (1) of Linux. Outside Linux, it fails, and
  * the code of SQLite (for example) maps the file again. */
 static void *bcn_so_mremap(void *old, size_t oldsize, size_t size, int flags, ...)
@@ -749,7 +753,8 @@ static void *bcn_so_mremap(void *old, size_t oldsize, size_t size, int flags, ..
         set_linux_errno(22);
         return MAP_FAILED;
     }
-    r = mremap(old, oldsize, size, (flags & 1) ? MREMAP_MAYMOVE : 0);
+    if (!(r = bcn_res_mremap(old, oldsize, size, flags)))
+        r = mremap(old, oldsize, size, (flags & 1) ? MREMAP_MAYMOVE : 0);
     if (r == MAP_FAILED)
         set_linux_errno(linux_errno(errno));
     return r;
@@ -913,13 +918,14 @@ static pthread_mutex_t bcn_so_sig_lock = PTHREAD_MUTEX_INITIALIZER;
  * linux_raw of rustix (wasmtime, async-io, crossterm, fs4), and others.
  * The loader does not see these calls, and on another system the same
  * numbers are other system calls. So off Linux, the loader changes each
- * such instruction of the library to an instruction that stops (ud2 on
- * x86_64, udf on aarch64: so_raw_scan()). so_sig_entry() gets the SIGILL
- * of a changed instruction, runs the call with the functions of the
- * program (so_raw_call()), puts the result of Linux in the register of
- * the result, and goes to the next instruction. A call that the loader
- * does not know gives -ENOSYS. BEAM_COM_NIF_SYSCALL=trap does it also on
- * Linux (for the tests), and BEAM_COM_NIF_SYSCALL=0 never.
+ * such instruction of the library (so_raw_scan()). On x86_64, it becomes
+ * ud2: so_sig_entry() gets the SIGILL, runs the call with the functions
+ * of the program (so_raw_call()), puts the result of Linux in the
+ * register of the result, and goes to the next instruction. On aarch64,
+ * it becomes a branch to a stub that calls so_raw_call() with no signal
+ * (BCN_RAW_STUB). A call that the loader does not know gives -ENOSYS.
+ * BEAM_COM_NIF_SYSCALL=trap does it also on Linux (for the tests), and
+ * BEAM_COM_NIF_SYSCALL=0 never.
  */
 struct so_raw_tab {
     size_t n;
@@ -1006,7 +1012,7 @@ enum {
     SO_RAW_GETEGID, SO_RAW_XATTR, SO_RAW_SCHED_YIELD, SO_RAW_GETCWD, SO_RAW_EPOLL_CREATE,
     SO_RAW_EPOLL_CREATE1, SO_RAW_EPOLL_CTL, SO_RAW_EPOLL_WAIT, SO_RAW_EPOLL_PWAIT,
     SO_RAW_EVENTFD, SO_RAW_EVENTFD2, SO_RAW_MMAP, SO_RAW_MUNMAP, SO_RAW_MPROTECT, SO_RAW_MADVISE,
-    SO_RAW_MREMAP,
+    SO_RAW_MREMAP, SO_RAW_SYSCALL,
 };
 
 /* The number of the call of the system call NR of Linux. */
@@ -1059,6 +1065,8 @@ static int so_raw_op(long nr)
     case 281: return SO_RAW_EPOLL_PWAIT;
     case 284: return SO_RAW_EVENTFD;
     case 290: return SO_RAW_EVENTFD2;
+    case 202: return SO_RAW_SYSCALL; /* futex */
+    case 324: return SO_RAW_SYSCALL; /* membarrier */
     case 291: return SO_RAW_EPOLL_CREATE1;
     case 257: return SO_RAW_OPENAT;
     case 258: return SO_RAW_MKDIRAT;
@@ -1079,6 +1087,8 @@ static int so_raw_op(long nr)
 #else
     switch (nr) {
     case 19: return SO_RAW_EVENTFD2;
+    case 98: return SO_RAW_SYSCALL; /* futex */
+    case 283: return SO_RAW_SYSCALL; /* membarrier */
     case 20: return SO_RAW_EPOLL_CREATE1;
     case 21: return SO_RAW_EPOLL_CTL;
     case 22: return SO_RAW_EPOLL_PWAIT;
@@ -1150,7 +1160,17 @@ static int bcn_glibc_epoll_ctl(int epfd, int op, int fd, void *event);
 static int bcn_glibc_epoll_pwait(int epfd, void *events, int max, int timeout,
                                  const void *sigmask);
 static int bcn_glibc_eventfd(unsigned initval, int flags);
+static ssize_t bcn_ep_read(int fd, void *b, size_t n);
+static ssize_t bcn_ep_write(int fd, const void *b, size_t n);
+static ssize_t bcn_ep_readv(int fd, const struct iovec *v, int n);
+static ssize_t bcn_ep_writev(int fd, const struct iovec *v, int n);
+static int bcn_ep_close(int fd);
+static int bcn_ep_dup(int fd);
+static int bcn_ep_dup3(int fd, int to, int f);
 static int bcn_glibc_madvise(void *a, size_t n, int advice);
+static int bcn_glibc_mprotect(void *a, size_t n, int prot);
+static int bcn_glibc_munmap(void *a, size_t n);
+static void *bcn_glibc_mmap(void *a, size_t n, int prot, int flags, int fd, long off);
 static void *bcn_so_mremap(void *old, size_t oldsize, size_t size, int flags, ...);
 
 /* The flags O_CLOEXEC, O_NONBLOCK and O_DIRECT of Linux (pipe2(), dup3()):
@@ -1189,9 +1209,9 @@ static long so_raw_ioctl(int fd, unsigned long req, void *arg)
     return -1;
 }
 
-/* BEAM_COM_NIF_DEBUG: one line for each number of a call that gives
- * ENOSYS. */
-static void so_raw_note(long nr)
+/* BEAM_COM_NIF_DEBUG: one line for each number of a call, for its first
+ * error. */
+static void so_raw_note(long nr, long err)
 {
     static _Atomic uint64_t seen[8];
     uint64_t bit;
@@ -1199,7 +1219,8 @@ static void so_raw_note(long nr)
         return;
     bit = 1ull << (nr % 64);
     if (!(atomic_fetch_or(&seen[nr / 64], bit) & bit))
-        fprintf(stderr, "nif_syscall: the raw system call %ld of Linux gives ENOSYS\n", nr);
+        fprintf(stderr, "nif_syscall: the raw system call %ld of Linux gives the error %ld%s\n", nr,
+                err, err == 38 ? " (ENOSYS)" : "");
 }
 
 /* The system call NR of Linux with the arguments A: the result of Linux,
@@ -1207,15 +1228,17 @@ static void so_raw_note(long nr)
  * (above) give errno in the numbers of Linux or of the system: with
  * last_errno at -1, beam_rs___errno_location() gives the number of Linux
  * for both (c_src/rust/cosmo_rust.c). */
-static long so_raw_call(long nr, const long *a)
+static long so_raw_run(long nr, const long *a)
 {
     long r;
     int fl;
     last_errno = -1;
     switch (so_raw_op(nr)) {
-    case SO_RAW_READ: r = read((int)a[0], (void *)a[1], (size_t)a[2]); break;
-    case SO_RAW_WRITE: r = write((int)a[0], (const void *)a[1], (size_t)a[2]); break;
-    case SO_RAW_CLOSE: r = close((int)a[0]); break;
+    case SO_RAW_READ: r = bcn_ep_read((int)a[0], (void *)a[1], (size_t)a[2]); break;
+    case SO_RAW_WRITE:
+        r = bcn_ep_write((int)a[0], (const void *)a[1], (size_t)a[2]);
+        break;
+    case SO_RAW_CLOSE: r = bcn_ep_close((int)a[0]); break;
     case SO_RAW_GETPID: return getpid();
     case SO_RAW_GETTID: return gettid();
     case SO_RAW_LSEEK: r = lseek((int)a[0], (off_t)a[1], (int)a[2]); break;
@@ -1223,8 +1246,10 @@ static long so_raw_call(long nr, const long *a)
     case SO_RAW_PWRITE:
         r = pwrite((int)a[0], (const void *)a[1], (size_t)a[2], (off_t)a[3]);
         break;
-    case SO_RAW_READV: r = readv((int)a[0], (const struct iovec *)a[1], (int)a[2]); break;
-    case SO_RAW_WRITEV: r = writev((int)a[0], (const struct iovec *)a[1], (int)a[2]); break;
+    case SO_RAW_READV: r = bcn_ep_readv((int)a[0], (const struct iovec *)a[1], (int)a[2]); break;
+    case SO_RAW_WRITEV:
+        r = bcn_ep_writev((int)a[0], (const struct iovec *)a[1], (int)a[2]);
+        break;
     case SO_RAW_FSTAT: r = beam_rs_fstat((int)a[0], (struct musl_stat *)a[1]); break;
     case SO_RAW_STAT: r = beam_rs_stat((const char *)a[0], (struct musl_stat *)a[1]); break;
     case SO_RAW_LSTAT: r = beam_rs_lstat((const char *)a[0], (struct musl_stat *)a[1]); break;
@@ -1276,12 +1301,8 @@ static long so_raw_call(long nr, const long *a)
             return -22;
         r = pipe2((int *)a[0], fl);
         break;
-    case SO_RAW_DUP: r = dup((int)a[0]); break;
-    case SO_RAW_DUP3:
-        if ((fl = so_raw_oflags(a[2])) < 0 || (fl & ~O_CLOEXEC))
-            return -22;
-        r = dup3((int)a[0], (int)a[1], fl);
-        break;
+    case SO_RAW_DUP: r = bcn_ep_dup((int)a[0]); break;
+    case SO_RAW_DUP3: r = bcn_ep_dup3((int)a[0], (int)a[1], (int)a[2]); break;
     case SO_RAW_GETRANDOM:
         /* GRND_NONBLOCK (1) and GRND_RANDOM (2) */
         r = getrandom((void *)a[0], (size_t)a[1], ((a[2] & 1) ? GRND_NONBLOCK : 0) |
@@ -1317,13 +1338,13 @@ static long so_raw_call(long nr, const long *a)
     case SO_RAW_EVENTFD2: r = bcn_glibc_eventfd((unsigned)a[0], (int)a[1]); break;
     case SO_RAW_MMAP: {
         /* The flags of Linux (beam_rs_mmap()). PROT_* are the same. */
-        void *p = beam_rs_mmap((void *)a[0], (size_t)a[1], (int)a[2], (int)a[3], (int)a[4], a[5]);
+        void *p = bcn_glibc_mmap((void *)a[0], (size_t)a[1], (int)a[2], (int)a[3], (int)a[4], a[5]);
         if (p == MAP_FAILED)
             return -(long)*beam_rs___errno_location();
         return (long)p;
     }
-    case SO_RAW_MUNMAP: r = munmap((void *)a[0], (size_t)a[1]); break;
-    case SO_RAW_MPROTECT: r = mprotect((void *)a[0], (size_t)a[1], (int)a[2]); break;
+    case SO_RAW_MUNMAP: r = bcn_glibc_munmap((void *)a[0], (size_t)a[1]); break;
+    case SO_RAW_MPROTECT: r = bcn_glibc_mprotect((void *)a[0], (size_t)a[1], (int)a[2]); break;
     case SO_RAW_MADVISE: r = bcn_glibc_madvise((void *)a[0], (size_t)a[1], (int)a[2]); break;
     case SO_RAW_MREMAP: {
         void *p = bcn_so_mremap((void *)a[0], (size_t)a[1], (size_t)a[2], (int)a[3], (void *)a[4]);
@@ -1331,12 +1352,18 @@ static long so_raw_call(long nr, const long *a)
             return -(long)*beam_rs___errno_location();
         return (long)p;
     }
-    default:
-        if (nif_debug)
-            so_raw_note(nr);
-        return -38; /* ENOSYS */
+    case SO_RAW_SYSCALL: r = beam_rs_syscall(nr, a[0], a[1], a[2], a[3], a[4], a[5]); break;
+    default: return -38; /* ENOSYS */
     }
     return r < 0 ? -(long)*beam_rs___errno_location() : r;
+}
+
+static long so_raw_call(long nr, const long *a)
+{
+    long r = so_raw_run(nr, a);
+    if (nif_debug && r < 0 && r > -4096)
+        so_raw_note(nr, -r);
+    return r;
 }
 
 /* 1 when the SIGILL of the context CTX comes from a changed instruction:
@@ -1401,6 +1428,86 @@ static void so_raw_chain(int sig, siginfo_t *si, void *ctx)
     signal(sig, SIG_DFL);
 }
 
+/*
+ * The crash signals on Windows. Cosmopolitan makes them in a vectored
+ * exception handler, and two things there differ from Linux:
+ *
+ *   - si_addr of an access violation is the address of the instruction,
+ *     and not the address that the instruction used. wasmtime reads
+ *     si_addr, and stops the process when it is not in a memory of the
+ *     module.
+ *   - On arm64 with a CPU that has SVE, the context of the thread has the
+ *     flag of the extended state. Cosmopolitan copies only the part of
+ *     the context before this state, and NtContinue() then refuses it
+ *     (STATUS_INVALID_PARAMETER), so no handler could return.
+ *
+ * so_win_fault() runs before the handler of Cosmopolitan. It keeps the
+ * address for so_sig_entry(), and clears the flag: the return from the
+ * signal then does not restore the part of the SVE registers after the
+ * first 128 bits. It runs on the thread of the exception, with any value
+ * in x28, so it uses no thread-local data.
+ */
+#include <libc/nt/enum/context.h>
+#include <libc/nt/enum/status.h>
+#include <libc/nt/signals.h>
+#include <libc/nt/struct/context.h>
+#include <libc/nt/struct/ntexceptionpointers.h>
+
+#if defined(__x86_64__)
+#define BCN_NT_ABI __attribute__((__ms_abi__))
+#else
+#define BCN_NT_ABI
+#endif
+
+static struct {
+    _Atomic(uint32_t) tid;
+    _Atomic(uintptr_t) pc, addr;
+} so_win_faults[256];
+
+/* The thread identifier of Windows, from the TEB. */
+static uint32_t so_win_tid(void)
+{
+    uint32_t t;
+#if defined(__x86_64__)
+    __asm__("mov %%gs:0x48,%0" : "=r"(t));
+#else
+    __asm__("ldr %w0,[x18,#0x48]" : "=r"(t));
+#endif
+    return t;
+}
+
+static int32_t BCN_NT_ABI so_win_fault(struct NtExceptionPointers *ep)
+{
+    uint32_t code = ep->ExceptionRecord->ExceptionCode, t = so_win_tid();
+    size_t i = (t >> 2) % (sizeof(so_win_faults) / sizeof(so_win_faults[0]));
+    if ((code == kNtStatusAccessViolation || code == kNtStatusInPageError) &&
+        ep->ExceptionRecord->NumberParameters >= 2) {
+        atomic_store(&so_win_faults[i].tid, t);
+        atomic_store(&so_win_faults[i].pc, (uintptr_t)ep->ExceptionRecord->ExceptionAddress);
+        atomic_store(&so_win_faults[i].addr, (uintptr_t)ep->ExceptionRecord->ExceptionInformation[1]);
+    }
+#if defined(__aarch64__)
+    ep->ContextRecord->ContextFlags &= ~0x20u; /* CONTEXT_ARM64_XSTATE */
+#endif
+    return 0; /* EXCEPTION_CONTINUE_SEARCH */
+}
+
+static void so_win_fault_install(void)
+{
+    static atomic_flag done = ATOMIC_FLAG_INIT;
+    if (IsWindows() && !atomic_flag_test_and_set(&done))
+        AddVectoredExceptionHandler(1, (void *)so_win_fault);
+}
+
+static void so_win_fault_addr(siginfo_t *si)
+{
+    uint32_t t = so_win_tid();
+    size_t i = (t >> 2) % (sizeof(so_win_faults) / sizeof(so_win_faults[0]));
+    if (atomic_load(&so_win_faults[i].tid) == t &&
+        atomic_load(&so_win_faults[i].pc) == (uintptr_t)si->si_addr)
+        si->si_addr = (void *)atomic_load(&so_win_faults[i].addr);
+}
+
 static void so_sig_entry(int sig, siginfo_t *si, void *ctx)
 {
     void (*h)(int, siginfo_t *, void *) = NULL;
@@ -1408,6 +1515,8 @@ static void so_sig_entry(int sig, siginfo_t *si, void *ctx)
         return;
     if (sig > 0 && sig <= 64)
         h = (void (*)(int, siginfo_t *, void *))atomic_load(&bcn_so_sigcall[sig]);
+    if (h && IsWindows() && (sig == SIGSEGV || sig == SIGBUS))
+        so_win_fault_addr(si);
     if (h)
         h(so_sig_linux(sig), si, ctx);
     else if (sig == SIGILL)
@@ -1446,6 +1555,7 @@ static int bcn_so_sigaction(int lsig, const struct bcn_linux_sigaction *act,
     }
     memset(&c, 0, sizeof(c));
     if (act) {
+        so_win_fault_install();
         so_sigset(&c.sa_mask, act->mask);
         c.sa_flags = so_sa_flags(act->flags);
         if (act->handler == (void *)so_sig_entry ||
@@ -1700,8 +1810,8 @@ static const struct {
     { "lseek64", (void *)lseek },
     { "lstat", (void *)beam_rs_lstat },
     { "lstat64", (void *)beam_rs_lstat },
-    { "mmap", (void *)beam_rs_mmap },
-    { "mmap64", (void *)beam_rs_mmap },
+    { "mmap", (void *)bcn_glibc_mmap },
+    { "mmap64", (void *)bcn_glibc_mmap },
     { "mremap", (void *)bcn_so_mremap },
     { "nftw", (void *)bcn_so_nftw },
     { "open", (void *)beam_rs_open },
@@ -1796,6 +1906,7 @@ typedef struct {
     int glibc;             /* it needs libc.so.6 (so_sym(): strerror_r()) */
     uintptr_t *raw;        /* the changed instructions of raw system calls (so_raw_scan()) */
     size_t nraw, raw_cap;
+    size_t raw_slots;      /* aarch64: the stubs in use */
     int raw_published;
     uint8_t *raw_stubs;    /* aarch64: a stub for each svc #0, after the image */
     size_t raw_stub_cap;
@@ -2266,6 +2377,12 @@ long so_raw_svc_c(long a0, long a1, long a2, long a3, long a4, long a5, long nr)
 {
     long a[6] = { a0, a1, a2, a3, a4, a5 }, r;
     int e = errno, le = last_errno;
+    if (nr == -1) { /* ic ivau (so_raw_ivau_write()) */
+        char *line = (char *)(a0 & ~63L);
+        __builtin___clear_cache(line, line + 64);
+        errno = e;
+        return 0;
+    }
     r = so_raw_call(nr, a);
     errno = e;
     last_errno = le;
@@ -3486,6 +3603,8 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     if ((a = so_a64_shim(name)))
         return so_import(s, i, (uintptr_t)a, out);
 #endif
+    if ((a = bcn_ep_shim(name)))
+        return so_import(s, i, (uintptr_t)a, out);
     /* strerror_r() of glibc gives the text (GNU), and the one of musl
      * gives 0 or an error number (POSIX, as __xpg_strerror_r() of glibc). */
     if (!strcmp(name, "strerror_r"))
@@ -4114,8 +4233,10 @@ static int so_irelative(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, const u
  * of each function. On x86_64, the length decoder of XED reads each
  * instruction of each function, and each syscall (0f 05) becomes ud2 (0f
  * 0b): the same bytes in another instruction do not change. On aarch64,
- * each svc #0 becomes udf #0x5c5c. A function that XED cannot read stops
- * at that instruction. It runs after the relocations, while each page is
+ * each svc #0 becomes a branch to its stub (so_raw_stub_write()). The
+ * scan of a function that XED cannot read stops at that instruction. On
+ * aarch64, it also changes the reads of CTR_EL0 and ic ivau, which
+ * Windows does not permit. It runs after the relocations, while each page is
  * writable.
  */
 #if defined(__x86_64__)
@@ -4258,6 +4379,7 @@ static int so_raw_add(bcn_so_t *s, uintptr_t a)
  * on aarch64, so the stack under sp is free.
  */
 #define BCN_RAW_STUB 32
+#define BCN_A64_IC_IVAU 0xd50b7520u
 void so_raw_svc(void);
 
 static void so_raw_stub_write(uint8_t *stub, uint8_t *next)
@@ -4275,8 +4397,34 @@ static void so_raw_stub_write(uint8_t *stub, uint8_t *next)
     memcpy(stub + 24, &target, 8);
 }
 
-/* The count of the words of svc #0 in the code of the file: the room of
- * the stubs (more than the calls: it also counts such words in data). */
+/*
+ * The stub of ic ivau, xN: Windows does not permit this instruction in a
+ * program (dc cvau is permitted). The stub calls so_raw_svc with the
+ * number -1 in x8 and the address in x0, and Windows clears the line
+ * (__clear_cache() of Cosmopolitan). It has the size of two stubs.
+ */
+static void so_raw_ivau_write(uint8_t *stub, uint8_t *next, unsigned n)
+{
+    uint32_t w[10];
+    uint64_t target = (uint64_t)(uintptr_t)so_raw_svc;
+    int64_t d = (int64_t)(next - (stub + 32));
+    w[0] = 0xa9be7bf0u;                                   /* stp x16, x30, [sp, #-32]! */
+    w[1] = 0xa90123e0u;                                   /* stp x0, x8, [sp, #16] */
+    w[2] = 0xaa0003e0u | (n << 16);                       /* mov x0, xN */
+    w[3] = 0x92800008u;                                   /* mov x8, #-1 */
+    w[4] = 0x58000000u | (6u << 5) | 16u;                 /* ldr x16, #+24 */
+    w[5] = 0xd63f0200u;                                   /* blr x16 */
+    w[6] = 0xa94123e0u;                                   /* ldp x0, x8, [sp, #16] */
+    w[7] = 0xa8c27bf0u;                                   /* ldp x16, x30, [sp], #32 */
+    w[8] = 0x14000000u | ((uint32_t)(d / 4) & 0x3ffffffu); /* b next */
+    w[9] = 0xd503201fu;                                   /* nop */
+    memcpy(stub, w, sizeof(w));
+    memcpy(stub + 40, &target, 8);
+}
+
+/* The room of the stubs for the words of svc #0 and ic ivau in the code
+ * of the file (more than the instructions: it also counts such words in
+ * data). */
 static size_t so_raw_svc_count(const uint8_t *bytes, size_t size, const bcn_phdr *ph, unsigned phnum)
 {
     size_t n = 0;
@@ -4293,6 +4441,8 @@ static size_t so_raw_svc_count(const uint8_t *bytes, size_t size, const bcn_phdr
             memcpy(&w, p + j, 4);
             if (w == 0xd4000001u)
                 n++;
+            else if ((w & 0xffffffe0u) == BCN_A64_IC_IVAU)
+                n += 2;
         }
     }
     return n;
@@ -4330,12 +4480,23 @@ static int so_raw_code(bcn_so_t *s, uint8_t *p, uint8_t *end)
     for (; end - p >= 4; p += 4) {
         uint32_t w;
         memcpy(&w, p, 4);
-        if (w == 0xd4000001u) { /* svc #0 */
+        if ((w & 0xffffffe0u) == 0xd53b0020u) { /* mrs xN, ctr_el0 */
+            /* Windows does not let a program read CTR_EL0, the sizes of
+             * the lines of the caches: a library that writes code
+             * (wasmtime, __clear_cache() of libgcc) got SIGILL. The new instruction
+             * is mov xN, #0x4000400040004: lines of 64 bytes for both
+             * caches (IminLine and DminLine 4), and the code must clean
+             * them (IDC and DIC 0). */
+            w = 0xb20e83e0u | (w & 31);
+            memcpy(p, &w, 4);
+        }
+        if (w == 0xd4000001u || (w & 0xffffffe0u) == BCN_A64_IC_IVAU) { /* svc #0 */
             uint8_t *stub;
+            size_t slots = w == 0xd4000001u ? 1 : 2;
             int64_t d;
-            if (s->nraw >= s->raw_stub_cap)
+            if (slots > s->raw_stub_cap - s->raw_slots)
                 return fail(&s->l, "the library has more raw system calls than the loader counted");
-            stub = s->raw_stubs + s->nraw * BCN_RAW_STUB;
+            stub = s->raw_stubs + s->raw_slots * BCN_RAW_STUB;
             d = (int64_t)(stub - p);
             if (d < -(1LL << 27) || d >= (1LL << 27)) {
                 /* Too far for b (a library above 128 MB): the call
@@ -4344,9 +4505,13 @@ static int so_raw_code(bcn_so_t *s, uint8_t *p, uint8_t *end)
                     fprintf(stderr, "nif_syscall: a raw system call is too far from its stub\n");
                 continue;
             }
-            if (!so_raw_add(s, (uintptr_t)p))
+            if (slots == 2)
+                so_raw_ivau_write(stub, p + 4, w & 31);
+            else if (so_raw_add(s, (uintptr_t)p))
+                so_raw_stub_write(stub, p + 4);
+            else
                 return 0;
-            so_raw_stub_write(stub, p + 4);
+            s->raw_slots += slots;
             w = 0x14000000u | ((uint32_t)(d / 4) & 0x3ffffffu); /* b stub */
             memcpy(p, &w, 4);
         }

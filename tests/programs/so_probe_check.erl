@@ -34,7 +34,8 @@
 funcs() ->
     [{regs, 0}, {threads, 1}, {sort, 1}, {resource, 0}, {dtors, 0}, {schedule, 1},
      {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}, {deps, 0},
-     {dl, 0}, {raw, 0}, {raw2, 0}, {ep, 0}, {ep_raw, 0}].
+     {dl, 0}, {raw, 0}, {raw2, 0}, {ep, 0}, {ep_raw, 0}, {ep2, 0}, {vm, 0},
+     {fault, 0}].
 
 %% so_probe.so is the build for aarch64, so_probe_x86_64.so the build for
 %% x86_64. beam.com loads a library of Linux on x86_64 on each system,
@@ -76,6 +77,10 @@ run(Lib) ->
     check("raw system calls of Linux for files (~b)", [Raw2], Raw2 =:= 524287),
     epoll(ep, "epoll and eventfd of Linux"),
     epoll(ep_raw, "raw system calls of epoll and eventfd"),
+    linux_or_windows(ep2, "more of epoll and eventfd", 4095),
+    linux_or_windows(vm, "64 mappings of 4 GB with PROT_NONE", 127),
+    Fault = ?M:fault(),
+    check("handlers of SIGSEGV and SIGILL, and new code (~b)", [Fault], Fault =:= 7),
     alone(Lib),
     initial_exec(Lib),
     {Unwind, Pers, Cleanups, Frames, Stub, Kept} = ?M:unwind(),
@@ -95,13 +100,22 @@ run(Lib) ->
 
 %% epoll and eventfd of Linux, as mio of Tokio uses them, with the
 %% functions of glibc (ep/0) and with raw system calls (ep_raw/0): each
-%% gives 9. On Windows and OpenBSD, the calls fail with ENOSYS (38 on
-%% Linux).
+%% gives 9. On OpenBSD, the calls fail with ENOSYS (38 on Linux).
 epoll(F, What) ->
     R = ?M:F(),
-    Ok = R =:= 9 orelse (R =:= -38 andalso lists:member(os:type(), [{unix, windows},
-                                                                    {unix, openbsd}])),
-    check(What ++ " (~b)", [R], Ok).
+    check(What ++ " (~b)", [R], R =:= 9 orelse (R =:= -38 andalso os:type() =:= {unix, openbsd})).
+
+%% ep2/0: more of epoll and eventfd, on TCP sockets and between two
+%% threads. vm/0: the memory of wasmtime. The kernel gives each bit on
+%% Linux, and the loader on Windows (docs/NIFS.md). The other systems do
+%% not run them: the numbers of the socket functions of the library are
+%% those of Linux, and there is no mremap().
+linux_or_windows(F, What, Want) ->
+    R = case os:type() of
+            {unix, Os} when Os =:= linux; Os =:= windows -> ?M:F();
+            _ -> skip
+        end,
+    check(What ++ " (~p)", [R], R =:= skip orelse R =:= Want).
 
 %% The NIF with no libraries in its folder: the load fails, and the error
 %% names the library. The module so_probe_alone keeps the result of

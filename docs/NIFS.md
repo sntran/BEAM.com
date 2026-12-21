@@ -169,10 +169,11 @@ gives the line of each package. The results:
   does not load (below).
 - OpenBSD, with the builds of Linux for x86_64: 15 of 16. wasmex does
   not run (below).
-- Windows on x64, with the builds of Linux for x86_64: 14 of 16.
-  explorer and wasmex do not work (below).
-- Windows on arm64, with the builds of Linux for aarch64: 15 of 16.
-  wasmex does not work: Windows has no epoll.
+- Windows on x64, with the builds of Linux for x86_64: 15 of 16.
+  explorer does not load (below).
+- Windows on arm64, with the builds of Linux for aarch64: 16 of 16.
+  wasmex runs with the epoll of the loader ("epoll and eventfd on
+  Windows", below).
 
 The step of CI needs approximately 3 GB of free disk space. With less,
 for example on a small disk of a VM, it does not run. It puts its cache
@@ -193,7 +194,8 @@ wasmex starts a runtime of Tokio, whose I/O driver needs `epoll` and
 `eventfd`, and wasmtime calls `membarrier` on aarch64. On Linux, the
 library gets these system calls of the kernel. On x86_64 on FreeBSD,
 NetBSD and macOS, the loader gives them through kqueue ("epoll and
-eventfd on kqueue", below). On OpenBSD and Windows, they fail with
+eventfd on kqueue", below), and on Windows with its own code on `poll()`
+("epoll and eventfd on Windows", below). On OpenBSD, they fail with
 `ENOSYS`, and the call of wasmex gives an error (`nif_panicked`).
 
 wasmtime also makes the system calls of Linux itself, with the
@@ -675,10 +677,10 @@ of the library into the C library goes to `beam.com`.
   (`MADV_DONTNEED` gives zeros on each system). `__register_frame()`
   takes a section of `.eh_frame` (libgcc) or one FDE (libunwind), for the
   code of wasmtime. On Linux, `epoll_*`, `eventfd()` and `membarrier`
-  (through `syscall()`) are the system calls of the kernel. A function
-  of Linux that the system does not have (`epoll_*`, `eventfd()` and
-  `membarrier` on another system, `waitid()`, `mkfifo()`, `inotify_*`)
-  fails with `ENOSYS`. An address of IPv6 in the network functions works
+  (through `syscall()`) are the system calls of the kernel, and other
+  systems have them as the sections below tell. A function of Linux that
+  the system does not have (for example `waitid()`, `mkfifo()` and
+  `inotify_*`) fails with `ENOSYS`. An address of IPv6 in the network functions works
   only on Linux.
 - The libraries of C and C++ name more of glibc (libvips and glib,
   DuckDB, typst). The shims give:
@@ -887,9 +889,7 @@ any code of the library runs (`so_raw_scan()` of
   handler of the library (wasmtime uses `ud2` for its traps), or to the
   handler before.
 - aarch64 (Windows on ARM64): each `svc #0` becomes a `b` to a stub of
-  its own, after the image, with no signal. Windows on ARM64 cannot
-  return from the handler of a `SIGILL`: `NtContinue()` refuses the
-  context of the handler (`STATUS_INVALID_PARAMETER`). The stub keeps
+  its own, after the image, with no signal. The stub keeps
   `x16` and `x30` and calls `so_raw_svc`, which keeps each other
   register but `x0`, the flags and the vector registers, and calls the
   emulation through `bcn_so_tramp`. The loader counts the words of
@@ -907,10 +907,12 @@ any code of the library runs (`so_raw_scan()` of
   - Descriptors: `pipe2` (and `pipe`), `dup`, `dup3`, and `ioctl` with
     `FIONREAD`, `FIONBIO` and `TIOCGWINSZ`.
   - Other calls: `getrandom`, `clock_gettime`, `getpid`, `gettid`,
-    `getuid`, `geteuid`, `getgid`, `getegid`, `getcwd` and `sched_yield`.
+    `getuid`, `geteuid`, `getgid`, `getegid`, `getcwd`, `sched_yield`,
+    `futex` and `membarrier` (on Linux and Windows).
   - epoll and eventfd: `epoll_create1`, `epoll_ctl`, `epoll_wait`,
     `epoll_pwait` with no mask of signals, and `eventfd2`, as the
-    functions of glibc ("epoll and eventfd on kqueue", below).
+    functions of glibc ("epoll and eventfd on kqueue" and "epoll and
+    eventfd on Windows", below).
   - Memory: `mmap` (the flags of Linux), `munmap`, `mprotect`, `madvise`
     and `mremap`.
   - `statx` gives `-ENOSYS` (rustix then uses `newfstatat`), the calls
@@ -919,10 +921,23 @@ any code of the library runs (`so_raw_scan()` of
 - Each other call gives `-ENOSYS`: the library gets an error, and never
   a wrong system call of the host. The settings of a terminal (`TCGETS`)
   and the sockets are not done yet. With `BEAM_COM_NIF_DEBUG`, the line
-  `nif_syscall:` gives the number of each call that gets `-ENOSYS`, one
-  time.
+  `nif_syscall:` gives the number of each call that gets an error, for
+  its first error.
 - On Linux with `BEAM_COM_NIF_SYSCALL=trap`, the project of 16 packages
   gives 16 of 16: wasmex runs with each of its raw calls in the trap.
+- The decoder reads only the functions with the bytes `0f 05`. The load
+  of the build of wasmex (68 MB) takes approximately 0.05 s more. For
+  explorer, typst and wasmex, the loader finds the same count of calls
+  as `objdump`: 17, 3 and 365.
+
+`BEAM_COM_NIF_SYSCALL=trap` changes the instructions also on Linux, for
+the tests, and `BEAM_COM_NIF_SYSCALL=0` never changes them. With
+`BEAM_COM_NIF_DEBUG`, the line `nif_syscall:` gives the count of each
+library. `raw()` of `tests/cosmo/so_probe.c` makes raw calls of five
+kinds, `raw2()` makes 19 checks of files, folders and pipes, and
+`tests/programs/so_probe_check.erl` checks them on each system.
+`scripts/steps.sh` runs them on Linux as they are and with
+`BEAM_COM_NIF_SYSCALL=trap`, for x86_64 and aarch64.
 
 ### epoll and eventfd on kqueue
 
@@ -946,28 +961,85 @@ functions of glibc and for the raw system calls:
   value that a read gives does not matter to it. `EFD_SEMAPHORE` is not
   supported.
 - `epoll_pwait()` with a mask of signals gives `ENOSYS`.
-- Not on OpenBSD. There, a stack must be memory of `MAP_STACK`. wasmtime
-  runs its code on stacks of its own `mmap()` with no `MAP_STACK`, and
-  the kernel ended the process at the first signal on such a stack
-  ("Illegal instruction"). With no epoll, the runtime of Tokio does not
-  start, and the call of wasmex gives an error.
+- Not on OpenBSD. There, wasmex ended the VM ("Illegal instruction"). A
+  possible cause, which no test shows: OpenBSD permits a stack only in
+  memory of `MAP_STACK`, and wasmtime runs its code on stacks of its own
+  `mmap()` with no `MAP_STACK`. With no epoll, the runtime of Tokio does
+  not start, and the call of wasmex gives an error.
 
 `ep()` and `ep_raw()` of `tests/cosmo/so_probe.c` use epoll and eventfd
 as mio does, through glibc and with raw system calls: events that come
 once, a wake from another thread, a socket, the close of the peer, and
 `EPOLL_CTL_DEL`.
-- The decoder reads only the functions with the bytes `0f 05`. The load
-  of the build of wasmex (68 MB) takes approximately 0.05 s more. For
-  explorer, typst and wasmex, the loader finds the same count of calls
-  as `objdump`: 17, 3 and 365.
 
-`BEAM_COM_NIF_SYSCALL=trap` changes the instructions also on Linux, for
-the tests, and `BEAM_COM_NIF_SYSCALL=0` never changes them. With
-`BEAM_COM_NIF_DEBUG`, the line `nif_syscall:` gives the count of each
-library. `raw()` of `tests/cosmo/so_probe.c` makes raw calls of five
-kinds, `raw2()` makes 19 checks of files, folders and pipes, and
-`tests/programs/so_probe_check.erl` checks them on each system. `scripts/steps.sh` runs them on Linux as they are and with
-`BEAM_COM_NIF_SYSCALL=trap`, for x86_64 and aarch64.
+### epoll and eventfd on Windows
+
+Cosmopolitan has no epoll for Windows. There, the loader gives a library
+of Linux its own epoll and eventfd on `poll()`
+(`c_src/cosmo/beam_com_nif_epoll.c`), on x86_64 and aarch64, for the
+functions of glibc and for the raw system calls:
+
+- An epoll object keeps a list of fds. `epoll_wait()` calls `poll()` on
+  them and on a wake socket: a UDP socket of 127.0.0.1 that is connected
+  to itself. A change of the list and a write to an eventfd wake it.
+- `poll()` tells a level, and mio uses edges (`EPOLLET`). The object
+  keeps the events that it gave, and does not poll for them again until
+  the library reads data, gets `EAGAIN`, writes fewer bytes than it asked
+  for, or calls `EPOLL_CTL_MOD`. For this, the library gets its own
+  `read()`, `write()`, `recv()`, `send()`, `accept()`, `connect()`,
+  `dup()` and `close()`. An event can come one time too many, which a
+  program that uses edges expects.
+- The value of an eventfd is in the loader, with `EFD_SEMAPHORE`. Its fd
+  is a UDP socket of the same kind, so that `poll()` of the library works
+  on it.
+- A write of Cosmopolitan to a socket with `O_NONBLOCK` can wait on
+  Windows. For an fd in an epoll, the loader asks `poll()` first, and
+  gives `EAGAIN` for a full socket.
+- A socket pair of Cosmopolitan is a pipe on Windows. The loader sets
+  `O_NONBLOCK` on it with `fcntl()`, for the signal pipe of Tokio.
+- `epoll_pwait()` with a mask of signals gives `ENOSYS`, and an epoll fd
+  in another epoll gives `EINVAL`.
+- The numbers of the socket options of a library are of Linux, and the
+  loader does not change them yet. So a NIF library of Linux that makes
+  its own network connections does not work on Windows.
+
+`BEAM_COM_NIF_EPOLL=poll` selects this epoll on each system, for the
+tests. `ep2()` of `tests/cosmo/so_probe.c` checks 12 more parts of epoll
+on TCP sockets, eventfds and a socket pair: the kernel of Linux and this epoll must give
+the same answers.
+
+### Libraries that write code, on Windows
+
+wasmtime (wasmex) writes machine code, reserves much memory, and uses the
+handlers of crash signals. On Windows, the loader gives a library of
+Linux these properties of Linux:
+
+- Memory: the private anonymous mappings of a library are memory of
+  `VirtualAlloc()` that the loader manages (`bcn_glibc_mmap()` of
+  `c_src/cosmo/beam_com_nif_glibc.c`). A mapping of `PROT_NONE` uses no
+  memory until `mprotect()` makes its pages accessible: wasmtime reserves
+  4 GB for each memory of a module. `munmap()` takes a part of a
+  mapping, `MAP_FIXED` gives new pages in it, and `MADV_DONTNEED` gives
+  the memory back.
+- The address of a `SIGSEGV`: Cosmopolitan gives the address of the
+  instruction in `si_addr`. A vectored exception handler of the loader
+  (`so_win_fault()` of `c_src/cosmo/beam_com_nif_so.c`) keeps the address
+  that the instruction used, and wasmtime gives a trap for a load outside
+  the memory of a module.
+- The return from the handler of a crash signal on arm64: on a CPU with
+  SVE, the context of the thread has the flag of the extended state, and
+  `NtContinue()` refused the copy of Cosmopolitan. The same exception
+  handler clears the flag.
+- New code on arm64: Windows does not permit `mrs xN, ctr_el0` and `ic
+  ivau` in a program. The loader replaces the first with a constant (lines
+  of 64 bytes) and the second with a branch to a stub that calls
+  `NtFlushInstructionCache()`. `mprotect()` with `PROT_EXEC` also clears
+  the instruction cache.
+- `membarrier()` calls `FlushProcessWriteBuffers()`, as wasmtime does in
+  its build for Windows.
+
+`vm()` and `fault()` of `tests/cosmo/so_probe.c` check these on each
+system.
 
 ## Precompiled NIF libraries of macOS
 

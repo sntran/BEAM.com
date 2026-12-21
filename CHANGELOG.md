@@ -128,8 +128,7 @@ notes of its release.
     (`strerror_r failure`), and the VM stopped.
   - On Linux, a NIF library of Linux gets `epoll`, `eventfd` and
     `membarrier` of the kernel: the runtime of Tokio (wasmex) starts,
-    and wasmtime runs code on aarch64. On the other systems they fail
-    with `ENOSYS`.
+    and wasmtime runs code on aarch64.
   - The builder of a plain Mix project copies the priv directory of a
     package before its code compiles, keeps the module `Rustler` of
     beam.com when the package `rustler` is a dependency (tiktoken), and
@@ -162,6 +161,20 @@ notes of its release.
   the I/O driver of Tokio (mio) and async-io work there. wasmex runs on
   FreeBSD, NetBSD and an Intel Mac. See "epoll and eventfd on kqueue" in
   `docs/NIFS.md`.
+- On Windows, on x64 and arm64, a NIF library of Linux has `epoll` and
+  `eventfd`, through glibc and with raw system calls: the I/O driver of
+  Tokio (mio) works there. wasmex runs on both. For it, the loader also
+  gives a library on Windows:
+  - Memory that is reserved and not in use until `mprotect()`, and
+    `munmap()` of a part of a mapping.
+  - The address of the fault in the handler of a `SIGSEGV`, and on arm64
+    a return from the handler of a crash signal.
+  - On arm64, the instructions `mrs xN, ctr_el0` and `ic ivau`, which
+    Windows does not permit in a program.
+  - `membarrier()`, and `socketpair()` with `SOCK_NONBLOCK`.
+
+  See "epoll and eventfd on Windows" and "Libraries that write code, on
+  Windows" in `docs/NIFS.md`.
 - FreeBSD on arm64 runs the arm64 half of beam.com with its Linux layer
   (`kldload linux64` and `sysctl kern.elf64.fallback_brand=3`). CI runs
   some checks in a VM of FreeBSD 15.1 for aarch64

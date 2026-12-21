@@ -842,9 +842,10 @@ static int bcn_glibc_eaccess(const char *path, int mode)
  * each driver.
  *
  * On x86_64 on FreeBSD, NetBSD and macOS (an Intel Mac), the functions
- * use kqueue (bcn_kq_*, below). On OpenBSD (bcn_kq_ok()) and Windows,
- * they fail with ENOSYS, and the panic of the library is an error of the
- * call (nif_panicked).
+ * use kqueue (bcn_kq_*, below). On Windows, they use poll()
+ * (beam_com_nif_epoll.c). On OpenBSD (bcn_kq_ok()), they fail with
+ * ENOSYS, and the panic of the library is an error of the call
+ * (nif_panicked).
  */
 #if defined(__x86_64__)
 #define BCN_NR_EPOLL_CREATE1 291
@@ -935,11 +936,11 @@ static long bcn_bsd_call(long nr, long a, long b, long c, long d, long e, long f
     return nr;
 }
 
-/* Not on OpenBSD: there, a stack must be memory of MAP_STACK. wasmtime
- * (wasmex) runs its code on stacks of its own mmap() with no MAP_STACK,
- * and the kernel ends the process at the first signal on such a stack
- * (Illegal instruction, CI run 50881433033). With no epoll, the runtime
- * of Tokio does not start, and the call of wasmex gives an error. */
+/* Not on OpenBSD: there, wasmex ended the VM (Illegal instruction, CI run
+ * 50881433033). A possible cause, which no test shows: OpenBSD permits a
+ * stack only in memory of MAP_STACK, and wasmtime runs its code on stacks
+ * of its own mmap() with no MAP_STACK. With no epoll, the runtime of
+ * Tokio does not start, and the call of wasmex gives an error. */
 static int bcn_kq_ok(void)
 {
     return IsFreebsd() || IsNetbsd() || IsXnu();
@@ -1208,8 +1209,21 @@ static int bcn_kq_eventfd(unsigned initval, int flags)
 }
 #endif
 
+static int bcn_glibc_msg(int f);
+static ssize_t bcn_glibc_send(int fd, const void *b, size_t n, int f);
+static ssize_t bcn_glibc_recv(int fd, void *b, size_t n, int f);
+static ssize_t bcn_glibc_sendto(int fd, const void *b, size_t n, int f, const struct sockaddr *a,
+                                socklen_t al);
+static ssize_t bcn_glibc_recvfrom(int fd, void *b, size_t n, int f, struct sockaddr *a,
+                                  socklen_t *al);
+
+/* epoll and eventfd on poll(), for Windows. */
+#include "beam_com_nif_epoll.c"
+
 static int bcn_glibc_epoll_create1(int flags)
 {
+    if (bcn_ep_on())
+        return bcn_ep_create(flags);
 #if defined(__x86_64__)
     if (bcn_kq_ok())
         return bcn_kq_epoll_create(flags);
@@ -1230,6 +1244,8 @@ static int bcn_glibc_epoll_create(int size)
 
 static int bcn_glibc_epoll_ctl(int epfd, int op, int fd, void *event)
 {
+    if (bcn_ep_on())
+        return bcn_ep_ctl(epfd, op, fd, event);
 #if defined(__x86_64__)
     if (bcn_kq_ok())
         return bcn_kq_epoll_ctl(epfd, op, fd, event);
@@ -1239,11 +1255,16 @@ static int bcn_glibc_epoll_ctl(int epfd, int op, int fd, void *event)
     return (int)linux_syscall(BCN_NR_EPOLL_CTL, epfd, op, fd, (long)event, 0, 0);
 }
 
-/* The sigset_t of the kernel has 8 bytes. With kqueue, a mask of signals
- * is not supported (ENOSYS): mio and Tokio give none. */
+/* The sigset_t of the kernel has 8 bytes. With kqueue and with poll(), a
+ * mask of signals is not supported (ENOSYS): mio and Tokio give none. */
 static int bcn_glibc_epoll_pwait(int epfd, void *events, int max, int timeout,
                                  const void *sigmask)
 {
+    if (bcn_ep_on()) {
+        if (sigmask)
+            return bcn_glibc_enosys();
+        return bcn_ep_wait(epfd, events, max, timeout);
+    }
 #if defined(__x86_64__)
     if (bcn_kq_ok()) {
         if (sigmask)
@@ -1265,6 +1286,8 @@ static int bcn_glibc_epoll_wait(int epfd, void *events, int max, int timeout)
 /* EFD_CLOEXEC and EFD_NONBLOCK of Linux go to the system call as they are. */
 static int bcn_glibc_eventfd(unsigned initval, int flags)
 {
+    if (bcn_ep_on())
+        return bcn_ep_eventfd(initval, flags);
 #if defined(__x86_64__)
     if (bcn_kq_ok())
         return bcn_kq_eventfd(initval, flags);
@@ -1330,6 +1353,231 @@ static int bcn_glibc_renameat(int od, const char *op, int nd, const char *np)
     return renameat(bcn_glibc_dir(od), op, bcn_glibc_dir(nd), np);
 }
 
+/*
+ * The private anonymous memory of a library on Windows (bcn_res_*). mmap()
+ * of Cosmopolitan does not have two properties of Linux there:
+ *
+ *   - A mapping of PROT_NONE uses no memory. wasmtime maps 4 GB or more
+ *     for each memory of a WebAssembly module, and then makes the first
+ *     pages accessible. Cosmopolitan commits all of it, so some modules
+ *     use all the memory that the system can commit.
+ *   - munmap() takes a part of a mapping. wasmtime cuts its code to an
+ *     alignment of 64 KB on aarch64, and aborts on an error.
+ *
+ * So the loader reserves each such mapping itself, and commits the pages
+ * that the library can access. munmap() of a part gives the memory of the
+ * part back, and the last part releases the addresses.
+ */
+#include <libc/nt/enum/memflags.h>
+#include <libc/nt/enum/pageflags.h>
+#include <libc/nt/memory.h>
+#include <libc/nt/struct/memorybasicinformation.h>
+
+struct bcn_res {
+    char *addr;
+    size_t size, live; /* live: the bytes that munmap() did not take */
+    struct bcn_res *next;
+};
+
+static struct bcn_res *bcn_res_all;
+static pthread_mutex_t bcn_res_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* The mapping of bcn_glibc_mmap() with all of [A, A + N), or NULL. With the lock. */
+static struct bcn_res **bcn_res_find(const void *a, size_t n)
+{
+    const char *p = a;
+    struct bcn_res **r;
+    for (r = &bcn_res_all; *r; r = &(*r)->next)
+        if (p >= (*r)->addr && p < (*r)->addr + (*r)->size &&
+            n <= (size_t)((*r)->addr + (*r)->size - p))
+            return r;
+    return NULL;
+}
+
+static uint32_t bcn_res_prot(int prot)
+{
+    if (prot & PROT_EXEC)
+        return prot & PROT_WRITE  ? kNtPageExecuteReadwrite
+               : prot & PROT_READ ? kNtPageExecuteRead
+                                  : kNtPageExecute;
+    return prot & PROT_WRITE ? kNtPageReadwrite : prot & PROT_READ ? kNtPageReadonly : kNtPageNoaccess;
+}
+
+/* mprotect() of pages of such a mapping: 1, or 0 with errno. For
+ * PROT_NONE, a page with no commit stays as it is. */
+static int bcn_res_mprotect(char *a, size_t n, int prot)
+{
+    uint32_t old, p = bcn_res_prot(prot);
+    char *end = a + n;
+    if (prot) {
+        if (VirtualAlloc(a, n, kNtMemCommit, p) && VirtualProtect(a, n, p, &old))
+            return 1;
+        errno = ENOMEM;
+        return 0;
+    }
+    while (a < end) {
+        struct NtMemoryBasicInformation m;
+        size_t k;
+        if (!VirtualQuery(a, &m, sizeof(m)))
+            break;
+        k = (size_t)((char *)m.BaseAddress + m.RegionSize - a);
+        if (k > (size_t)(end - a))
+            k = (size_t)(end - a);
+        if (m.State == kNtMemCommit && !VirtualProtect(a, k, p, &old)) {
+            errno = ENOMEM;
+            return 0;
+        }
+        a += k;
+    }
+    return 1;
+}
+
+/* Gives the memory of pages of such a mapping back. With KEEP, a page that has
+ * a commit gets a new one with its protection: a page of zeros. */
+static void bcn_res_drop(char *a, size_t n, int keep)
+{
+    char *end = a + n;
+    while (a < end) {
+        struct NtMemoryBasicInformation m;
+        size_t k;
+        if (!VirtualQuery(a, &m, sizeof(m)))
+            break;
+        k = (size_t)((char *)m.BaseAddress + m.RegionSize - a);
+        if (k > (size_t)(end - a))
+            k = (size_t)(end - a);
+        if (m.State == kNtMemCommit) {
+            VirtualFree(a, k, kNtMemDecommit);
+            if (keep)
+                VirtualAlloc(a, k, kNtMemCommit, m.Protect);
+        }
+        a += k;
+    }
+}
+
+/* mmap() with the flags of Linux: MAP_PRIVATE 2, MAP_FIXED 0x10 and
+ * MAP_ANONYMOUS 0x20. */
+static void *bcn_glibc_mmap(void *a, size_t n, int prot, int flags, int fd, long off)
+{
+    struct bcn_res *r;
+    size_t page = 4096;
+    if (!IsWindows() || (flags & 0x22) != 0x22 || !n || n > SIZE_MAX / 2)
+        return beam_rs_mmap(a, n, prot, flags, fd, off);
+    if (flags & 0x10) {
+        int in, ok = 0;
+        n = (n + page - 1) & ~(page - 1);
+        pthread_mutex_lock(&bcn_res_mu);
+        if ((in = bcn_res_find(a, n) != NULL)) {
+            bcn_res_drop(a, n, 0);
+            ok = !prot || bcn_res_mprotect(a, n, prot);
+        }
+        pthread_mutex_unlock(&bcn_res_mu);
+        if (in)
+            return ok ? a : MAP_FAILED;
+        return beam_rs_mmap(a, n, prot, flags, fd, off);
+    }
+    /* The address A is only a hint. */
+    if ((r = malloc(sizeof(*r)))) {
+        r->size = r->live = (n + page - 1) & ~(page - 1);
+        r->addr = VirtualAlloc(NULL, r->size, kNtMemReserve | (prot ? kNtMemCommit : 0),
+                               bcn_res_prot(prot));
+        if (r->addr) {
+            pthread_mutex_lock(&bcn_res_mu);
+            r->next = bcn_res_all;
+            bcn_res_all = r;
+            pthread_mutex_unlock(&bcn_res_mu);
+            return r->addr;
+        }
+        free(r);
+    }
+    errno = ENOMEM;
+    return MAP_FAILED;
+}
+
+/* munmap(): Windows releases a mapping only as one part. */
+static int bcn_glibc_munmap(void *a, size_t n)
+{
+    struct bcn_res **p, *r = NULL;
+    size_t size = (n + 4095) & ~(size_t)4095;
+    int in = 0;
+    if (IsWindows()) {
+        pthread_mutex_lock(&bcn_res_mu);
+        if ((p = bcn_res_find(a, size))) {
+            in = 1;
+            r = *p;
+            r->live -= size < r->live ? size : r->live;
+            if (r->live) {
+                bcn_res_drop(a, size, 0);
+                r = NULL;
+            } else {
+                *p = r->next;
+            }
+        }
+        pthread_mutex_unlock(&bcn_res_mu);
+        if (r) {
+            VirtualFree(r->addr, 0, kNtMemRelease);
+            free(r);
+        }
+        if (in)
+            return 0;
+    }
+    return munmap(a, n);
+}
+
+/* mremap() with MREMAP_MAYMOVE (1) of such a mapping: the new address, or
+ * NULL when OLD is not one. */
+static void *bcn_res_mremap(void *old, size_t oldsize, size_t size, int flags)
+{
+    struct NtMemoryBasicInformation m;
+    void *p = MAP_FAILED;
+    int in;
+    if (!IsWindows())
+        return NULL;
+    pthread_mutex_lock(&bcn_res_mu);
+    in = bcn_res_find(old, oldsize) != NULL;
+    pthread_mutex_unlock(&bcn_res_mu);
+    if (!in)
+        return NULL;
+    size = (size + 4095) & ~(size_t)4095;
+    oldsize = (oldsize + 4095) & ~(size_t)4095;
+    if (size <= oldsize) {
+        if (size < oldsize)
+            bcn_glibc_munmap((char *)old + size, oldsize - size);
+        return old;
+    }
+    if ((flags & 1) && VirtualQuery(old, &m, sizeof(m)) &&
+        (p = bcn_glibc_mmap(NULL, size, PROT_READ | PROT_WRITE, 0x22, -1, 0)) != MAP_FAILED) {
+        memcpy(p, old, oldsize);
+        if (m.Protect == kNtPageReadonly)
+            bcn_glibc_mprotect(p, size, PROT_READ);
+        bcn_glibc_munmap(old, oldsize);
+        return p;
+    }
+    errno = ENOMEM;
+    return MAP_FAILED;
+}
+
+/* mprotect(): on Linux, the kernel makes new code visible to the
+ * processors, and wasmtime relies on it on aarch64. Another system does
+ * not, so the shim does it. */
+static int bcn_glibc_mprotect(void *a, size_t n, int prot)
+{
+    int r = 1;
+    if (IsWindows()) {
+        size_t size = (n + 4095) & ~(size_t)4095;
+        pthread_mutex_lock(&bcn_res_mu);
+        if (size && bcn_res_find(a, size))
+            r = bcn_res_mprotect(a, size, prot) ? 0 : -1;
+        pthread_mutex_unlock(&bcn_res_mu);
+    }
+    if (r > 0)
+        r = mprotect(a, n, prot);
+#if defined(__aarch64__)
+    if (!r && (prot & PROT_EXEC) && (prot & PROT_READ) && !IsLinux())
+        __builtin___clear_cache((char *)a, (char *)a + n);
+#endif
+    return r;
+}
+
 /* madvise(): the advice of Linux. MADV_DONTNEED of Linux gives pages of
  * zeros on the next read, and an allocator (jemalloc, mimalloc) can count
  * on it: on another system, the pages get zeros first. An advice that the
@@ -1344,6 +1592,15 @@ static int bcn_glibc_madvise(void *a, size_t n, int advice)
     case 2: return madvise(a, n, MADV_SEQUENTIAL);
     case 3: return madvise(a, n, MADV_WILLNEED);
     case 4:
+        if (IsWindows()) {
+            int in;
+            pthread_mutex_lock(&bcn_res_mu);
+            if ((in = bcn_res_find(a, n) != NULL))
+                bcn_res_drop(a, (n + 4095) & ~(size_t)4095, 1);
+            pthread_mutex_unlock(&bcn_res_mu);
+            if (in)
+                return 0;
+        }
         if (!IsLinux())
             memset(a, 0, n);
         return madvise(a, n, MADV_DONTNEED);
@@ -1427,21 +1684,33 @@ static ssize_t bcn_glibc_recvfrom(int fd, void *b, size_t n, int f, struct socka
 }
 
 /* socketpair(): SOCK_STREAM 1, SOCK_DGRAM 2, SOCK_SEQPACKET 5,
- * SOCK_NONBLOCK 0x800 and SOCK_CLOEXEC 0x80000 of Linux. */
+ * SOCK_NONBLOCK 0x800 and SOCK_CLOEXEC 0x80000 of Linux. On Windows,
+ * Cosmopolitan refuses SOCK_NONBLOCK here (the signal pipe of Tokio):
+ * fcntl() sets O_NONBLOCK. */
 static int bcn_glibc_socketpair(int d, int type, int p, int sv[2])
 {
-    int t;
+    int t, i, e;
     switch (type & 0xf) {
     case 1: t = SOCK_STREAM; break;
     case 2: t = SOCK_DGRAM; break;
     case 5: t = SOCK_SEQPACKET; break;
     default: errno = EINVAL; return -1;
     }
-    if (type & 0x800)
+    if ((type & 0x800) && !IsWindows())
         t |= SOCK_NONBLOCK;
     if (type & 0x80000)
         t |= SOCK_CLOEXEC;
-    return socketpair(d, t, p, sv);
+    if (socketpair(d, t, p, sv))
+        return -1;
+    for (i = 0; i < 2 && (type & 0x800) && IsWindows(); i++)
+        if (fcntl(sv[i], F_SETFL, O_NONBLOCK) < 0) {
+            e = errno;
+            close(sv[0]);
+            close(sv[1]);
+            errno = e;
+            return -1;
+        }
+    return 0;
 }
 
 /* __register_frame() of libgcc takes all the records of a section of
@@ -2000,6 +2269,8 @@ static const struct {
     { "llroundl", (void *)bcn_glibc_llroundl },
     { "lutimes", (void *)bcn_glibc_lutimes },
     { "madvise", (void *)bcn_glibc_madvise },
+    { "mprotect", (void *)bcn_glibc_mprotect },
+    { "munmap", (void *)bcn_glibc_munmap },
     { "mkdirat", (void *)bcn_glibc_mkdirat },
     { "access", (void *)bcn_glibc_access },
     { "faccessat", (void *)bcn_glibc_faccessat },

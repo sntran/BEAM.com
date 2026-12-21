@@ -85,6 +85,22 @@ defmodule NifTopCheck do
          IO.puts(
            "nif_top_check: wasmex: the call took #{System.monotonic_time(:millisecond) - t} ms"
          )
+
+         # A call of Elixir from the module, a load outside its memory (a
+         # SIGSEGV that wasmtime makes a trap), and unreachable (SIGILL).
+         # The module still runs after each trap.
+         wat = ~s{(module (import "env" "twice" (func $twice (param i32) (result i32)))
+                  (memory 1)
+                  (func (export "f") (param i32) (result i32) local.get 0 call $twice)
+                  (func (export "load") (param i32) (result i32) local.get 0 i32.load)
+                  (func (export "stop") unreachable))}
+         imports = %{env: %{twice: {:fn, [:i32], [:i32], fn _context, x -> 2 * x end}}}
+         {:ok, pid} = m.start_link(%{bytes: wat, imports: imports})
+         {:ok, [42]} = m.call_function(pid, "f", [21], 60_000)
+         {:error, _} = m.call_function(pid, "load", [-8], 60_000)
+         {:ok, [0]} = m.call_function(pid, "load", [8], 60_000)
+         {:error, _} = m.call_function(pid, "stop", [], 60_000)
+         {:ok, [42]} = m.call_function(pid, "f", [21], 60_000)
        end}
     ]
   end
