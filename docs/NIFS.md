@@ -955,7 +955,7 @@ once, a wake from another thread, a socket, the close of the peer, and
 the tests, and `BEAM_COM_NIF_SYSCALL=0` never changes them. With
 `BEAM_COM_NIF_DEBUG`, the line `nif_syscall:` gives the count of each
 library. `raw()` of `tests/cosmo/so_probe.c` makes raw calls of five
-kinds, `raw2()` makes 17 checks of files, folders and pipes, and
+kinds, `raw2()` makes 18 checks of files, folders and pipes, and
 `tests/programs/so_probe_check.erl` checks them on each system. `scripts/steps.sh` runs them on Linux as they are and with
 `BEAM_COM_NIF_SYSCALL=trap`, for x86_64 and aarch64.
 

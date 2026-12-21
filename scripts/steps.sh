@@ -2604,7 +2604,7 @@ step_test() {
             # raw: the raw system calls of Linux, with the trap of the
             # other systems (BEAM_COM_NIF_SYSCALL=trap) also on Linux.
             for trap in "" trap; do
-                for probe in raw:31 raw2:131071 ep:9 ep_raw:9; do
+                for probe in raw:31 raw2:262143 ep:9 ep_raw:9; do
                     BEAM_COM_NIF_SYSCALL=$trap "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
                     grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                     grep -q '^nif_so_check: ok$' "$BUILD/test.out"
@@ -2643,7 +2643,7 @@ step_test() {
             # raw: the raw system calls of Linux (svc #0), as they are and
             # with the trap of the other systems.
             for trap in "" trap; do
-                for probe in 'raw:\(31\|0x1f\)' 'raw2:\(131071\|0x1ffff\)' 'ep:\(9\|0x9\)' 'ep_raw:\(9\|0x9\)'; do
+                for probe in 'raw:\(31\|0x1f\)' 'raw2:\(262143\|0x3ffff\)' 'ep:\(9\|0x9\)' 'ep_raw:\(9\|0x9\)'; do
                     BEAM_COM_NIF_SYSCALL=$trap $probe_run -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
                     grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                     grep -q '^nif_so_check: ok$' "$BUILD/test.out"

@@ -63,7 +63,7 @@
  *                   bytes of syscall in another instruction (8, x86_64),
  *                   and -EBADF for a bad fd (16). Off Linux, the loader
  *                   runs them (so_raw_trap() of beam_com_nif_so.c).
- *   raw2()          131071 (17 bits): raw system calls of Linux for files,
+ *   raw2()          262143 (18 bits): raw system calls of Linux for files,
  *                   folders and pipes, in the current folder: openat,
  *                   write, lseek and read, fstat, newfstatat, statx (or
  *                   ENOSYS), fcntl, flock, faccessat, fgetxattr (an
@@ -1043,9 +1043,10 @@ static term raw2(env_t *env, int argc, const term *argv)
         ok |= 32; /* F_GETFD: FD_CLOEXEC; F_GETFL: O_RDWR */
     if (raw6(NR_FLOCK, fd, 2 | 4, 0, 0, 0, 0) == 0 && raw6(NR_FLOCK, fd, 8, 0, 0, 0, 0) == 0)
         ok |= 64; /* LOCK_EX | LOCK_NB, then LOCK_UN */
-    if (raw6(NR_FACCESSAT, at, (long)path, 6, 0, 0, 0) == 0 &&
-        raw6(NR_FACCESSAT, at, (long)"so_probe_no_such_file", 0, 0, 0, 0) == -2)
+    if (raw6(NR_FACCESSAT, at, (long)path, 6, 0, 0, 0) == 0)
         ok |= 128;
+    if (raw6(NR_FACCESSAT, at, (long)"so_probe_no_such_file", 0, 0, 0, 0) == -2) /* ENOENT */
+        ok |= 131072;
     if (raw6(NR_FGETXATTR, fd, (long)"user.so_probe", (long)buf, 8, 0, 0) < 0)
         ok |= 256;
     if (raw6(NR_RENAMEAT, at, (long)path, at, (long)path2, 0, 0) == 0 &&
