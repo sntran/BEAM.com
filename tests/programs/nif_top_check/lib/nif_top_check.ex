@@ -87,11 +87,21 @@ defmodule NifTopCheck do
 
   defp module(name), do: Module.concat([name])
 
-  # true, false, or :skip when the package is not in the project.
+  defp present?(app) do
+    case Application.load(app) do
+      :ok -> true
+      {:error, {:already_loaded, _}} -> true
+      {:error, _} -> false
+    end
+  end
+
+  # true, false, or :skip when the package is not in the project. The
+  # application of the package tells if it is in the project: a module
+  # whose NIF library does not load is not available, and its check fails.
   defp check(name, module, fun) do
     m = module(module)
 
-    if Code.ensure_loaded?(m) do
+    if present?(String.to_atom(name)) do
       try do
         fun.(m)
         IO.puts("nif_top_check: #{name}: ok")

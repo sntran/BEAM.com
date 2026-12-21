@@ -828,20 +828,55 @@ if [ -d examples ]; then
     fi
     # A Mix project with 16 popular packages that have a precompiled NIF
     # (tests/programs/nif_top_check), and the program of -o of it, made
-    # once on Linux for x86_64 in the job build (build.yml). The check
-    # shows the line of each package; it fails only when the program does
-    # not end with its count.
+    # once on Linux for x86_64 in the job build (build.yml). The program
+    # shows the line of each package, and then the count.
+    #
+    # The results of each system (docs/NIFS.md, "Popular packages"): on
+    # Linux, the 16 packages work. On the other systems with the builds
+    # of Linux for x86_64, explorer (the initial exec model of
+    # thread-local data) and wasmex (epoll, eventfd and membarrier of
+    # Linux) do not load or do not run. The other systems show only the
+    # count.
+    case $os-$(uname -m) in
+    linux-*) top='^nif_top_check: 16 of 16 work$' ;;
+    freebsd-amd64|netbsd-amd64|darwin-x86_64)
+        top='^nif_top_check: explorer: failed@@^nif_top_check: wasmex: failed@@^nif_top_check: 14 of 16 work$'
+        ;;
+    *) top='^nif_top_check: [0-9]* of 16 work$' ;;
+    esac
+    #
+    # The step needs approximately 3 GB of disk space: the builds of the
+    # packages, the program of run mode, and the files of priv. It uses
+    # its own cache in DIR and removes it at the end. With less free
+    # space (the disk of a VM), it does not run.
     case $os-$(uname -m) in
     *-amd64|*-x86_64|linux-aarch64|linux-arm64|darwin-arm64)
-        limit_saved=$limit
-        limit=1200
-        net_check beam.com '^nif_top_check: [0-9]* of 16 work$' tests/programs/nif_top_check
-        if [ -f "$dir/nif_top_check.com" ]; then
-            check nif_top_check.com '^nif_top_check: [0-9]* of 16 work$'
+        top_free=$(df -Pk "$dir" | awk 'NR == 2 { print $4 }')
+        case $top_free in
+        ''|*[!0-9]*) top_free=0 ;;
+        esac
+        if [ "$top_free" -lt 3145728 ]; then
+            echo "SKIP: nif_top_check: $dir has $((top_free / 1024)) MB of free disk space, and the check needs 3072 MB"
+        else
+            top_cache=$(cd "$dir" && pwd)/top-cache
+            rm -rf "${top_cache:?}"
+            BEAM_COM_CACHE=$top_cache
+            export BEAM_COM_CACHE
+            limit_saved=$limit
+            limit=1200
+            net_check beam.com "$top" tests/programs/nif_top_check
+            rm -rf "${top_cache:?}"
+            if [ -f "$dir/nif_top_check.com" ]; then
+                check nif_top_check.com "$top"
+            fi
+            limit=$limit_saved
+            unset BEAM_COM_CACHE
+            rm -rf "${top_cache:?}"
         fi
-        limit=$limit_saved
         ;;
     esac
+    # The program is large (500 MB): the other steps need the space.
+    rm -f "$dir/nif_top_check.com"
     # The program of -o of the same project, made once on Linux for
     # x86_64 in the job build (build.yml). It has the precompiled NIFs of
     # vix, rusty_csv and ex_pdfium for Linux on x86_64, Linux on aarch64

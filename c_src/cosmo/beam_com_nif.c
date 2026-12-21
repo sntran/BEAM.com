@@ -2463,6 +2463,23 @@ static ErlNifEntry *native_open(const char *path, char *error, size_t size)
     m = load_once(file, bytes, n, why, sizeof(why),
                   kind == 2 ? bcn_load_macho : kind ? bcn_load_so : bcn_load);
     free(bytes);
+    /* A dylib that the loader refused, for example for a name of libSystem
+     * that the table does not have: dyld loads it on Apple silicon. The
+     * loader binds the imports before it runs the initializers, so a
+     * refused dylib ran no code. */
+    if (!m && kind == 2 && bcm_dyld_fallback()) {
+        char why2[512];
+        pthread_mutex_lock(&loaded_lock);
+        fn = bcm_dyld_open(file, path, why2, sizeof(why2));
+        pthread_mutex_unlock(&loaded_lock);
+        if (!fn) {
+            snprintf(error, size, "%.300s: %s; dyld: %s", file, why, why2);
+            return NULL;
+        }
+        if (nif_debug)
+            fprintf(stderr, "nif_dyld: %s (%s)\n", file, why);
+        return ((ErlNifEntry * (*)(void)) fn)();
+    }
     if (!m) {
         snprintf(error, size, "%.300s: %s", file, why);
         return NULL;

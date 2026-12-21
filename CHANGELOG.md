@@ -134,6 +134,12 @@ notes of its release.
     package before its code compiles, keeps the module `Rustler` of
     beam.com when the package `rustler` is a dependency (tiktoken), and
     reads `extra_applications: [inets: :optional]` of Elixir 1.15.
+  - On Apple silicon, dyld loads a dylib that the loader of beam.com
+    refuses, for example a build of Rust that needs `NDR_record` or
+    `_NSGetArgc` of libSystem (autumn, ex_keccak, ex_secp256k1, mdex,
+    resvg and wasmex).
+  - The check counts a package whose NIF does not load as a failure,
+    not as a package that the project does not have.
 - The reader of an `app.com` for the hosts of the edge is `app.com.js`
   (before: `app-com.js`). The npm package exports it as
   `beam.com/app.com`, and `beam.com/app-com` stays for the code of

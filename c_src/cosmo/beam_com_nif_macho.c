@@ -2794,6 +2794,16 @@ static int bcm_dyld_wanted(const uint8_t *bytes, size_t size)
     return 0;
 }
 
+/* 1 when dyld loads a dylib that the loader above refused: on Apple
+ * silicon, unless BEAM_COM_NIF_DYLD=0. For example, the builds of Rust
+ * for aarch64-apple-darwin need names of libSystem that the table does
+ * not have: NDR_record, _NSGetArgc, _DefaultRuneLocale, __sincos_stret. */
+static int bcm_dyld_fallback(void)
+{
+    const char *e = getenv("BEAM_COM_NIF_DYLD");
+    return IsXnuSilicon() && !(e && !strcmp(e, "0"));
+}
+
 /* The helper dylib, and the FILE of the streams of libSystem. */
 static void *bcm_dyld_lib;
 static void *bcm_sys_stdout, *bcm_sys_stderr;
@@ -2982,6 +2992,11 @@ static void *bcm_dyld_open(const char *file, const char *path, char *error, size
 static int bcm_dyld_wanted(const uint8_t *bytes, size_t size)
 {
     (void)bytes, (void)size;
+    return 0;
+}
+
+static int bcm_dyld_fallback(void)
+{
     return 0;
 }
 

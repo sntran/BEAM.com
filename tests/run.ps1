@@ -443,12 +443,19 @@ if (Test-Path "examples") {
     }
     # A Mix project with 16 popular packages that have a precompiled NIF
     # (tests/programs/nif_top_check), and the program of -o of it from
-    # the job build. The check shows the line of each package; it fails
-    # only when the program does not end with its count.
+    # the job build. The program shows the line of each package, and then
+    # the count. wasmex needs epoll, eventfd and membarrier of Linux, and
+    # does not run. On x64, explorer needs the initial exec model of
+    # thread-local data, and does not load (docs/NIFS.md).
+    $top = if ($arm64) {
+        '(?m)^nif_top_check: wasmex: failed@@(?m)^nif_top_check: 15 of 16 work'
+    } else {
+        '(?m)^nif_top_check: explorer: failed@@(?m)^nif_top_check: wasmex: failed@@(?m)^nif_top_check: 14 of 16 work'
+    }
     $script:Limit = 1200
-    Check "beam.com" '(?m)^nif_top_check: [0-9]+ of 16 work' @("tests/programs/nif_top_check") -Net
+    Check "beam.com" $top @("tests/programs/nif_top_check") -Net
     if ((Test-Path (Join-Path $Dir "nif_top_check.com")) -or (Skip "nif_top_check.com: not in $Dir")) {
-        Check "nif_top_check.com" '(?m)^nif_top_check: [0-9]+ of 16 work' @()
+        Check "nif_top_check.com" $top @()
     }
     $script:Limit = 120
     # A small NIF library of Linux (tests/cosmo/so_probe.c, from build.yml)

@@ -156,7 +156,19 @@ resvg, tiktoken, tokenizers, typst, vix and wasmex. Its program calls
 the NIF of each one. `beam.com DIR` and the program of `-o` (about
 530 MB with the builds of three platforms) both give 16 of 16 on Linux
 for x86_64 and for aarch64. CI runs both on each system, and the log
-gives the line of each package.
+gives the line of each package. The results:
+
+- Linux on x86_64 and on aarch64: 16 of 16.
+- Windows on x64, FreeBSD, NetBSD and an Intel Mac, with the builds of
+  Linux for x86_64: 14 of 16. explorer and wasmex do not work (below).
+- Windows on arm64, with the builds of Linux for aarch64: 15 of 16.
+  wasmex does not work.
+- macOS on Apple silicon: the builds for macOS. dyld loads the six
+  builds of Rust that need names of libSystem that the loader of
+  beam.com does not have ("dyld on Apple silicon", below).
+
+The step of CI needs approximately 3 GB of free disk space. With less,
+for example on a small disk of a VM, it does not run.
 
 The project needs three overrides of its `mix.exs`, as any Mix project
 with these versions does: `fine` (adbc and lazy_html), `rustler_precompiled`
@@ -881,7 +893,8 @@ The limits:
 - The chained fixups load with the pointer formats `DYLD_CHAINED_PTR_64`
   and `DYLD_CHAINED_PTR_64_OFFSET`. The formats of arm64e do not load.
 - A name that the table and the shims do not have stops the load, and
-  the error names it.
+  the error names it. On Apple silicon, dyld then loads the dylib
+  ("dyld on Apple silicon", below).
 - The destructors of the thread-local variables do not run when a
   thread stops.
 
@@ -908,6 +921,14 @@ macOS, with their malloc, their threads and their unwinder.
 - dyld loads the dylib when it names a library other than
   `libSystem.B.dylib` and `libiconv.2.dylib`. `BEAM_COM_NIF_DYLD=1`
   makes dyld load each dylib, and `BEAM_COM_NIF_DYLD=0` none.
+- dyld also loads a dylib that the loader above refuses: for example, a
+  build of Rust that needs a name of libSystem that the table does not
+  have (`NDR_record`, `_NSGetArgc`, `_DefaultRuneLocale`,
+  `__sincos_stret`, `__exp10`). The builds of autumn, ex_keccak,
+  ex_secp256k1, mdex, resvg and wasmex need these names. The loader
+  binds the imports before it runs the initializers, so a refused dylib
+  ran no code. With `BEAM_COM_NIF_DEBUG`, the line `nif_dyld:` gives
+  the error of the loader.
 - beam.com calls the `dlopen()` of the APE loader (`__syslib`).
   `cosmo_dlopen()` is not for this: it changes a name that ends with
   `.so` to `.dylib`.
