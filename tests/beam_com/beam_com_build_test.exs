@@ -2295,6 +2295,45 @@ defmodule BeamComBuildTest do
       assert [:ex_pdfium, :vix] == :beam_com_build.platform_apps(files)
     end
 
+    # extra_applications: [:logger, inets: :optional] (Elixir 1.15), as in
+    # tokenizers and explorer.
+    test "the optional applications of mix.exs" do
+      assert {[:logger, :inets, :ssl], [:inets]} ==
+               :beam_com_build.app_names([:logger, {:inets, :optional}, {:ssl, :required}])
+
+      props = [applications: [:kernel, :inets, :absent], optional_applications: [:inets, :absent]]
+      base = %{kernel: %{}, inets: %{}}
+      assert [:kernel, :inets] == :beam_com_build.deps(props, base)
+
+      assert [:kernel, :inets, :absent] ==
+               :beam_com_build.deps(props, Map.put(base, :absent, %{}))
+    end
+
+    # The priv directory of the source while the package compiles (the
+    # templates of the mix task rustler.new of rustler).
+    @tag :tmp_dir
+    test "copy_priv/2: the files of priv, with their modes", %{tmp_dir: tmp} do
+      from = Path.join(tmp, "priv")
+      File.mkdir_p!(Path.join(from, "templates/basic"))
+      File.write!(Path.join(from, "templates/basic/README.md"), "readme")
+      File.write!(Path.join(from, "run.sh"), "#!/bin/sh\n")
+      File.chmod!(Path.join(from, "run.sh"), 0o755)
+      to = Path.join(tmp, "app/priv")
+      assert :ok == :beam_com_build.copy_priv(String.to_charlist(from), String.to_charlist(to))
+      assert "readme" == File.read!(Path.join(to, "templates/basic/README.md"))
+
+      case :os.type() do
+        {:win32, _} -> :ok
+        _ -> assert 0o755 == Bitwise.band(File.stat!(Path.join(to, "run.sh")).mode, 0o777)
+      end
+
+      assert :ok ==
+               :beam_com_build.copy_priv(
+                 String.to_charlist(Path.join(tmp, "none")),
+                 String.to_charlist(to)
+               )
+    end
+
     test "the precompiled NIFs of a build" do
       assert :all == :beam_com_build.nif_platforms(%{})
       assert :host == :beam_com_build.nif_platforms(%{nif_platforms: :host})

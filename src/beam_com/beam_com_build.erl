@@ -26,7 +26,7 @@
          parents/1, keep/3, nif_libs/1, slashes/2, generate/2, native/2,
          base_kind/1, check_base/2,
          tool/2, main/3, with_main/2, priv_files/1, extract/3, hash/1, platform_file/1,
-         platform_apps/1, nif_platforms/1,
+         platform_apps/1, nif_platforms/1, app_names/1, deps/2, copy_priv/2,
          without_docs/3,
          with_extract/2, compile_all/2, first_names/1, mix_release/3, why/1,
          install_dep/3,
@@ -1517,6 +1517,10 @@ mix_dir(Dir, Options) ->
     AppTop = filename:join(Top, lists:flatten(io_lib:format("~ts-~ts", [Name, Vsn]))),
     Out = filename:join(AppTop, "ebin"),
     ok = filelib:ensure_path(Out),
+    %% The priv directory of the source, as Mix makes it in the build
+    %% path: code can read a file of priv while it compiles (the mix
+    %% task rustler.new of rustler reads its templates then).
+    copy_priv(filename:join(Dir, "priv"), filename:join(AppTop, "priv")),
     %% The NIF files of the package in beam.com (beam_com_make), in its
     %% priv directory before its code compiles: vix loads its NIF then.
     NifFiles = beam_com_make:nif_files(Name, Vsn),
@@ -1554,20 +1558,24 @@ mix_dir(Dir, Options) ->
                 {ErlBeams ++ ExBeams, priv_files(filename:join(AppTop, "priv"))}
             after
                 code:del_path(Out),
-                file:del_dir_r(Top)
+                file:del_dir_r(Top),
+                %% The package rustler replaces the module Rustler of
+                %% beam.com while it compiles.
+                beam_com_rustler:own_rustler()
             end,
     Get = fun(K, D) -> proplists:get_value(K, AppConf, D) end,
-    Apps = case Get(applications, undefined) of
-               undefined -> [kernel, stdlib, elixir] ++ Get(extra_applications, []) ++ DepApps;
-               Explicit -> [kernel, stdlib, elixir] ++ Explicit
-           end,
+    {Apps, Optional} = app_names(case Get(applications, undefined) of
+                                     undefined -> Get(extra_applications, []) ++ DepApps;
+                                     Explicit -> Explicit
+                                 end),
     Props = [{description, atom_to_list(Name)},
              {vsn, Vsn},
              {modules, [M || {M, _} <- Beams]},
              {registered, Get(registered, [])},
-             {applications, lists:usort(Apps)},
+             {applications, lists:usort([kernel, stdlib, elixir] ++ Apps)},
              {included_applications, Get(included_applications, [])},
              {env, Get(env, [])}]
+        ++ [{optional_applications, lists:usort(Optional)} || Optional =/= []]
         ++ [{mod, M} || M <- [Get(mod, undefined)], M =/= undefined],
     PrivDir = filename:join(Dir, "priv"),
     {Priv0, PrivExec0} = priv_files(PrivDir),
@@ -1589,6 +1597,28 @@ mix_dir(Dir, Options) ->
              end,
     #{name => Name, vsn => Vsn, props => Props, beams => Beams,
       priv => Priv, priv_exec => PrivExec, config => Config, script => false}.
+
+%% The applications of :applications or :extra_applications of mix.exs:
+%% each one an atom, or {App, optional} or {App, required} (Elixir 1.15).
+%% {Apps, Optional}: Mix writes an optional application in the
+%% applications and in the optional_applications of the .app file.
+app_names(List) ->
+    {[case A of {N, _} -> N; N -> N end || A <- List],
+     [N || {N, optional} <- List]}.
+
+%% A copy of the files of the directory From (a priv directory) in To,
+%% with their modes. Nothing when From is not a directory.
+copy_priv(From, To) ->
+    [begin
+         Target = filename:join(To, F),
+         ok = filelib:ensure_dir(Target),
+         {ok, _} = file:copy(filename:join(From, F), Target),
+         case file:read_file_info(filename:join(From, F)) of
+             {ok, #file_info{mode = Mode}} -> _ = file:change_mode(Target, Mode);
+             {error, _} -> ok
+         end
+     end || F <- filelib:wildcard("**", From), filelib:is_regular(filename:join(From, F))],
+    ok.
 
 %% The precompiled NIF of the dependency Name (Dir: its source) into
 %% Priv, when its mix.exs has the compiler elixir_make with a precompiler,
@@ -1791,12 +1821,18 @@ select_apps(#{name := Name, props := Props, beams := Beams}, Extra, Base) ->
                [beam_com:name(), Mod, M, beam_com:name()])
      || {Mod, M} <- lists:usort(Imports), not is_map_key(M, Index),
         not lists:member(M, Preloaded)],
-    Roots = [kernel, stdlib] ++ deps(Props) ++ Extra ++ Called,
+    Roots = [kernel, stdlib] ++ deps(Props, Base) ++ Extra ++ Called,
     closure(lists:usort(Roots) -- [Name], Base, Name, []).
 
 deps(Props) ->
     proplists:get_value(applications, Props, [])
         ++ proplists:get_value(included_applications, Props, []).
+
+%% deps/1 without the optional applications that are not in Base: the
+%% application starts without them, as OTP starts it.
+deps(Props, Base) ->
+    deps(Props) -- [A || A <- proplists:get_value(optional_applications, Props, []),
+                         not is_map_key(A, Base)].
 
 closure([], _Base, _Name, Done) ->
     lists:reverse(Done);
@@ -1807,7 +1843,7 @@ closure([App | Rest], Base, Name, Done) ->
         false ->
             case Base of
                 #{App := #{props := Props}} ->
-                    closure((deps(Props) -- [Name]) ++ Rest, Base, Name,
+                    closure((deps(Props, Base) -- [Name]) ++ Rest, Base, Name,
                             [App | Done]);
                 _ ->
                     throw({error, "the application ~p is not in beam.com",

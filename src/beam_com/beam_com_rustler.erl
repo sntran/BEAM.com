@@ -49,6 +49,7 @@
 -module(beam_com_rustler).
 
 -export([force_build/1, config/2, using/1, linux_target/0, platforms/1, all_platforms/0,
+         own_rustler/0,
          target_platform/1, other_targets/2, platform_dir/1, no_build/3]).
 
 -ifdef(TEST).
@@ -131,6 +132,29 @@ linux_target(Arch, [false, false, false]) ->
     end;
 linux_target(_Arch, _Values) ->
     [].
+
+%% The module Rustler of beam.com, loaded again after the compile of the
+%% package rustler (a dependency of tiktoken, for example) loaded the
+%% module Rustler of the package. That module compiles a crate with
+%% cargo, which beam.com does not have. The module of beam.com gets the
+%% precompiled NIF (config/2). The builder of a plain Mix project calls
+%% this function after the compile of each package (beam_com_build).
+own_rustler() ->
+    case code:lib_dir(beam_com) of
+        Lib when is_list(Lib) ->
+            Path = filename:join([Lib, "ebin", "Elixir.Rustler"]),
+            Own = Path ++ ".beam",
+            case code:which('Elixir.Rustler') of
+                Own -> ok;
+                non_existing -> ok;
+                _ ->
+                    _ = code:purge('Elixir.Rustler'),
+                    {module, _} = code:load_abs(Path),
+                    ok
+            end;
+        {error, _} ->
+            ok
+    end.
 
 %% The precompiled NIFs that a build gets (beam_com_build): host, the
 %% build of the current system only (the run of a project), or all, also

@@ -147,6 +147,31 @@ defmodule BeamComRustlerTest do
     end
   end
 
+  # The package rustler (a dep of tiktoken) replaces the module Rustler of
+  # beam.com while it compiles: the builder loads the module of beam.com
+  # again.
+  test "own_rustler/0 loads the module Rustler of beam.com again" do
+    own = :filename.join([:code.lib_dir(:beam_com), ~c"ebin", ~c"Elixir.Rustler.beam"])
+    :ok = :beam_com_rustler.own_rustler()
+    assert own == :code.which(Rustler)
+
+    {:ok, mod, bin} =
+      :compile.forms(
+        [
+          {:attribute, 1, :module, Rustler},
+          {:attribute, 1, :export, [{:package, 0}]},
+          {:function, 1, :package, 0, [{:clause, 1, [], [], [{:atom, 1, true}]}]}
+        ],
+        [:binary]
+      )
+
+    {:module, Rustler} = :code.load_binary(mod, ~c"/deps/rustler/ebin/Elixir.Rustler.beam", bin)
+    assert true == Rustler.package()
+    :ok = :beam_com_rustler.own_rustler()
+    assert own == :code.which(Rustler)
+    refute function_exported?(Rustler, :package, 0)
+  end
+
   # A program of -o has the precompiled NIFs of three platforms.
   describe "the platforms of the precompiled NIFs" do
     test "target_platform/1: the triples of Rust and the targets of cc_precompiler" do
