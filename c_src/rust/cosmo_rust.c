@@ -12,6 +12,7 @@
  * are. */
 #include <cosmo.h>
 #include <errno.h>
+#include <libc/dce.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
@@ -27,22 +28,24 @@
 #include <unistd.h>
 
 
+/* The error numbers of Cosmopolitan for this system, and of Linux. */
+static const struct { const errno_t *host; int linux; } errno_map[] = {
+  {&EPERM, 1},    {&ENOENT, 2},   {&ESRCH, 3},      {&EINTR, 4},     {&EIO, 5},
+  {&ENXIO, 6},    {&E2BIG, 7},    {&ENOEXEC, 8},    {&EBADF, 9},     {&ECHILD, 10},
+  {&EAGAIN, 11},  {&ENOMEM, 12},  {&EACCES, 13},    {&EFAULT, 14},   {&EBUSY, 16},
+  {&EEXIST, 17},  {&EXDEV, 18},   {&ENODEV, 19},    {&ENOTDIR, 20},  {&EISDIR, 21},
+  {&EINVAL, 22},  {&ENFILE, 23},  {&EMFILE, 24},    {&ENOTTY, 25},   {&EFBIG, 27},
+  {&ENOSPC, 28},  {&ESPIPE, 29},  {&EROFS, 30},     {&EMLINK, 31},   {&EPIPE, 32},
+  {&EDOM, 33},    {&ERANGE, 34},  {&EDEADLK, 35},   {&ENAMETOOLONG, 36},
+  {&ENOSYS, 38},  {&ENOTEMPTY, 39}, {&ELOOP, 40},   {&EOVERFLOW, 75},
+  {&ENOTSUP, 95}, {&EADDRINUSE, 98}, {&ECONNREFUSED, 111},
+  {&ETIMEDOUT, 110}, {&EINPROGRESS, 115},
+};
+
 /* errno: the value of Cosmopolitan for this system, as a number of Linux. */
 static int linux_errno(int e) {
-  static const struct { const errno_t *host; int linux; } map[] = {
-      {&EPERM, 1},    {&ENOENT, 2},   {&ESRCH, 3},      {&EINTR, 4},     {&EIO, 5},
-      {&ENXIO, 6},    {&E2BIG, 7},    {&ENOEXEC, 8},    {&EBADF, 9},     {&ECHILD, 10},
-      {&EAGAIN, 11},  {&ENOMEM, 12},  {&EACCES, 13},    {&EFAULT, 14},   {&EBUSY, 16},
-      {&EEXIST, 17},  {&EXDEV, 18},   {&ENODEV, 19},    {&ENOTDIR, 20},  {&EISDIR, 21},
-      {&EINVAL, 22},  {&ENFILE, 23},  {&EMFILE, 24},    {&ENOTTY, 25},   {&EFBIG, 27},
-      {&ENOSPC, 28},  {&ESPIPE, 29},  {&EROFS, 30},     {&EMLINK, 31},   {&EPIPE, 32},
-      {&EDOM, 33},    {&ERANGE, 34},  {&EDEADLK, 35},   {&ENAMETOOLONG, 36},
-      {&ENOSYS, 38},  {&ENOTEMPTY, 39}, {&ELOOP, 40},   {&EOVERFLOW, 75},
-      {&ENOTSUP, 95}, {&EADDRINUSE, 98}, {&ECONNREFUSED, 111},
-      {&ETIMEDOUT, 110}, {&EINPROGRESS, 115},
-  };
-  for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
-    if (*map[i].host == e) return map[i].linux;
+  for (size_t i = 0; i < sizeof(errno_map) / sizeof(errno_map[0]); i++)
+    if (*errno_map[i].host == e) return errno_map[i].linux;
   return e;
 }
 
@@ -57,6 +60,37 @@ int *beam_rs___errno_location(void) {
 }
 
 static void set_linux_errno(int linux) { last_errno = *__errno_location() = linux; }
+
+/* A system call of Linux, with the numbers of Linux of this CPU, for a
+ * Linux host only (IsLinux()): the result, or -1 and errno. */
+static long linux_syscall(long n, long a, long b, long c, long d, long e, long f) {
+  long r;
+#if defined(__x86_64__)
+  register long r10 __asm__("r10") = d;
+  register long r8 __asm__("r8") = e;
+  register long r9 __asm__("r9") = f;
+  __asm__ volatile("syscall"
+                   : "=a"(r)
+                   : "0"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
+                   : "rcx", "r11", "memory");
+#else
+  register long x8 __asm__("x8") = n;
+  register long x0 __asm__("x0") = a;
+  register long x1 __asm__("x1") = b;
+  register long x2 __asm__("x2") = c;
+  register long x3 __asm__("x3") = d;
+  register long x4 __asm__("x4") = e;
+  register long x5 __asm__("x5") = f;
+  __asm__ volatile("svc 0"
+                   : "+r"(x0)
+                   : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
+                   : "memory");
+  r = x0;
+#endif
+  /* The numbers of Linux are the numbers of the system. */
+  if (r < 0 && r > -4096) return set_linux_errno((int)-r), -1;
+  return r;
+}
 
 /* The clocks of Linux. */
 static int host_clock(int linux) {
@@ -90,9 +124,11 @@ int beam_rs_clock_nanosleep(int clock, int flags, const struct timespec *t, stru
 #ifdef __x86_64__
 #define SYS_FUTEX 202
 #define SYS_GETRANDOM 318
+#define SYS_MEMBARRIER 324
 #else
 #define SYS_FUTEX 98
 #define SYS_GETRANDOM 278
+#define SYS_MEMBARRIER 283
 #endif
 
 long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
@@ -126,6 +162,9 @@ long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
     ssize_t r = getrandom((void *)a, (size_t)b, 0);
     return r < 0 ? (set_linux_errno(linux_errno(errno)), -1) : r;
   }
+  /* membarrier(): wasmtime makes each core of the process run the code
+   * that it wrote (aarch64). On Linux, the system call itself. */
+  if (n == SYS_MEMBARRIER && IsLinux()) return linux_syscall(n, a, b, c, 0, 0, 0);
   /* Each other system call fails with ENOSYS, also on Linux: the syscall()
    * of Cosmopolitan does not take the numbers of Linux aarch64. std then
    * takes its fallback, for example fstat() for statx. */

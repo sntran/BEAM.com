@@ -232,6 +232,51 @@ static int bcn_so_dlclose(void *h)
     return h == &bcn_so_self ? 0 : -1;
 }
 
+/* An error number of Linux (beam_rs___errno_location() gives them to a
+ * library) as the number of this system. */
+static int bcn_so_host_errno(int linux)
+{
+    size_t i;
+    for (i = 0; i < sizeof(errno_map) / sizeof(errno_map[0]); i++)
+        if (errno_map[i].linux == linux)
+            return *errno_map[i].host;
+    return linux;
+}
+
+/* strerror() of a library: the text of the error of this system. */
+static char *bcn_so_strerror(int e)
+{
+    return strerror(bcn_so_host_errno(e));
+}
+
+/* __xpg_strerror_r() of glibc and strerror_r() of musl (POSIX): 0, or
+ * ERANGE (34 on Linux) with the start of the text. The strerror_r() of
+ * Cosmopolitan has these results, but its __xpg_strerror_r() gives the
+ * text (GNU). Rust std calls __xpg_strerror_r(), and panics when the
+ * result is not 0. */
+static int bcn_so_xpg_strerror_r(int e, char *buf, size_t size)
+{
+    const char *text = strerror(bcn_so_host_errno(e));
+    size_t n = strlen(text);
+    if (!size)
+        return 34;
+    if (n >= size) {
+        memcpy(buf, text, size - 1);
+        buf[size - 1] = '\0';
+        return 34;
+    }
+    memcpy(buf, text, n + 1);
+    return 0;
+}
+
+/* strerror_r() of glibc (GNU, as libstdc++ and C with _GNU_SOURCE call
+ * it): the text. */
+static char *bcn_so_gnu_strerror_r(int e, char *buf, size_t size)
+{
+    (void)buf, (void)size;
+    return strerror(bcn_so_host_errno(e));
+}
+
 /* statx() of glibc: ENOSYS, so std of Rust takes stat64(). */
 static int bcn_so_statx(int dir, const char *path, int flags, unsigned mask, void *buf)
 {
@@ -1058,6 +1103,7 @@ static const struct {
     { "__ctype_toupper_loc", (void *)bcn_ctype_toupper_loc },
     { "__cxa_finalize", (void *)bcn_so_cxa_finalize },
     { "__deregister_frame_info", NULL },
+    { "__xpg_strerror_r", (void *)bcn_so_xpg_strerror_r },
     { "__errno_location", (void *)beam_rs___errno_location },
     { "__fprintf_chk", (void *)bcn_fprintf_chk },
     { "__fxstat", (void *)bcn_so_fxstat },
@@ -1168,6 +1214,7 @@ static const struct {
     { "stat", (void *)beam_rs_stat },
     { "stat64", (void *)beam_rs_stat },
     { "statx", (void *)bcn_so_statx },
+    { "strerror", (void *)bcn_so_strerror },
     { "syscall", (void *)beam_rs_syscall },
     { "utimes", (void *)bcn_so_utimes },
 };
@@ -1213,6 +1260,7 @@ typedef struct {
     size_t ndeps;
     uint64_t *irel;        /* IRELATIVE: the offset and the resolver of each (so_irelative()) */
     size_t nirel, irel_cap;
+    int glibc;             /* it needs libc.so.6 (so_sym(): strerror_r()) */
 } bcn_so_t;
 
 /*
@@ -2773,6 +2821,11 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     if ((a = so_a64_shim(name)))
         return so_import(s, i, (uintptr_t)a, out);
 #endif
+    /* strerror_r() of glibc gives the text (GNU), and the one of musl
+     * gives 0 or an error number (POSIX, as __xpg_strerror_r() of glibc). */
+    if (!strcmp(name, "strerror_r"))
+        return so_import(s, i, s->glibc ? (uintptr_t)bcn_so_gnu_strerror_r
+                                        : (uintptr_t)bcn_so_xpg_strerror_r, out);
     for (k = 0; k < sizeof(bcn_so_shims) / sizeof(bcn_so_shims[0]); k++)
         if (!strcmp(name, bcn_so_shims[k].name))
             return so_import(s, i, (uintptr_t)bcn_so_shims[k].addr, out);
@@ -3562,6 +3615,8 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
                 if (dyn[j].d_val < s.strsz &&
                     memchr(s.strtab + dyn[j].d_val, 0, s.strsz - (size_t)dyn[j].d_val))
                     need = s.strtab + dyn[j].d_val;
+                if (!strcmp(need, "libc.so.6"))
+                    s.glibc = 1;
                 if (bcn_so_needed_ok(need))
                     continue;
                 if (!so_needed(&s, dir, rp, need, &dm) || (dm && !so_dep_add(&s, dm)))

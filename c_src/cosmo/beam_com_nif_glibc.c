@@ -772,7 +772,8 @@ static int bcn_glibc_rwlock_timedwrlock(pthread_rwlock_t *l, const struct timesp
  * Hex; tests/programs/keccak_check.erl). A library often only names them: a function that a NIF does
  * not call still must have an address for the load. The numbers of Linux
  * become the numbers of the system; a function of Linux that the system
- * does not have (epoll, eventfd, waitid, mkfifo) fails with ENOSYS.
+ * does not have (waitid, mkfifo, and epoll and eventfd on another system
+ * than Linux) fails with ENOSYS.
  */
 static int bcn_glibc_dir(int dir)
 {
@@ -783,6 +784,73 @@ static int bcn_glibc_enosys(void)
 {
     errno = ENOSYS;
     return -1;
+}
+
+/*
+ * epoll and eventfd on Linux: the system calls themselves, with the
+ * structures of Linux of the library (struct epoll_event is packed on
+ * x86_64), through linux_syscall() of c_src/rust/cosmo_rust.c. The I/O
+ * driver of Tokio (mio) needs them: wasmex starts a runtime of Tokio with
+ * each driver. Another system has no epoll: the functions fail with
+ * ENOSYS there, and the panic of the library is an error of the call
+ * (nif_panicked).
+ */
+#if defined(__x86_64__)
+#define BCN_NR_EPOLL_CREATE1 291
+#define BCN_NR_EPOLL_CTL 233
+#define BCN_NR_EPOLL_PWAIT 281
+#define BCN_NR_EVENTFD2 290
+#else
+#define BCN_NR_EPOLL_CREATE1 20
+#define BCN_NR_EPOLL_CTL 21
+#define BCN_NR_EPOLL_PWAIT 22
+#define BCN_NR_EVENTFD2 19
+#endif
+
+static int bcn_glibc_epoll_create1(int flags)
+{
+    if (!IsLinux())
+        return bcn_glibc_enosys();
+    return (int)linux_syscall(BCN_NR_EPOLL_CREATE1, flags, 0, 0, 0, 0, 0);
+}
+
+static int bcn_glibc_epoll_create(int size)
+{
+    if (size <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return bcn_glibc_epoll_create1(0);
+}
+
+static int bcn_glibc_epoll_ctl(int epfd, int op, int fd, void *event)
+{
+    if (!IsLinux())
+        return bcn_glibc_enosys();
+    return (int)linux_syscall(BCN_NR_EPOLL_CTL, epfd, op, fd, (long)event, 0, 0);
+}
+
+/* The sigset_t of the kernel has 8 bytes. */
+static int bcn_glibc_epoll_pwait(int epfd, void *events, int max, int timeout,
+                                 const void *sigmask)
+{
+    if (!IsLinux())
+        return bcn_glibc_enosys();
+    return (int)linux_syscall(BCN_NR_EPOLL_PWAIT, epfd, (long)events, max, timeout,
+                                (long)sigmask, 8);
+}
+
+static int bcn_glibc_epoll_wait(int epfd, void *events, int max, int timeout)
+{
+    return bcn_glibc_epoll_pwait(epfd, events, max, timeout, NULL);
+}
+
+/* EFD_CLOEXEC and EFD_NONBLOCK of Linux go to the system call as they are. */
+static int bcn_glibc_eventfd(unsigned initval, int flags)
+{
+    if (!IsLinux())
+        return bcn_glibc_enosys();
+    return (int)linux_syscall(BCN_NR_EVENTFD2, initval, flags, 0, 0, 0, 0);
 }
 
 /* flock(): LOCK_SH 1, LOCK_EX 2, LOCK_NB 4 and LOCK_UN 8 of Linux. */
@@ -1466,12 +1534,12 @@ static const struct {
     { "dgettext", (void *)bcn_glibc_dgettext },
     { "dladdr", (void *)bcn_glibc_dladdr },
     { "duplocale", (void *)bcn_glibc_duplocale },
-    { "epoll_create", (void *)bcn_glibc_enosys },
-    { "epoll_create1", (void *)bcn_glibc_enosys },
-    { "epoll_ctl", (void *)bcn_glibc_enosys },
-    { "epoll_pwait", (void *)bcn_glibc_enosys },
-    { "epoll_wait", (void *)bcn_glibc_enosys },
-    { "eventfd", (void *)bcn_glibc_enosys },
+    { "epoll_create", (void *)bcn_glibc_epoll_create },
+    { "epoll_create1", (void *)bcn_glibc_epoll_create1 },
+    { "epoll_ctl", (void *)bcn_glibc_epoll_ctl },
+    { "epoll_pwait", (void *)bcn_glibc_epoll_pwait },
+    { "epoll_wait", (void *)bcn_glibc_epoll_wait },
+    { "eventfd", (void *)bcn_glibc_eventfd },
     { "fallocate", (void *)bcn_glibc_fallocate },
     { "fallocate64", (void *)bcn_glibc_fallocate },
     { "fchmodat", (void *)bcn_glibc_fchmodat },
