@@ -1005,7 +1005,8 @@ enum {
     SO_RAW_GETRANDOM, SO_RAW_CLOCK_GETTIME, SO_RAW_GETUID, SO_RAW_GETEUID, SO_RAW_GETGID,
     SO_RAW_GETEGID, SO_RAW_XATTR, SO_RAW_SCHED_YIELD, SO_RAW_GETCWD, SO_RAW_EPOLL_CREATE,
     SO_RAW_EPOLL_CREATE1, SO_RAW_EPOLL_CTL, SO_RAW_EPOLL_WAIT, SO_RAW_EPOLL_PWAIT,
-    SO_RAW_EVENTFD, SO_RAW_EVENTFD2,
+    SO_RAW_EVENTFD, SO_RAW_EVENTFD2, SO_RAW_MMAP, SO_RAW_MUNMAP, SO_RAW_MPROTECT, SO_RAW_MADVISE,
+    SO_RAW_MREMAP,
 };
 
 /* The number of the call of the system call NR of Linux. */
@@ -1021,6 +1022,9 @@ static int so_raw_op(long nr)
     case 5: return SO_RAW_FSTAT;
     case 6: return SO_RAW_LSTAT;
     case 8: return SO_RAW_LSEEK;
+    case 9: return SO_RAW_MMAP;
+    case 10: return SO_RAW_MPROTECT;
+    case 11: return SO_RAW_MUNMAP;
     case 16: return SO_RAW_IOCTL;
     case 17: return SO_RAW_PREAD;
     case 18: return SO_RAW_PWRITE;
@@ -1029,6 +1033,8 @@ static int so_raw_op(long nr)
     case 21: return SO_RAW_ACCESS;
     case 22: return SO_RAW_PIPE;
     case 24: return SO_RAW_SCHED_YIELD;
+    case 25: return SO_RAW_MREMAP;
+    case 28: return SO_RAW_MADVISE;
     case 32: return SO_RAW_DUP;
     case 39: return SO_RAW_GETPID;
     case 72: return SO_RAW_FCNTL;
@@ -1110,6 +1116,11 @@ static int so_raw_op(long nr)
     case 176: return SO_RAW_GETGID;
     case 177: return SO_RAW_GETEGID;
     case 178: return SO_RAW_GETTID;
+    case 215: return SO_RAW_MUNMAP;
+    case 216: return SO_RAW_MREMAP;
+    case 222: return SO_RAW_MMAP;
+    case 226: return SO_RAW_MPROTECT;
+    case 233: return SO_RAW_MADVISE;
     case 276: return SO_RAW_RENAMEAT2;
     case 278: return SO_RAW_GETRANDOM;
     case 291: return SO_RAW_STATX;
@@ -1137,6 +1148,8 @@ static int bcn_glibc_epoll_ctl(int epfd, int op, int fd, void *event);
 static int bcn_glibc_epoll_pwait(int epfd, void *events, int max, int timeout,
                                  const void *sigmask);
 static int bcn_glibc_eventfd(unsigned initval, int flags);
+static int bcn_glibc_madvise(void *a, size_t n, int advice);
+static void *bcn_so_mremap(void *old, size_t oldsize, size_t size, int flags, ...);
 
 /* The flags O_CLOEXEC, O_NONBLOCK and O_DIRECT of Linux (pipe2(), dup3()):
  * the flags of the system, or -1 for another flag. */
@@ -1186,6 +1199,19 @@ static long so_raw_ioctl(int fd, unsigned long req, void *arg)
     }
     errno = ENOTTY;
     return -1;
+}
+
+/* BEAM_COM_NIF_DEBUG: one line for each number of a call that gives
+ * ENOSYS. */
+static void so_raw_note(long nr)
+{
+    static _Atomic uint64_t seen[8];
+    uint64_t bit;
+    if (nr < 0 || nr >= 512)
+        return;
+    bit = 1ull << (nr % 64);
+    if (!(atomic_fetch_or(&seen[nr / 64], bit) & bit))
+        fprintf(stderr, "nif_syscall: the raw system call %ld of Linux gives ENOSYS\n", nr);
 }
 
 /* The system call NR of Linux with the arguments A: the result of Linux,
@@ -1301,7 +1327,26 @@ static long so_raw_call(long nr, const long *a)
         break;
     case SO_RAW_EVENTFD: r = bcn_glibc_eventfd((unsigned)a[0], 0); break;
     case SO_RAW_EVENTFD2: r = bcn_glibc_eventfd((unsigned)a[0], (int)a[1]); break;
-    default: return -38; /* ENOSYS */
+    case SO_RAW_MMAP: {
+        /* The flags of Linux (beam_rs_mmap()). PROT_* are the same. */
+        void *p = beam_rs_mmap((void *)a[0], (size_t)a[1], (int)a[2], (int)a[3], (int)a[4], a[5]);
+        if (p == MAP_FAILED)
+            return -(long)*beam_rs___errno_location();
+        return (long)p;
+    }
+    case SO_RAW_MUNMAP: r = munmap((void *)a[0], (size_t)a[1]); break;
+    case SO_RAW_MPROTECT: r = mprotect((void *)a[0], (size_t)a[1], (int)a[2]); break;
+    case SO_RAW_MADVISE: r = bcn_glibc_madvise((void *)a[0], (size_t)a[1], (int)a[2]); break;
+    case SO_RAW_MREMAP: {
+        void *p = bcn_so_mremap((void *)a[0], (size_t)a[1], (size_t)a[2], (int)a[3], (void *)a[4]);
+        if (p == MAP_FAILED)
+            return -(long)*beam_rs___errno_location();
+        return (long)p;
+    }
+    default:
+        if (nif_debug)
+            so_raw_note(nr);
+        return -38; /* ENOSYS */
     }
     return r < 0 ? -(long)*beam_rs___errno_location() : r;
 }
@@ -1764,6 +1809,8 @@ typedef struct {
     uintptr_t *raw;        /* the changed instructions of raw system calls (so_raw_scan()) */
     size_t nraw, raw_cap;
     int raw_published;
+    uint8_t *raw_stubs;    /* aarch64: a stub for each svc #0, after the image */
+    size_t raw_stub_cap;
 } bcn_so_t;
 
 /*
@@ -2222,6 +2269,100 @@ __asm__(".text\n"
         "\tret\n"
         "\t.cfi_endproc\n"
         ".size bcn_so_tramp_va, .-bcn_so_tramp_va\n");
+
+/* The raw system calls of aarch64 (so_raw_stub_write()): the call of the
+ * stub, with x16 and x30 in the frame of the stub. */
+long so_raw_svc_c(long a0, long a1, long a2, long a3, long a4, long a5, long nr);
+
+long so_raw_svc_c(long a0, long a1, long a2, long a3, long a4, long a5, long nr)
+{
+    long a[6] = { a0, a1, a2, a3, a4, a5 }, r;
+    int e = errno, le = last_errno;
+    r = so_raw_call(nr, a);
+    errno = e;
+    last_errno = le;
+    return r;
+}
+
+/* so_raw_svc: keeps x1 to x15, x17, x18, x30, the flags, fpsr, fpcr and
+ * q0 to q31 (688 bytes), calls so_raw_svc_c(x0 to x5, x8) through
+ * bcn_so_tramp, and gives its result in x0. */
+__asm__(".text\n"
+        ".balign 16\n"
+        ".globl so_raw_svc\n"
+        ".hidden so_raw_svc\n"
+        ".type so_raw_svc,@function\n"
+        "so_raw_svc:\n"
+        "\tsub sp, sp, #688\n"
+        "\tstp x1, x2, [sp, #0]\n"
+        "\tstp x3, x4, [sp, #16]\n"
+        "\tstp x5, x6, [sp, #32]\n"
+        "\tstp x7, x8, [sp, #48]\n"
+        "\tstp x9, x10, [sp, #64]\n"
+        "\tstp x11, x12, [sp, #80]\n"
+        "\tstp x13, x14, [sp, #96]\n"
+        "\tstp x15, x17, [sp, #112]\n"
+        "\tstp x18, x30, [sp, #128]\n"
+        "\tmrs x9, nzcv\n"
+        "\tmrs x10, fpsr\n"
+        "\tstp x9, x10, [sp, #144]\n"
+        "\tmrs x9, fpcr\n"
+        "\tstr x9, [sp, #160]\n"
+        "\tadd x9, sp, #176\n"
+        "\tstp q0, q1, [x9, #0]\n"
+        "\tstp q2, q3, [x9, #32]\n"
+        "\tstp q4, q5, [x9, #64]\n"
+        "\tstp q6, q7, [x9, #96]\n"
+        "\tstp q8, q9, [x9, #128]\n"
+        "\tstp q10, q11, [x9, #160]\n"
+        "\tstp q12, q13, [x9, #192]\n"
+        "\tstp q14, q15, [x9, #224]\n"
+        "\tstp q16, q17, [x9, #256]\n"
+        "\tstp q18, q19, [x9, #288]\n"
+        "\tstp q20, q21, [x9, #320]\n"
+        "\tstp q22, q23, [x9, #352]\n"
+        "\tstp q24, q25, [x9, #384]\n"
+        "\tstp q26, q27, [x9, #416]\n"
+        "\tstp q28, q29, [x9, #448]\n"
+        "\tstp q30, q31, [x9, #480]\n"
+        "\tmov x6, x8\n"
+        "\tadrp x16, so_raw_svc_c\n"
+        "\tadd x16, x16, :lo12:so_raw_svc_c\n"
+        "\tbl bcn_so_tramp\n"
+        "\tadd x9, sp, #176\n"
+        "\tldp q0, q1, [x9, #0]\n"
+        "\tldp q2, q3, [x9, #32]\n"
+        "\tldp q4, q5, [x9, #64]\n"
+        "\tldp q6, q7, [x9, #96]\n"
+        "\tldp q8, q9, [x9, #128]\n"
+        "\tldp q10, q11, [x9, #160]\n"
+        "\tldp q12, q13, [x9, #192]\n"
+        "\tldp q14, q15, [x9, #224]\n"
+        "\tldp q16, q17, [x9, #256]\n"
+        "\tldp q18, q19, [x9, #288]\n"
+        "\tldp q20, q21, [x9, #320]\n"
+        "\tldp q22, q23, [x9, #352]\n"
+        "\tldp q24, q25, [x9, #384]\n"
+        "\tldp q26, q27, [x9, #416]\n"
+        "\tldp q28, q29, [x9, #448]\n"
+        "\tldp q30, q31, [x9, #480]\n"
+        "\tldr x9, [sp, #160]\n"
+        "\tmsr fpcr, x9\n"
+        "\tldp x9, x10, [sp, #144]\n"
+        "\tmsr nzcv, x9\n"
+        "\tmsr fpsr, x10\n"
+        "\tldp x1, x2, [sp, #0]\n"
+        "\tldp x3, x4, [sp, #16]\n"
+        "\tldp x5, x6, [sp, #32]\n"
+        "\tldp x7, x8, [sp, #48]\n"
+        "\tldp x11, x12, [sp, #80]\n"
+        "\tldp x13, x14, [sp, #96]\n"
+        "\tldp x15, x17, [sp, #112]\n"
+        "\tldp x18, x30, [sp, #128]\n"
+        "\tldp x9, x10, [sp, #64]\n"
+        "\tadd sp, sp, #688\n"
+        "\tret\n"
+        ".size so_raw_svc, .-so_raw_svc\n");
 
 /*
  * A thread that the system started has no thread pointer of
@@ -4107,6 +4248,69 @@ static int so_raw_add(bcn_so_t *s, uintptr_t a)
     return 1;
 }
 
+#if defined(__aarch64__)
+/*
+ * aarch64: each svc #0 becomes a b to a stub of its own, after the image
+ * (32 bytes for each): no signal. Windows on ARM64 cannot return from the
+ * handler of a SIGILL (NtContinue() refuses the context), and the stubs
+ * also work on Linux. A stub keeps x16 and x30, calls so_raw_svc, and
+ * goes to the instruction after the svc:
+ *
+ *   stp x16, x30, [sp, #-16]!
+ *   ldr x16, so_raw_svc        (the value at the end of the stub)
+ *   blr x16
+ *   ldp x16, x30, [sp], #16
+ *   b   svc + 4
+ *   nop
+ *   .quad so_raw_svc
+ *
+ * so_raw_svc keeps each register but x0, the flags and the vector
+ * registers, and calls so_raw_svc_c() through bcn_so_tramp, which gives
+ * the program its x28 (and x18 on Windows). The library has no red zone
+ * on aarch64, so the stack under sp is free.
+ */
+#define BCN_RAW_STUB 32
+void so_raw_svc(void);
+
+static void so_raw_stub_write(uint8_t *stub, uint8_t *next)
+{
+    uint32_t w[6];
+    uint64_t target = (uint64_t)(uintptr_t)so_raw_svc;
+    int64_t d = (int64_t)(next - (stub + 16));
+    w[0] = 0xa9bf7bf0u;                                   /* stp x16, x30, [sp, #-16]! */
+    w[1] = 0x58000000u | (5u << 5) | 16u;                 /* ldr x16, #+20 */
+    w[2] = 0xd63f0200u;                                   /* blr x16 */
+    w[3] = 0xa8c17bf0u;                                   /* ldp x16, x30, [sp], #16 */
+    w[4] = 0x14000000u | ((uint32_t)(d / 4) & 0x3ffffffu); /* b next */
+    w[5] = 0xd503201fu;                                   /* nop */
+    memcpy(stub, w, sizeof(w));
+    memcpy(stub + 24, &target, 8);
+}
+
+/* The count of the words of svc #0 in the code of the file: the room of
+ * the stubs (more than the calls: it also counts such words in data). */
+static size_t so_raw_svc_count(const uint8_t *bytes, size_t size, const bcn_phdr *ph, unsigned phnum)
+{
+    size_t n = 0;
+    unsigned i;
+    for (i = 0; i < phnum; i++) {
+        const uint8_t *p;
+        uint64_t j;
+        if (ph[i].p_type != BCN_PT_LOAD || !(ph[i].p_flags & BCN_PF_X) ||
+            ph[i].p_offset > size || ph[i].p_filesz > size - ph[i].p_offset)
+            continue;
+        p = bytes + ph[i].p_offset;
+        for (j = (4 - (ph[i].p_vaddr & 3)) & 3; j + 4 <= ph[i].p_filesz; j += 4) {
+            uint32_t w;
+            memcpy(&w, p + j, 4);
+            if (w == 0xd4000001u)
+                n++;
+        }
+    }
+    return n;
+}
+#endif
+
 /* The changes in the function [P, END). */
 static int so_raw_code(bcn_so_t *s, uint8_t *p, uint8_t *end)
 {
@@ -4139,9 +4343,23 @@ static int so_raw_code(bcn_so_t *s, uint8_t *p, uint8_t *end)
         uint32_t w;
         memcpy(&w, p, 4);
         if (w == 0xd4000001u) { /* svc #0 */
+            uint8_t *stub;
+            int64_t d;
+            if (s->nraw >= s->raw_stub_cap)
+                return fail(&s->l, "the library has more raw system calls than the loader counted");
+            stub = s->raw_stubs + s->nraw * BCN_RAW_STUB;
+            d = (int64_t)(stub - p);
+            if (d < -(1LL << 27) || d >= (1LL << 27)) {
+                /* Too far for b (a library above 128 MB): the call
+                 * stays as it is. */
+                if (nif_debug)
+                    fprintf(stderr, "nif_syscall: a raw system call is too far from its stub\n");
+                continue;
+            }
             if (!so_raw_add(s, (uintptr_t)p))
                 return 0;
-            w = 0x00005c5cu; /* udf #0x5c5c */
+            so_raw_stub_write(stub, p + 4);
+            w = 0x14000000u | ((uint32_t)(d / 4) & 0x3ffffffu); /* b stub */
             memcpy(p, &w, 4);
         }
     }
@@ -4224,7 +4442,7 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     const bcn_ehdr *eh = (const bcn_ehdr *)bytes;
     const bcn_phdr *ph, *dynp = NULL, *tlsp = NULL, *ehfp = NULL, *relrop = NULL;
     const bcn_dyn *dyn;
-    uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE), total;
+    uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE), total, raw_size = 0;
     uint64_t strtab = 0, symtab = 0, rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0;
     uint64_t init = 0, init_array = 0, init_arraysz = 0, gnu_hash = 0, hash = 0;
     uint64_t runpath = 0, rpath = 0, versym = 0;
@@ -4291,17 +4509,23 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
      * personality routines (so_personality()). */
     if (so_win())
         s.near_size = (size_t)page;
+    /* The stubs of the raw system calls (so_raw_code()), after it. */
+    if (so_raw_wanted())
+        s.raw_stub_cap = so_raw_svc_count(bytes, size, ph, eh->e_phnum);
+    raw_size = (s.raw_stub_cap * BCN_RAW_STUB + page - 1) & ~(page - 1);
 #endif
-    map = mmap(NULL, total + s.near_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1,
-               0);
+    map = mmap(NULL, total + s.near_size + raw_size, PROT_READ | PROT_WRITE,
+               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (map == MAP_FAILED) {
         fail(&s.l, "no memory for %llu bytes: %s", (unsigned long long)total, strerror(errno));
         goto out;
     }
     m->code = map;
-    m->code_size = total + s.near_size;
+    m->code_size = total + s.near_size + raw_size;
     if (s.near_size)
         s.near = (uint8_t *)map + total;
+    if (raw_size)
+        s.raw_stubs = (uint8_t *)map + total + s.near_size;
     s.base = (uint8_t *)map - s.lo;
     for (i = 0; i < eh->e_phnum; i++)
         if (ph[i].p_type == BCN_PT_LOAD && ph[i].p_filesz)
@@ -4469,7 +4693,22 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
         int r;
         if (!so_raw_scan(&s, ph, eh->e_phnum, ehfp))
             goto out;
+#if defined(__aarch64__)
+        /* The stubs: no signal. */
+        if (raw_size) {
+            __builtin___clear_cache((char *)s.raw_stubs, (char *)s.raw_stubs + raw_size);
+            if (mprotect(s.raw_stubs, raw_size, PROT_READ | PROT_EXEC)) {
+                fail(&s.l, "the stubs of the raw system calls cannot be executable: %s",
+                     strerror(errno));
+                goto out;
+            }
+        }
+        if (s.nraw && nif_debug)
+            fprintf(stderr, "nif_syscall: %zu raw system calls of Linux in %s\n", s.nraw, file);
+        if (0) {
+#else
         if (s.nraw) {
+#endif
             qsort(s.raw, s.nraw, sizeof(*s.raw), so_raw_cmp);
             pthread_mutex_lock(&bcn_so_sig_lock);
             r = so_raw_install();

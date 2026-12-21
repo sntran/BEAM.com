@@ -148,7 +148,9 @@ notes of its release.
   `linux_raw` of rustix does) no longer runs other system calls of the
   host. The loader changes each such instruction to a trap and runs the
   call with the numbers and the structures of Linux: the calls of files,
-  folders, pipes and file locks, `getrandom`, `clock_gettime` and others.
+  folders, pipes, file locks, memory and epoll, `getrandom`,
+  `clock_gettime` and others. On aarch64 (Windows on ARM64), each call
+  goes through a stub of its own, with no signal.
   Each other call gives `-ENOSYS`. 13 of 68 popular packages make such
   calls. See "Raw system calls of Linux" in `docs/NIFS.md`.
 - On x86_64 on FreeBSD, NetBSD, OpenBSD and macOS, `epoll` and `eventfd`

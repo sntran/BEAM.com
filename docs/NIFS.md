@@ -874,14 +874,22 @@ any code of the library runs (`so_raw_scan()` of
 - The unwind table gives the start and the size of each function. On
   x86_64, the length decoder of XED (in libcosmo) reads each instruction
   of a function that has the bytes `0f 05`, and each `syscall` becomes
-  `ud2`. The same bytes inside another instruction do not change. On
-  aarch64 (Windows on ARM64), each `svc #0` becomes `udf #0x5c5c`.
-- The `SIGILL` of a changed instruction goes to `so_sig_entry()`. It runs
-  the call with the functions of the program, puts the result of Linux
-  (or a negative error number of Linux) in the register of the result,
-  and goes to the next instruction. Another `SIGILL` goes to the handler
-  of the library (wasmtime uses `ud2` for its traps), or to the handler
-  before.
+  `ud2`. The same bytes inside another instruction do not change.
+- x86_64: the `SIGILL` of a changed instruction goes to
+  `so_sig_entry()`. It runs the call with the functions of the program,
+  puts the result of Linux (or a negative error number of Linux) in
+  `rax`, and goes to the next instruction. Another `SIGILL` goes to the
+  handler of the library (wasmtime uses `ud2` for its traps), or to the
+  handler before.
+- aarch64 (Windows on ARM64): each `svc #0` becomes a `b` to a stub of
+  its own, after the image, with no signal. Windows on ARM64 cannot
+  return from the handler of a `SIGILL`: `NtContinue()` refuses the
+  context of the handler (`STATUS_INVALID_PARAMETER`). The stub keeps
+  `x16` and `x30` and calls `so_raw_svc`, which keeps each other
+  register but `x0`, the flags and the vector registers, and calls the
+  emulation through `bcn_so_tramp`. The loader counts the words of
+  `svc #0` in the code of the file for the room of the stubs. A call
+  more than 128 MB from its stub stays as it is.
 - A library that does not load gives its addresses back, so other code
   at these addresses is not changed.
 - The loader runs these calls with the shims of the C library of Linux
@@ -898,12 +906,18 @@ any code of the library runs (`so_raw_scan()` of
   - epoll and eventfd: `epoll_create1`, `epoll_ctl`, `epoll_wait`,
     `epoll_pwait` with no mask of signals, and `eventfd2`, as the
     functions of glibc ("epoll and eventfd on kqueue", below).
+  - Memory: `mmap` (the flags of Linux), `munmap`, `mprotect`, `madvise`
+    and `mremap`.
   - `statx` gives `-ENOSYS` (rustix then uses `newfstatat`), the calls
     of extended attributes give `-EOPNOTSUPP`, and `renameat2` with a
     flag gives `-EINVAL`.
 - Each other call gives `-ENOSYS`: the library gets an error, and never
-  a wrong system call of the host. The settings of a terminal (`TCGETS`),
-  the memory (`mmap`) and the sockets are not done yet.
+  a wrong system call of the host. The settings of a terminal (`TCGETS`)
+  and the sockets are not done yet. With `BEAM_COM_NIF_DEBUG`, the line
+  `nif_syscall:` gives the number of each call that gets `-ENOSYS`, one
+  time.
+- On Linux with `BEAM_COM_NIF_SYSCALL=trap`, the project of 16 packages
+  gives 16 of 16: wasmex runs with each of its raw calls in the trap.
 
 ### epoll and eventfd on kqueue
 
