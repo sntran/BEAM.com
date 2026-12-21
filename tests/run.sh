@@ -762,7 +762,7 @@ if [ -d examples ]; then
     if [ -f "$dir/so_probe.so" ]; then
         case $so_probe in
         ?*)
-            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok$@@^so_probe_check: 2 libraries in the folder of the NIF: ok$@@^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok$@@^so_probe_check: a library that is not in the folder: an error that names it: ok$@@^so_probe_check: the initial exec model of thread-local data: ok$@@^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
+            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok$@@^so_probe_check: 2 libraries in the folder of the NIF: ok$@@^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok$@@^so_probe_check: epoll and eventfd of Linux ([0-9-]*): ok$@@^so_probe_check: a library that is not in the folder: an error that names it: ok$@@^so_probe_check: the initial exec model of thread-local data: ok$@@^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
                 tests/programs/so_probe_check.erl -- "$dir"
             ;;
         *)
@@ -832,18 +832,16 @@ if [ -d examples ]; then
     # shows the line of each package, and then the count.
     #
     # The results of each system (docs/NIFS.md, "Popular packages"): on
-    # Linux and on Apple silicon, the 16 packages work. On the other
-    # systems with the builds of Linux for x86_64, wasmex (epoll, eventfd
-    # and membarrier of Linux) does not run. On an Intel Mac, explorer
-    # (the initial exec model of thread-local data) does not load. The
-    # other systems show only the count.
+    # Linux, on Apple silicon and on the BSD systems, the 16 packages
+    # work. On an Intel Mac, explorer (the initial exec model of
+    # thread-local data) does not load. The other systems show only the
+    # count.
     case $os-$(uname -m) in
-    linux-*|darwin-arm64) top_want='^nif_top_check: 16 of 16 work$' ;;
-    freebsd-amd64|netbsd-amd64|openbsd-amd64)
-        top_want='^nif_top_check: explorer: ok$@@^nif_top_check: wasmex: failed@@^nif_top_check: 15 of 16 work$'
+    linux-*|darwin-arm64|freebsd-amd64|netbsd-amd64|openbsd-amd64)
+        top_want='^nif_top_check: 16 of 16 work$'
         ;;
     darwin-x86_64)
-        top_want='^nif_top_check: explorer: failed@@^nif_top_check: wasmex: failed@@^nif_top_check: 14 of 16 work$'
+        top_want='^nif_top_check: explorer: failed@@^nif_top_check: wasmex: ok$@@^nif_top_check: 15 of 16 work$'
         ;;
     *) top_want='^nif_top_check: [0-9]* of 16 work$' ;;
     esac
