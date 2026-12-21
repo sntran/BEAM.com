@@ -832,23 +832,27 @@ if [ -d examples ]; then
     # shows the line of each package, and then the count.
     #
     # The results of each system (docs/NIFS.md, "Popular packages"): on
-    # Linux, the 16 packages work. On the other systems with the builds
-    # of Linux for x86_64, explorer (the initial exec model of
-    # thread-local data) and wasmex (epoll, eventfd and membarrier of
-    # Linux) do not load or do not run. The other systems show only the
-    # count.
+    # Linux and on Apple silicon, the 16 packages work. On the other
+    # systems with the builds of Linux for x86_64, explorer (the initial
+    # exec model of thread-local data) and wasmex (epoll, eventfd and
+    # membarrier of Linux) do not load or do not run. The other systems
+    # show only the count.
     case $os-$(uname -m) in
-    linux-*) top='^nif_top_check: 16 of 16 work$' ;;
-    freebsd-amd64|netbsd-amd64|darwin-x86_64)
-        top='^nif_top_check: explorer: failed@@^nif_top_check: wasmex: failed@@^nif_top_check: 14 of 16 work$'
+    linux-*|darwin-arm64) top_want='^nif_top_check: 16 of 16 work$' ;;
+    freebsd-amd64|netbsd-amd64|openbsd-amd64|darwin-x86_64)
+        top_want='^nif_top_check: explorer: failed@@^nif_top_check: wasmex: failed@@^nif_top_check: 14 of 16 work$'
         ;;
-    *) top='^nif_top_check: [0-9]* of 16 work$' ;;
+    *) top_want='^nif_top_check: [0-9]* of 16 work$' ;;
     esac
     #
     # The step needs approximately 3 GB of disk space: the builds of the
     # packages, the program of run mode, and the files of priv. It uses
     # its own cache in DIR and removes it at the end. With less free
     # space (the disk of a VM), it does not run.
+    #
+    # XDG_CACHE_HOME also puts the downloads of rustler_precompiled and
+    # elixir_make in that cache, not in the home. On OpenBSD, the home
+    # of root is on a small root file system, which became full.
     case $os-$(uname -m) in
     *-amd64|*-x86_64|linux-aarch64|linux-arm64|darwin-arm64)
         top_free=$(df -Pk "$dir" | awk 'NR == 2 { print $4 }')
@@ -862,15 +866,25 @@ if [ -d examples ]; then
             rm -rf "${top_cache:?}"
             BEAM_COM_CACHE=$top_cache
             export BEAM_COM_CACHE
+            top_xdg_set=${XDG_CACHE_HOME+1}
+            top_xdg=${XDG_CACHE_HOME-}
+            XDG_CACHE_HOME=$top_cache/xdg
+            export XDG_CACHE_HOME
             limit_saved=$limit
             limit=1200
-            net_check beam.com "$top" tests/programs/nif_top_check
+            net_check beam.com "$top_want" tests/programs/nif_top_check
             rm -rf "${top_cache:?}"
             if [ -f "$dir/nif_top_check.com" ]; then
-                check nif_top_check.com "$top"
+                check nif_top_check.com "$top_want"
             fi
             limit=$limit_saved
             unset BEAM_COM_CACHE
+            if [ -n "$top_xdg_set" ]; then
+                XDG_CACHE_HOME=$top_xdg
+                export XDG_CACHE_HOME
+            else
+                unset XDG_CACHE_HOME
+            fi
             rm -rf "${top_cache:?}"
         fi
         ;;
@@ -1057,10 +1071,15 @@ if [ -d examples ]; then
     claims=$dir/claims
     self=$dir/sandbox_none.com
     tab=$(printf '\t')
-    awk -F ' [|] ' -v c="$col" '$0 !~ /^#/ && NF > 0 {
+    if ! awk -F ' [|] ' -v c="$col" '$0 !~ /^#/ && NF > 0 {
             if (NF != 9) { print "BAD\t" $0; next }
             print $1 "\t" $2 "\t" $3 "\t" $c
-        }' "$top/tests/sandbox_claims.txt" > "$tmp.claims"
+        }' "$top/tests/sandbox_claims.txt" > "$tmp.claims"; then
+        echo "FAIL: tests/sandbox_claims.txt: awk cannot read the file"
+        fail=1
+        failed="$failed
+  tests/sandbox_claims.txt: awk cannot read the file"
+    fi
     while IFS=$tab read -r claim allow action want <&3; do
         if [ "$claim" = BAD ]; then
             echo "FAIL: tests/sandbox_claims.txt: a line without 9 fields: $allow"

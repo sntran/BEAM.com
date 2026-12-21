@@ -159,16 +159,19 @@ for x86_64 and for aarch64. CI runs both on each system, and the log
 gives the line of each package. The results:
 
 - Linux on x86_64 and on aarch64: 16 of 16.
-- Windows on x64, FreeBSD, NetBSD and an Intel Mac, with the builds of
-  Linux for x86_64: 14 of 16. explorer and wasmex do not work (below).
+- macOS on Apple silicon, with the builds for macOS: 16 of 16. dyld
+  loads the six builds of Rust that need names of libSystem that the
+  loader of beam.com does not have ("dyld on Apple silicon", below).
+- Windows on x64, FreeBSD, NetBSD, OpenBSD and an Intel Mac, with the
+  builds of Linux for x86_64: 14 of 16. explorer and wasmex do not work
+  (below).
 - Windows on arm64, with the builds of Linux for aarch64: 15 of 16.
   wasmex does not work.
-- macOS on Apple silicon: the builds for macOS. dyld loads the six
-  builds of Rust that need names of libSystem that the loader of
-  beam.com does not have ("dyld on Apple silicon", below).
 
 The step of CI needs approximately 3 GB of free disk space. With less,
-for example on a small disk of a VM, it does not run.
+for example on a small disk of a VM, it does not run. It puts its cache
+and the downloads of rustler_precompiled and elixir_make
+(`XDG_CACHE_HOME`) in its folder, and removes them at the end.
 
 The project needs three overrides of its `mix.exs`, as any Mix project
 with these versions does: `fine` (adbc and lazy_html), `rustler_precompiled`

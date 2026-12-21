@@ -140,6 +140,10 @@ notes of its release.
     resvg and wasmex).
   - The check counts a package whose NIF does not load as a failure,
     not as a package that the project does not have.
+- FreeBSD on arm64 runs the arm64 half of beam.com with its Linux layer
+  (`kldload linux64` and `sysctl kern.elf64.fallback_brand=3`). CI runs
+  some checks in a VM of FreeBSD 15.1 for aarch64
+  (`tests/freebsd_linux.sh`). See `docs/PLATFORMS.md`.
 - The reader of an `app.com` for the hosts of the edge is `app.com.js`
   (before: `app-com.js`). The npm package exports it as
   `beam.com/app.com`, and `beam.com/app-com` stays for the code of

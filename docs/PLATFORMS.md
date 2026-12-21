@@ -14,6 +14,7 @@ each row, except WSL2 (see below) and OpenBSD 7.9.
 | macOS 27 arm64 | `sh ./beam.com` (remove an older `~/.ape-1.10` and `$TMPDIR/.ape-1.10` once, C57 of [`UPSTREAM.md`](UPSTREAM.md)) | ✅ | ✅ | ✅ | ✅ |
 | macOS x86_64 | `sh ./beam.com` | ✅ | ✅ | ✅ | ✅ |
 | FreeBSD | `sh ./beam.com` | ✅ | ✅ | ✅ | ✅ |
+| FreeBSD arm64 (Linux layer) | `sh ./beam.com`, after `kldload linux64` and `sysctl kern.elf64.fallback_brand=3` (see below) | ✅ | ✅ | not tested | ✅ |
 | NetBSD | `ape-x86_64.elf ./beam.com` (its `sh` cannot read APE files) | ✅ | ✅ | ✅ | ✅ |
 | OpenBSD 7.3 | `ape-x86_64.elf ./beam.com` | ✅ | ✅ | ✅ | ✅ |
 | OpenBSD 7.9 | Not supported by Cosmopolitan (7.3 or earlier only) | ❌ | ❌ | ❌ | ❌ |
@@ -25,6 +26,17 @@ On NetBSD and OpenBSD, also install it where Cosmopolitan's `execve()`
 looks for it (`/usr/bin/ape` or `~/.ape-1.10`): BEAM.com starts its
 helper programs by executing itself, and without a loader Cosmopolitan
 falls back to `sh`.
+
+Cosmopolitan has no FreeBSD on arm64. The Linux layer of FreeBSD
+(`linux64`, FreeBSD 12.0 and later) runs the arm64 half of beam.com as a
+program of Linux. `kern.elf64.fallback_brand=3` makes
+FreeBSD run the APE loader of beam.com (`~/.ape-1.10`), an ELF file with
+no brand, as a program of Linux. The job `test-freebsd-arm64` of
+`build.yml` runs `tests/freebsd_linux.sh` in a VM of FreeBSD 15.1 for
+aarch64: the version, an Erlang script with crypto, the timers, Elixir,
+a port program, and a program of `-o`. NetBSD has the Linux layer for
+aarch64 as a module (not in the GENERIC kernel), with no test in CI.
+OpenBSD has no Linux layer since 6.0.
 
 On WSL2, the binfmt_misc entry `WSLInterop` gives each file that starts
 with `MZ` (an APE file too) to Windows. BEAM.com does not let the kernel
