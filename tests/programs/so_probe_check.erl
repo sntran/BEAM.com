@@ -95,10 +95,12 @@ run(Lib) ->
 
 %% epoll and eventfd of Linux, as mio of Tokio uses them, with the
 %% functions of glibc (ep/0) and with raw system calls (ep_raw/0): each
-%% gives 9. On Windows, the calls fail with ENOSYS (38 on Linux).
+%% gives 9. On Windows and OpenBSD, the calls fail with ENOSYS (38 on
+%% Linux).
 epoll(F, What) ->
     R = ?M:F(),
-    Ok = R =:= 9 orelse (R =:= -38 andalso os:type() =:= {unix, windows}),
+    Ok = R =:= 9 orelse (R =:= -38 andalso lists:member(os:type(), [{unix, windows},
+                                                                    {unix, openbsd}])),
     check(What ++ " (~b)", [R], Ok).
 
 %% The NIF with no libraries in its folder: the load fails, and the error

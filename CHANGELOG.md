@@ -157,10 +157,11 @@ notes of its release.
   of Linux work: Cosmopolitan has other values of `R_OK`, `W_OK` and
   `X_OK` there (the generic rights of Windows), and refused the values of
   Linux with `EINVAL`.
-- On x86_64 on FreeBSD, NetBSD, OpenBSD and macOS, `epoll` and `eventfd`
-  of a NIF library of Linux use kqueue, through glibc and with raw system
-  calls: the I/O driver of Tokio (mio) and async-io work there. See
-  "epoll and eventfd on kqueue" in `docs/NIFS.md`.
+- On x86_64 on FreeBSD, NetBSD and macOS, `epoll` and `eventfd` of a NIF
+  library of Linux use kqueue, through glibc and with raw system calls:
+  the I/O driver of Tokio (mio) and async-io work there. wasmex runs on
+  FreeBSD, NetBSD and an Intel Mac. See "epoll and eventfd on kqueue" in
+  `docs/NIFS.md`.
 - FreeBSD on arm64 runs the arm64 half of beam.com with its Linux layer
   (`kldload linux64` and `sysctl kern.elf64.fallback_brand=3`). CI runs
   some checks in a VM of FreeBSD 15.1 for aarch64

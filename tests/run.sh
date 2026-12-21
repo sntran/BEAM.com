@@ -841,11 +841,9 @@ if [ -d examples ]; then
         top_want='^nif_top_check: 16 of 16 work$'
         ;;
     openbsd-amd64)
-        # The call of wasmex does not end there (a timeout of 5 s); the
-        # lines nif_syscall: of BEAM_COM_NIF_DEBUG are for its cause.
-        top_want='^nif_top_check: wasmex: failed@@^nif_top_check: 15 of 16 work$'
-        BEAM_COM_NIF_DEBUG=1
-        export BEAM_COM_NIF_DEBUG
+        # No epoll there (bcn_kq_ok() of beam_com_nif_glibc.c): the
+        # runtime of Tokio of wasmex does not start.
+        top_want='^nif_top_check: wasmex: failed: Erlang error: :nif_panicked$@@^nif_top_check: 15 of 16 work$'
         ;;
     darwin-x86_64)
         top_want='^nif_top_check: explorer: failed@@^nif_top_check: wasmex: ok$@@^nif_top_check: 15 of 16 work$'
@@ -897,7 +895,6 @@ if [ -d examples ]; then
         fi
         ;;
     esac
-    unset BEAM_COM_NIF_DEBUG
     # The program is large (500 MB): the other steps need the space.
     rm -f "$dir/nif_top_check.com"
     # The program of -o of the same project, made once on Linux for

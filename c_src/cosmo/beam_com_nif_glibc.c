@@ -841,10 +841,10 @@ static int bcn_glibc_eaccess(const char *path, int mode)
  * driver of Tokio (mio) needs them: wasmex starts a runtime of Tokio with
  * each driver.
  *
- * On x86_64 on FreeBSD, NetBSD, OpenBSD and macOS (an Intel Mac), the
- * functions use kqueue (bcn_kq_*, below). On Windows, they fail with
- * ENOSYS, and the panic of the library is an error of the call
- * (nif_panicked).
+ * On x86_64 on FreeBSD, NetBSD and macOS (an Intel Mac), the functions
+ * use kqueue (bcn_kq_*, below). On OpenBSD (bcn_kq_ok()) and Windows,
+ * they fail with ENOSYS, and the panic of the library is an error of the
+ * call (nif_panicked).
  */
 #if defined(__x86_64__)
 #define BCN_NR_EPOLL_CREATE1 291
@@ -935,9 +935,14 @@ static long bcn_bsd_call(long nr, long a, long b, long c, long d, long e, long f
     return nr;
 }
 
+/* Not on OpenBSD: there, a stack must be memory of MAP_STACK. wasmtime
+ * (wasmex) runs its code on stacks of its own mmap() with no MAP_STACK,
+ * and the kernel ends the process at the first signal on such a stack
+ * (Illegal instruction, CI run 50881433033). With no epoll, the runtime
+ * of Tokio does not start, and the call of wasmex gives an error. */
 static int bcn_kq_ok(void)
 {
-    return IsFreebsd() || IsOpenbsd() || IsNetbsd() || IsXnu();
+    return IsFreebsd() || IsNetbsd() || IsXnu();
 }
 
 /* NetBSD: 501 (NetBSD 11), else 435. */

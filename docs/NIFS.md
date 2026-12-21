@@ -162,12 +162,17 @@ gives the line of each package. The results:
 - macOS on Apple silicon, with the builds for macOS: 16 of 16. dyld
   loads the six builds of Rust that need names of libSystem that the
   loader of beam.com does not have ("dyld on Apple silicon", below).
-- FreeBSD, NetBSD and OpenBSD, with the builds of Linux for x86_64: 15
-  of 16. wasmex does not work (below).
-- Windows on x64 and an Intel Mac, with the builds of Linux for x86_64:
-  14 of 16. explorer and wasmex do not work (below).
+- FreeBSD and NetBSD, with the builds of Linux for x86_64: 16 of 16.
+  wasmex runs with epoll on kqueue and the trap of its raw system calls
+  (below).
+- An Intel Mac, with the builds of Linux for x86_64: 15 of 16. explorer
+  does not load (below).
+- OpenBSD, with the builds of Linux for x86_64: 15 of 16. wasmex does
+  not run (below).
+- Windows on x64, with the builds of Linux for x86_64: 14 of 16.
+  explorer and wasmex do not work (below).
 - Windows on arm64, with the builds of Linux for aarch64: 15 of 16.
-  wasmex does not work.
+  wasmex does not work: Windows has no epoll.
 
 The step of CI needs approximately 3 GB of free disk space. With less,
 for example on a small disk of a VM, it does not run. It puts its cache
@@ -187,8 +192,8 @@ the mix task `rustler.new` of rustler reads its templates then.
 wasmex starts a runtime of Tokio, whose I/O driver needs `epoll` and
 `eventfd`, and wasmtime calls `membarrier` on aarch64. On Linux, the
 library gets these system calls of the kernel. On x86_64 on FreeBSD,
-NetBSD, OpenBSD and macOS, the loader gives them through kqueue
-("epoll and eventfd on kqueue", below). On Windows, they fail with
+NetBSD and macOS, the loader gives them through kqueue ("epoll and
+eventfd on kqueue", below). On OpenBSD and Windows, they fail with
 `ENOSYS`, and the call of wasmex gives an error (`nif_panicked`).
 
 wasmtime also makes the system calls of Linux itself, with the
@@ -921,7 +926,7 @@ any code of the library runs (`so_raw_scan()` of
 
 ### epoll and eventfd on kqueue
 
-On x86_64 on FreeBSD, NetBSD, OpenBSD and macOS, `epoll_create1()`,
+On x86_64 on FreeBSD, NetBSD and macOS, `epoll_create1()`,
 `epoll_ctl()`, `epoll_wait()` and `eventfd()` of a library of Linux use
 kqueue (`bcn_kq_*` of `c_src/cosmo/beam_com_nif_glibc.c`), for the
 functions of glibc and for the raw system calls:
@@ -941,6 +946,11 @@ functions of glibc and for the raw system calls:
   value that a read gives does not matter to it. `EFD_SEMAPHORE` is not
   supported.
 - `epoll_pwait()` with a mask of signals gives `ENOSYS`.
+- Not on OpenBSD. There, a stack must be memory of `MAP_STACK`. wasmtime
+  runs its code on stacks of its own `mmap()` with no `MAP_STACK`, and
+  the kernel ended the process at the first signal on such a stack
+  ("Illegal instruction"). With no epoll, the runtime of Tokio does not
+  start, and the call of wasmex gives an error.
 
 `ep()` and `ep_raw()` of `tests/cosmo/so_probe.c` use epoll and eventfd
 as mio does, through glibc and with raw system calls: events that come
