@@ -1115,6 +1115,49 @@ jobs:
           cat bench.md
           { echo "### Benchmarks: ${{ matrix.name }}"; echo; cat bench.md; } >> "$GITHUB_STEP_SUMMARY"
 
+  # An experiment, not a gate: FreeBSD on arm64 runs the arm64 half of
+  # beam.com, a program of Linux, with its Linux layer
+  # (tests/freebsd_linux.sh). Cosmopolitan has no FreeBSD on arm64. The
+  # VM of aarch64 runs on QEMU with no KVM, so it is slow.
+  test-freebsd-arm64:
+    name: Try FreeBSD arm64 with its Linux layer
+    needs: [build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          path: bin
+          merge-multiple: true
+          pattern: "beam.com"
+
+      # QEMU for aarch64, with time limits, as in the job test-bsd.
+      - name: Install QEMU
+        run: |
+          for try in 1 2; do
+            sudo timeout 120 apt-get update -q &&
+              sudo timeout 600 apt-get install -y -q -o Acquire::Retries=3 --no-install-recommends \
+                qemu-utils qemu-system-arm qemu-efi-aarch64 &&
+              exit 0
+            echo "Try $try to install QEMU failed."
+            sleep 10
+          done
+          exit 1
+
+      - name: Run on FreeBSD arm64
+        uses: vmactions/freebsd-vm@a2f9a41fa97f6848b8c3b791087dfcdaa5b473ff # v1
+        with:
+          arch: aarch64
+          run: |
+            ls -l bin
+            sh tests/freebsd_linux.sh bin
+            # Only the log matters: no copy of bin/ back from the VM.
+            status=$?
+            rm -rf bin
+            exit "$status"
+
   # Linux with a kernel that has no Landlock (issue 171), as the kernel of
   # Apple container: the kernel of the runner in a VM of QEMU (virtme-ng),
   # with an lsm= list that leaves out landlock. tests/run.sh sees the
