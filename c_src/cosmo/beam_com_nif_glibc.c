@@ -786,6 +786,54 @@ static int bcn_glibc_enosys(void)
     return -1;
 }
 
+/* access() and faccessat(): R_OK (4), W_OK (2) and X_OK (1) of Linux.
+ * Cosmopolitan has other values on Windows (the generic rights of
+ * Windows), and refuses the values of Linux there. */
+static int bcn_glibc_amode(int m, int *out)
+{
+    int r = 0;
+    if (m & ~7)
+        return 0;
+    if (m & 4)
+        r |= (int)R_OK;
+    if (m & 2)
+        r |= W_OK;
+    if (m & 1)
+        r |= X_OK;
+    *out = r;
+    return 1;
+}
+
+static int bcn_glibc_access(const char *path, int mode)
+{
+    int m;
+    if (!bcn_glibc_amode(mode, &m)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return access(path, m);
+}
+
+/* AT_SYMLINK_NOFOLLOW (0x100) and AT_EACCESS (0x200) of Linux. */
+static int bcn_glibc_faccessat(int dir, const char *path, int mode, int flags)
+{
+    int m, f = 0;
+    if (!bcn_glibc_amode(mode, &m) || (flags & ~0x300)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (flags & 0x100)
+        f |= AT_SYMLINK_NOFOLLOW;
+    if (flags & 0x200)
+        f |= AT_EACCESS;
+    return faccessat(bcn_glibc_dir(dir), path, m, f);
+}
+
+static int bcn_glibc_eaccess(const char *path, int mode)
+{
+    return bcn_glibc_faccessat(BCN_LINUX_AT_FDCWD, path, mode, 0x200);
+}
+
 /*
  * epoll and eventfd on Linux: the system calls themselves, with the
  * structures of Linux of the library (struct epoll_event is packed on
@@ -1948,6 +1996,10 @@ static const struct {
     { "lutimes", (void *)bcn_glibc_lutimes },
     { "madvise", (void *)bcn_glibc_madvise },
     { "mkdirat", (void *)bcn_glibc_mkdirat },
+    { "access", (void *)bcn_glibc_access },
+    { "faccessat", (void *)bcn_glibc_faccessat },
+    { "eaccess", (void *)bcn_glibc_eaccess },
+    { "euidaccess", (void *)bcn_glibc_eaccess },
     { "mkfifo", (void *)bcn_glibc_enosys },
     { "mkostemp", (void *)bcn_glibc_mkostemp },
     { "mkostemp64", (void *)bcn_glibc_mkostemp },

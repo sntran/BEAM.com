@@ -77,7 +77,14 @@ defmodule NifTopCheck do
          wat = ~s{(module (func (export "add") (param i32 i32) (result i32)
                   local.get 0 local.get 1 i32.add))}
          {:ok, pid} = m.start_link(%{bytes: wat})
-         {:ok, [42]} = m.call_function(pid, "add", [40, 2])
+         # 60 s, and the time of the call: a slow call is not a call
+         # that never ends (OpenBSD).
+         t = System.monotonic_time(:millisecond)
+         {:ok, [42]} = m.call_function(pid, "add", [40, 2], 60_000)
+
+         IO.puts(
+           "nif_top_check: wasmex: the call took #{System.monotonic_time(:millisecond) - t} ms"
+         )
        end}
     ]
   end

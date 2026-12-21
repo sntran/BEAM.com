@@ -1141,6 +1141,8 @@ static int bcn_glibc_renameat(int od, const char *op, int nd, const char *np);
 static int bcn_glibc_flock(int fd, int op);
 static int bcn_glibc_fallocate(int fd, int mode, int64_t off, int64_t n);
 static int bcn_glibc_dir(int dir);
+static int bcn_glibc_access(const char *path, int mode);
+static int bcn_glibc_faccessat(int dir, const char *path, int mode, int flags);
 static int bcn_so_fcntl(int fd, int cmd, uintptr_t arg);
 static int bcn_glibc_epoll_create(int size);
 static int bcn_glibc_epoll_create1(int flags);
@@ -1164,20 +1166,6 @@ static int so_raw_oflags(long f)
         r |= O_NONBLOCK;
     if (f & 0x4000)
         r |= O_DIRECT;
-    return r;
-}
-
-/* The flags AT_SYMLINK_NOFOLLOW (0x100) and AT_EACCESS (0x200) of Linux
- * (faccessat()): the flags of the system, or -1 for another flag. */
-static int so_raw_atflags(long f)
-{
-    int r = 0;
-    if (f & ~0x300L)
-        return -1;
-    if (f & 0x100)
-        r |= AT_SYMLINK_NOFOLLOW;
-    if (f & 0x200)
-        r |= AT_EACCESS;
     return r;
 }
 
@@ -1266,12 +1254,12 @@ static long so_raw_call(long nr, const long *a)
             return -22;
         r = bcn_glibc_renameat((int)a[0], (const char *)a[1], (int)a[2], (const char *)a[3]);
         break;
-    case SO_RAW_ACCESS: r = access((const char *)a[0], (int)a[1]); break;
+    case SO_RAW_ACCESS: r = bcn_glibc_access((const char *)a[0], (int)a[1]); break;
     case SO_RAW_FACCESSAT:
+        r = bcn_glibc_faccessat((int)a[0], (const char *)a[1], (int)a[2], 0);
+        break;
     case SO_RAW_FACCESSAT2:
-        if ((fl = so_raw_op(nr) == SO_RAW_FACCESSAT ? 0 : so_raw_atflags(a[3])) < 0)
-            return -22;
-        r = faccessat(bcn_glibc_dir((int)a[0]), (const char *)a[1], (int)a[2], fl);
+        r = bcn_glibc_faccessat((int)a[0], (const char *)a[1], (int)a[2], (int)a[3]);
         break;
     case SO_RAW_FCNTL: r = bcn_so_fcntl((int)a[0], (int)a[1], (uintptr_t)a[2]); break;
     case SO_RAW_FLOCK: r = bcn_glibc_flock((int)a[0], (int)a[1]); break;

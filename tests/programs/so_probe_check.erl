@@ -73,7 +73,7 @@ run(Lib) ->
     check("dlopen, dlsym, dlerror and dladdr of a library", [], ?M:dl() =:= 7),
     check("raw system calls of Linux (~b)", [?M:raw()], ?M:raw() =:= 31),
     Raw2 = ?M:raw2(),
-    check("raw system calls of Linux for files (~b)", [Raw2], Raw2 =:= 262143),
+    check("raw system calls of Linux for files (~b)", [Raw2], Raw2 =:= 524287),
     epoll(ep, "epoll and eventfd of Linux"),
     epoll(ep_raw, "raw system calls of epoll and eventfd"),
     alone(Lib),

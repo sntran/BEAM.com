@@ -63,14 +63,14 @@
  *                   bytes of syscall in another instruction (8, x86_64),
  *                   and -EBADF for a bad fd (16). Off Linux, the loader
  *                   runs them (so_raw_trap() of beam_com_nif_so.c).
- *   raw2()          262143 (18 bits): raw system calls of Linux for files,
+ *   raw2()          524287 (19 bits): raw system calls of Linux for files,
  *                   folders and pipes, in the current folder: openat,
  *                   write, lseek and read, fstat, newfstatat, statx (or
  *                   ENOSYS), fcntl, flock, faccessat, fgetxattr (an
  *                   error), renameat and renameat2, getrandom,
  *                   clock_gettime, pipe2 with ioctl(FIONREAD), getuid,
- *                   mkdirat and unlinkat, ftruncate and fsync, and the
- *                   unlinkat of the file.
+ *                   mkdirat and unlinkat, ftruncate and fsync, the
+ *                   unlinkat of the file, and access() of glibc.
  *   ep()            9: epoll and eventfd as the I/O driver of Tokio (mio)
  *                   uses them: edge-triggered events of an eventfd and of
  *                   a socket, a wake from another thread, the close of
@@ -1013,6 +1013,7 @@ static long raw6(long nr, long a, long b, long c, long d, long e, long f)
 #endif
 
 int getuid(void);
+int access(const char *, int);
 
 static term raw2(env_t *env, int argc, const term *argv)
 {
@@ -1047,6 +1048,8 @@ static term raw2(env_t *env, int argc, const term *argv)
         ok |= 128;
     if (raw6(NR_FACCESSAT, at, (long)"so_probe_no_such_file", 0, 0, 0, 0) == -2) /* ENOENT */
         ok |= 131072;
+    if (access(path, 6) == 0) /* access() of glibc: R_OK | W_OK */
+        ok |= 262144;
     if (raw6(NR_FGETXATTR, fd, (long)"user.so_probe", (long)buf, 8, 0, 0) < 0)
         ok |= 256;
     if (raw6(NR_RENAMEAT, at, (long)path, at, (long)path2, 0, 0) == 0 &&

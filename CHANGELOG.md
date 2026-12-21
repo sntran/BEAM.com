@@ -153,6 +153,10 @@ notes of its release.
   goes through a stub of its own, with no signal.
   Each other call gives `-ENOSYS`. 13 of 68 popular packages make such
   calls. See "Raw system calls of Linux" in `docs/NIFS.md`.
+- On Windows, `access()`, `faccessat()` and `eaccess()` of a NIF library
+  of Linux work: Cosmopolitan has other values of `R_OK`, `W_OK` and
+  `X_OK` there (the generic rights of Windows), and refused the values of
+  Linux with `EINVAL`.
 - On x86_64 on FreeBSD, NetBSD, OpenBSD and macOS, `epoll` and `eventfd`
   of a NIF library of Linux use kqueue, through glibc and with raw system
   calls: the I/O driver of Tokio (mio) and async-io work there. See
