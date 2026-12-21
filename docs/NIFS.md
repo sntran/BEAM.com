@@ -198,8 +198,9 @@ rustix): the build for x86_64 has 365 of them, for example `mmap`,
 `munmap`, `mprotect`, `fcntl`, `openat` and the calls of sockets. The
 loader does not see these calls. On another system, the same numbers
 are other system calls: `mmap` (9) is `link()` on FreeBSD, and wasmtime
-used its error, 14, as the address of its memory. wasmex can run there
-only when beam.com emulates these system calls. explorer uses the initial exec model of thread-local
+used its error, 14, as the address of its memory. The loader now stops
+each such call off Linux ("Raw system calls of Linux", below), and wasmex
+can run there when the loader runs the calls that it needs. explorer uses the initial exec model of thread-local
 data, so its build for Linux on x86_64 does not load on Windows and on
 an Intel Mac ("Precompiled NIF libraries of Linux", below).
 
@@ -848,6 +849,54 @@ streams, `std::async`, `std::filesystem`, `std::format`,
 `tests/cosmo/nif_so_check.c` loads a library with no ERTS and writes the
 functions of its `nif_init`; with `-n`, it writes each name that the
 library needs and that the program does not have.
+
+### Raw system calls of Linux
+
+Some libraries make the system calls of Linux themselves, with the
+instruction `syscall` (x86_64) or `svc #0` (aarch64), and not through the
+functions of the C library. The backend `linux_raw` of rustix does this,
+for example in wasmtime (wasmex), async-io (baml_elixir), crossterm
+(ex_ratatui), and the file locks of fs4 and fd-lock. A survey of the
+builds for Linux on x86_64 of 68 popular packages found such calls in 13
+of them: wasmex (365), liter_llm (41), tree_sitter_language_pack (24),
+baml_elixir (21), ex_ratatui (19), explorer (17), vega_lite_convert (14),
+xberg (12), typster and ash_typst (6), and typst, imprintor and
+kreuzberg (3).
+
+On Linux, these calls go to the kernel. On another system, the same
+numbers are other system calls: for example, `mmap` (9) is `link()` on
+FreeBSD. So off Linux, the loader changes each such instruction before
+any code of the library runs (`so_raw_scan()` of
+`c_src/cosmo/beam_com_nif_so.c`):
+
+- The unwind table gives the start and the size of each function. On
+  x86_64, the length decoder of XED (in libcosmo) reads each instruction
+  of a function that has the bytes `0f 05`, and each `syscall` becomes
+  `ud2`. The same bytes inside another instruction do not change. On
+  aarch64 (Windows on ARM64), each `svc #0` becomes `udf #0x5c5c`.
+- The `SIGILL` of a changed instruction goes to `so_sig_entry()`. It runs
+  the call with the functions of the program, puts the result of Linux
+  (or a negative error number of Linux) in the register of the result,
+  and goes to the next instruction. Another `SIGILL` goes to the handler
+  of the library (wasmtime uses `ud2` for its traps), or to the handler
+  before.
+- A library that does not load gives its addresses back, so other code
+  at these addresses is not changed.
+- The loader runs `read`, `write`, `close`, `getpid` and `gettid` today.
+  Each other call gives `-ENOSYS`: the library gets an error, and never a
+  wrong system call of the host.
+- The decoder reads only the functions with the bytes `0f 05`. The load
+  of the build of wasmex (68 MB) takes approximately 0.05 s more. For
+  explorer, typst and wasmex, the loader finds the same count of calls
+  as `objdump`: 17, 3 and 365.
+
+`BEAM_COM_NIF_SYSCALL=trap` changes the instructions also on Linux, for
+the tests, and `BEAM_COM_NIF_SYSCALL=0` never changes them. With
+`BEAM_COM_NIF_DEBUG`, the line `nif_syscall:` gives the count of each
+library. `raw()` of `tests/cosmo/so_probe.c` makes raw calls of five
+kinds, and `tests/programs/so_probe_check.erl` checks them on each
+system. `scripts/steps.sh` runs them on Linux as they are and with
+`BEAM_COM_NIF_SYSCALL=trap`, for x86_64 and aarch64.
 
 ## Precompiled NIF libraries of macOS
 

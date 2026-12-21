@@ -2596,11 +2596,16 @@ step_test() {
         sh "$ROOT/tests/cosmo/cxx_probe.sh" "$BUILD"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
             log "Checking the shims with a NIF library of Linux for x86_64"
-            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12 dl:7; do
+            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12 dl:7 raw:31; do
                 "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
             done
+            # raw: the raw system calls of Linux, with the trap of the
+            # other systems (BEAM_COM_NIF_SYSCALL=trap) also on Linux.
+            BEAM_COM_NIF_SYSCALL=trap "$BUILD/nif_so_check.com" -c raw "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
+            grep -q ': raw: 31$' "$BUILD/test.out"
+            grep -q '^nif_so_check: ok$' "$BUILD/test.out"
             # ie: the initial exec model of thread-local data (TPOFF64).
             "$BUILD/nif_so_check.com" -c ie "$BUILD/so_probe_ie_x86_64.so" | tee "$BUILD/test.out"
             grep -q ': ie: 5$' "$BUILD/test.out"
@@ -2629,6 +2634,13 @@ step_test() {
             for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0x6f mask:0x2 deps:0xc dl:0x7; do
                 $probe_run -w -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
+                grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+            done
+            # raw: the raw system calls of Linux (svc #0), as they are and
+            # with the trap of the other systems.
+            for trap in "" trap; do
+                BEAM_COM_NIF_SYSCALL=$trap $probe_run -c raw "$BUILD/so_probe.so" | tee "$BUILD/test.out"
+                grep -q ': raw: \(31\|0x1f\)$' "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
             done
             # ie: the initial exec model of thread-local data (TLS_TPREL64),

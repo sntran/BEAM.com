@@ -143,6 +143,13 @@ notes of its release.
 - On FreeBSD, NetBSD and OpenBSD, a NIF library of Linux for x86_64 can
   use the initial exec model of thread-local data (`R_X86_64_TPOFF64`):
   explorer works there. Before, it loaded only on Linux.
+- Off Linux, a NIF library of Linux that makes the system calls of Linux
+  itself (the `syscall` or `svc #0` instruction, as the backend
+  `linux_raw` of rustix does) no longer runs other system calls of the
+  host. The loader changes each such instruction to a trap and runs the
+  call: `read`, `write`, `close`, `getpid` and `gettid` today, and
+  `-ENOSYS` for each other call. 13 of 68 popular packages make such
+  calls. See "Raw system calls of Linux" in `docs/NIFS.md`.
 - FreeBSD on arm64 runs the arm64 half of beam.com with its Linux layer
   (`kldload linux64` and `sysctl kern.elf64.fallback_brand=3`). CI runs
   some checks in a VM of FreeBSD 15.1 for aarch64

@@ -56,6 +56,13 @@
  *                   with RTLD_NOLOAD), dlsym() of its names and of the
  *                   names of its library, dlerror() after a failure, and
  *                   dlopen(NULL) with the functions enif_* of the program
+ *   raw()           31: raw system calls of Linux (the syscall or svc #0
+ *                   instruction), as the backend linux_raw of rustix makes
+ *                   them: getpid (1), a number that Linux does not have
+ *                   gives -ENOSYS (2), write and close of a pipe (4), the
+ *                   bytes of syscall in another instruction (8, x86_64),
+ *                   and -EBADF for a bad fd (16). Off Linux, the loader
+ *                   runs them (so_raw_trap() of beam_com_nif_so.c).
  */
 /* The compiler of cosmocc has no headers for Linux: the types come from
  * the compiler. */
@@ -872,6 +879,71 @@ struct func {
     term (*fptr)(env_t *, int, const term *);
     unsigned flags;
 };
+/* A raw system call of Linux with three arguments. */
+static long raw3(long nr, long a, long b, long c)
+{
+#if defined(__x86_64__)
+    long r;
+    __asm__ volatile("syscall"
+                     : "=a"(r)
+                     : "a"(nr), "D"(a), "S"(b), "d"(c)
+                     : "rcx", "r11", "memory");
+    return r;
+#else
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a;
+    register long x1 __asm__("x1") = b;
+    register long x2 __asm__("x2") = c;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+    return x0;
+#endif
+}
+
+/* An instruction with the bytes of syscall (0f 05) in its value: the
+ * loader must not change it. */
+static long raw_bytes(void)
+{
+#if defined(__x86_64__)
+    long r;
+    __asm__ volatile("mov $0x050f, %%eax" : "=a"(r));
+    return r & 0xffff;
+#else
+    return 0x050f;
+#endif
+}
+
+int getpid(void);
+int pipe(int *);
+long read(int, void *, size_t);
+int close(int);
+
+static term raw(env_t *env, int argc, const term *argv)
+{
+#if defined(__x86_64__)
+    const long nr_write = 1, nr_close = 3, nr_getpid = 39;
+#else
+    const long nr_write = 64, nr_close = 57, nr_getpid = 172;
+#endif
+    int ok = 0, fd[2];
+    char c = 0;
+    (void)argc, (void)argv;
+    if (raw3(nr_getpid, 0, 0, 0) == getpid())
+        ok |= 1;
+    if (raw3(1000, 0, 0, 0) == -38) /* ENOSYS */
+        ok |= 2;
+    if (!pipe(fd)) {
+        if (raw3(nr_write, fd[1], (long)"x", 1) == 1 && read(fd[0], &c, 1) == 1 && c == 'x' &&
+            raw3(nr_close, fd[1], 0, 0) == 0 && read(fd[0], &c, 1) == 0)
+            ok |= 4;
+        close(fd[0]);
+    }
+    if (raw_bytes() == 0x050f)
+        ok |= 8;
+    if (raw3(nr_write, -1, (long)"x", 1) == -9) /* EBADF */
+        ok |= 16;
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
 static struct func funcs[] = {
     { "regs", 0, regs, 0 },         { "threads", 1, threads, 0 },
     { "sort", 1, sort, 0 },         { "resource", 0, resource, 0 },
@@ -880,6 +952,7 @@ static struct func funcs[] = {
     { "sig", 0, sig, 0 },           { "walk", 1, walk, 0 },
     { "unwind", 0, unwind, 0 },     { "mask", 0, mask, 0 },
     { "deps", 0, deps, 0 },         { "dl", 0, dl, 0 },
+    { "raw", 0, raw, 0 },
 };
 static struct {
     int major, minor;

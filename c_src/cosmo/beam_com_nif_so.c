@@ -116,6 +116,7 @@ typedef struct {
 #include <stddef.h>
 #include <poll.h>
 #include <signal.h>
+#include <ucontext.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <sys/random.h>
@@ -899,13 +900,228 @@ static void *bcn_so_sighand[65];
 static int bcn_so_sigflags[65];
 static pthread_mutex_t bcn_so_sig_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/*
+ * The raw system calls of Linux (docs/NIFS.md, "Raw system calls of
+ * Linux"). Some libraries make the system calls of Linux themselves, with
+ * the instruction syscall (x86_64) or svc #0 (aarch64): the backend
+ * linux_raw of rustix (wasmtime, async-io, crossterm, fs4), and others.
+ * The loader does not see these calls, and on another system the same
+ * numbers are other system calls. So off Linux, the loader changes each
+ * such instruction of the library to an instruction that stops (ud2 on
+ * x86_64, udf on aarch64: so_raw_scan()). so_sig_entry() gets the SIGILL
+ * of a changed instruction, runs the call with the functions of the
+ * program (so_raw_call()), puts the result of Linux in the register of
+ * the result, and goes to the next instruction. A call that the loader
+ * does not know gives -ENOSYS. BEAM_COM_NIF_SYSCALL=trap does it also on
+ * Linux (for the tests), and BEAM_COM_NIF_SYSCALL=0 never.
+ */
+struct so_raw_tab {
+    size_t n;
+    uintptr_t a[];
+};
+/* The addresses of the changed instructions of all the libraries, in
+ * order. A change makes a new table: a handler can read the old one, so
+ * the old one stays. */
+static struct so_raw_tab *_Atomic so_raw_sites;
+static pthread_mutex_t so_raw_lock = PTHREAD_MUTEX_INITIALIZER;
+/* The handler of SIGILL before so_raw_install(), and 1 after it. */
+static struct sigaction so_raw_prev;
+static _Atomic int so_raw_on;
+
+static int so_raw_wanted(void)
+{
+    const char *e = getenv("BEAM_COM_NIF_SYSCALL");
+    if (e && !strcmp(e, "trap"))
+        return 1;
+    if (e && !strcmp(e, "0"))
+        return 0;
+    return !IsLinux();
+}
+
+static int so_raw_cmp(const void *a, const void *b)
+{
+    uintptr_t x = *(const uintptr_t *)a, y = *(const uintptr_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static int so_raw_in(const struct so_raw_tab *t, const uintptr_t *a, size_t n, uintptr_t pc)
+{
+    size_t lo = 0, hi = t ? t->n : n;
+    const uintptr_t *v = t ? t->a : a;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (v[mid] == pc)
+            return 1;
+        if (v[mid] < pc)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return 0;
+}
+
+/* Adds (ADD 1) or removes (ADD 0) the N addresses A, in order. */
+static int so_raw_publish(const uintptr_t *a, size_t n, int add)
+{
+    struct so_raw_tab *old, *t;
+    size_t i, k = 0, on;
+    if (!n)
+        return 1;
+    pthread_mutex_lock(&so_raw_lock);
+    old = atomic_load(&so_raw_sites);
+    on = old ? old->n : 0;
+    if (!(t = malloc(sizeof(*t) + (on + (add ? n : 0)) * sizeof(uintptr_t)))) {
+        pthread_mutex_unlock(&so_raw_lock);
+        return 0;
+    }
+    for (i = 0; i < on; i++)
+        if (add || !so_raw_in(NULL, a, n, old->a[i]))
+            t->a[k++] = old->a[i];
+    if (add)
+        for (i = 0; i < n; i++)
+            t->a[k++] = a[i];
+    t->n = k;
+    qsort(t->a, k, sizeof(uintptr_t), so_raw_cmp);
+    atomic_store_explicit(&so_raw_sites, t, memory_order_release);
+    pthread_mutex_unlock(&so_raw_lock);
+    return 1;
+}
+
+/* The calls of Linux that so_raw_call() runs. */
+enum { SO_RAW_NONE, SO_RAW_READ, SO_RAW_WRITE, SO_RAW_CLOSE, SO_RAW_GETPID, SO_RAW_GETTID };
+
+static int so_raw_op(long nr)
+{
+#if defined(__x86_64__)
+    switch (nr) {
+    case 0: return SO_RAW_READ;
+    case 1: return SO_RAW_WRITE;
+    case 3: return SO_RAW_CLOSE;
+    case 39: return SO_RAW_GETPID;
+    case 186: return SO_RAW_GETTID;
+    }
+#else
+    switch (nr) {
+    case 63: return SO_RAW_READ;
+    case 64: return SO_RAW_WRITE;
+    case 57: return SO_RAW_CLOSE;
+    case 172: return SO_RAW_GETPID;
+    case 178: return SO_RAW_GETTID;
+    }
+#endif
+    return SO_RAW_NONE;
+}
+
+int gettid(void); /* not in each set of headers of the tests */
+
+/* The system call NR of Linux with the arguments A: the result of Linux,
+ * a negative number of Linux for an error. */
+static long so_raw_call(long nr, const long *a)
+{
+    long r;
+    switch (so_raw_op(nr)) {
+    case SO_RAW_READ: r = read((int)a[0], (void *)a[1], (size_t)a[2]); break;
+    case SO_RAW_WRITE: r = write((int)a[0], (const void *)a[1], (size_t)a[2]); break;
+    case SO_RAW_CLOSE: r = close((int)a[0]); break;
+    case SO_RAW_GETPID: return getpid();
+    case SO_RAW_GETTID: return gettid();
+    default: return -38; /* ENOSYS */
+    }
+    return r < 0 ? -(long)linux_errno(errno) : r;
+}
+
+/* 1 when the SIGILL of the context CTX comes from a changed instruction:
+ * the call runs, and the context goes to the next instruction. */
+static int so_raw_trap(void *ctx)
+{
+    ucontext_t *uc = ctx;
+    long a[6], nr, r;
+    uintptr_t pc;
+    int e;
+#if defined(__x86_64__)
+    pc = (uintptr_t)uc->uc_mcontext.rip;
+#else
+    pc = (uintptr_t)uc->uc_mcontext.pc;
+#endif
+    if (!so_raw_in(atomic_load_explicit(&so_raw_sites, memory_order_acquire), NULL, 0, pc))
+        return 0;
+    e = errno;
+#if defined(__x86_64__)
+    nr = (long)uc->uc_mcontext.rax;
+    a[0] = (long)uc->uc_mcontext.rdi;
+    a[1] = (long)uc->uc_mcontext.rsi;
+    a[2] = (long)uc->uc_mcontext.rdx;
+    a[3] = (long)uc->uc_mcontext.r10;
+    a[4] = (long)uc->uc_mcontext.r8;
+    a[5] = (long)uc->uc_mcontext.r9;
+    r = so_raw_call(nr, a);
+    /* syscall puts the next address in rcx and the flags in r11. */
+    uc->uc_mcontext.rax = (uint64_t)r;
+    uc->uc_mcontext.rcx = pc + 2;
+    uc->uc_mcontext.r11 = uc->uc_mcontext.eflags;
+    uc->uc_mcontext.rip = pc + 2;
+#else
+    nr = (long)uc->uc_mcontext.regs[8];
+    for (int i = 0; i < 6; i++)
+        a[i] = (long)uc->uc_mcontext.regs[i];
+    r = so_raw_call(nr, a);
+    uc->uc_mcontext.regs[0] = (uint64_t)r;
+    uc->uc_mcontext.pc = pc + 4;
+#endif
+    errno = e;
+    return 1;
+}
+
+/* A SIGILL that is not of a changed instruction, with no handler of a
+ * library: the handler before so_raw_install(), else the default action
+ * when the instruction runs again. */
+static void so_sig_entry(int sig, siginfo_t *si, void *ctx);
+
+static void so_raw_chain(int sig, siginfo_t *si, void *ctx)
+{
+    struct sigaction *p = &so_raw_prev;
+    if ((p->sa_flags & SA_SIGINFO) && (uintptr_t)p->sa_sigaction > 1 &&
+        p->sa_sigaction != so_sig_entry) {
+        p->sa_sigaction(sig, si, ctx);
+        return;
+    }
+    if (!(p->sa_flags & SA_SIGINFO) && (uintptr_t)p->sa_handler > 1) {
+        p->sa_handler(sig);
+        return;
+    }
+    signal(sig, SIG_DFL);
+}
+
 static void so_sig_entry(int sig, siginfo_t *si, void *ctx)
 {
     void (*h)(int, siginfo_t *, void *) = NULL;
+    if (sig == SIGILL && atomic_load(&so_raw_on) && so_raw_trap(ctx))
+        return;
     if (sig > 0 && sig <= 64)
         h = (void (*)(int, siginfo_t *, void *))atomic_load(&bcn_so_sigcall[sig]);
     if (h)
         h(so_sig_linux(sig), si, ctx);
+    else if (sig == SIGILL)
+        so_raw_chain(sig, si, ctx);
+}
+
+/* Makes so_sig_entry() the handler of SIGILL, once (under
+ * bcn_so_sig_lock). A handler of a library goes to bcn_so_sigcall[], as
+ * for the other signals. */
+static int so_raw_install(void)
+{
+    struct sigaction c, o;
+    if (atomic_load(&so_raw_on))
+        return 1;
+    memset(&c, 0, sizeof(c));
+    c.sa_sigaction = so_sig_entry;
+    c.sa_flags = SA_SIGINFO;
+    if (sigaction(SIGILL, &c, &o))
+        return 0;
+    if (o.sa_sigaction != so_sig_entry)
+        so_raw_prev = o;
+    atomic_store(&so_raw_on, 1);
+    return 1;
 }
 
 static int bcn_so_sigaction(int lsig, const struct bcn_linux_sigaction *act,
@@ -923,7 +1139,15 @@ static int bcn_so_sigaction(int lsig, const struct bcn_linux_sigaction *act,
     if (act) {
         so_sigset(&c.sa_mask, act->mask);
         c.sa_flags = so_sa_flags(act->flags);
-        if ((uintptr_t)act->handler <= 1) { /* SIG_DFL and SIG_IGN */
+        if (act->handler == (void *)so_sig_entry ||
+            (sig == SIGILL && (uintptr_t)act->handler <= 1 && atomic_load(&so_raw_on))) {
+            /* The handler that sigaction() gave for no handler of a
+             * library, or SIG_DFL and SIG_IGN while so_sig_entry() handles
+             * the raw system calls: so_sig_entry() stays, with no handler
+             * of a library. */
+            c.sa_sigaction = so_sig_entry;
+            c.sa_flags |= SA_SIGINFO;
+        } else if ((uintptr_t)act->handler <= 1) { /* SIG_DFL and SIG_IGN */
             c.sa_handler = (sighandler_t)act->handler;
         } else {
             if (!(call = so_enter(act->handler))) {
@@ -1261,6 +1485,9 @@ typedef struct {
     uint64_t *irel;        /* IRELATIVE: the offset and the resolver of each (so_irelative()) */
     size_t nirel, irel_cap;
     int glibc;             /* it needs libc.so.6 (so_sym(): strerror_r()) */
+    uintptr_t *raw;        /* the changed instructions of raw system calls (so_raw_scan()) */
+    size_t nraw, raw_cap;
+    int raw_published;
 } bcn_so_t;
 
 /*
@@ -3476,6 +3703,229 @@ static int so_irelative(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, const u
     return 1;
 }
 
+/*
+ * so_raw_scan(): the raw system calls of Linux in the code of the library
+ * (so_raw_trap(), above). The unwind table gives the start and the size
+ * of each function. On x86_64, the length decoder of XED reads each
+ * instruction of each function, and each syscall (0f 05) becomes ud2 (0f
+ * 0b): the same bytes in another instruction do not change. On aarch64,
+ * each svc #0 becomes udf #0x5c5c. A function that XED cannot read stops
+ * at that instruction. It runs after the relocations, while each page is
+ * writable.
+ */
+#if defined(__x86_64__)
+#include <third_party/xed/x86.h>
+#endif
+
+static const uint8_t *so_raw_uleb(const uint8_t *p, const uint8_t *end, uint64_t *v)
+{
+    unsigned shift = 0;
+    *v = 0;
+    while (p < end) {
+        uint8_t b = *p++;
+        if (shift < 64)
+            *v |= (uint64_t)(b & 0x7f) << shift;
+        shift += 7;
+        if (!(b & 0x80))
+            return p;
+    }
+    return NULL;
+}
+
+/* The pointer at P of the encoding ENC of the CFI in *V, and the byte
+ * after it, or NULL for an encoding that the loader does not read. */
+static const uint8_t *so_raw_ptr(const uint8_t *p, const uint8_t *end, int enc, uint64_t *v)
+{
+    const uint8_t *q;
+    uint64_t x = 0;
+    size_t n;
+    if (!p)
+        return NULL;
+    switch (enc & 0x0f) {
+    case 0x00: case 0x04: case 0x0c: n = 8; break;
+    case 0x03: case 0x0b: n = 4; break;
+    case 0x02: case 0x0a: n = 2; break;
+    case 0x01:
+        if (!(q = so_raw_uleb(p, end, &x)))
+            return NULL;
+        n = 0;
+        break;
+    default: return NULL;
+    }
+    if (n) {
+        if ((size_t)(end - p) < n)
+            return NULL;
+        if (n == 8) {
+            memcpy(&x, p, 8);
+        } else if (n == 4) {
+            uint32_t u;
+            memcpy(&u, p, 4);
+            x = (enc & 0x0f) == 0x0b ? (uint64_t)(int64_t)(int32_t)u : u;
+        } else {
+            uint16_t u;
+            memcpy(&u, p, 2);
+            x = (enc & 0x0f) == 0x0a ? (uint64_t)(int64_t)(int16_t)u : u;
+        }
+        q = p + n;
+    }
+    switch (enc & 0x70) {
+    case 0x00: break;
+    case 0x10: x += (uint64_t)(uintptr_t)p; break; /* DW_EH_PE_pcrel */
+    default: return NULL;
+    }
+    *v = x;
+    return q;
+}
+
+/* The CIE at C (its id): the encoding of the pointers of its FDEs, and 1
+ * when it has augmentation data. 0 for a CIE that the loader does not
+ * read. */
+static int so_raw_cie(const uint8_t *c, const uint8_t *next, int *enc, int *z)
+{
+    const char *aug = (const char *)c + 5, *a;
+    const uint8_t *nul, *q, *dend;
+    uint64_t v;
+    if ((const uint8_t *)aug >= next || !(nul = memchr(aug, 0, (size_t)(next - (const uint8_t *)aug))) ||
+        strstr(aug, "eh"))
+        return 0;
+    q = so_raw_uleb(nul + 1, next, &v);         /* the code alignment */
+    q = q ? so_raw_uleb(q, next, &v) : NULL;    /* the data alignment */
+    if (q)
+        q = c[4] == 1 ? q + 1 : so_raw_uleb(q, next, &v); /* the register of the return */
+    if (!q || q > next)
+        return 0;
+    *enc = 0;
+    *z = aug[0] == 'z';
+    if (!*z)
+        return 1;
+    if (!(q = so_raw_uleb(q, next, &v)) || v > (uint64_t)(next - q))
+        return 0;
+    dend = q + v;
+    for (a = aug + 1; *a; a++) {
+        if (*a == 'R' && q < dend) {
+            *enc = *q++;
+        } else if (*a == 'L' && q < dend) {
+            q++;
+        } else if (*a == 'P' && q < dend) {
+            int pe = *q++;
+            if (!(q = so_raw_ptr(q, dend, pe & 0x0f, &v)))
+                return 0;
+        } else if (*a != 'S' && *a != 'B' && *a != 'G') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int so_raw_add(bcn_so_t *s, uintptr_t a)
+{
+    if (s->nraw == s->raw_cap) {
+        size_t cap = s->raw_cap ? s->raw_cap * 2 : 64;
+        uintptr_t *n = realloc(s->raw, cap * sizeof(*n));
+        if (!n)
+            return fail(&s->l, "no memory");
+        s->raw = n;
+        s->raw_cap = cap;
+    }
+    s->raw[s->nraw++] = a;
+    return 1;
+}
+
+/* The changes in the function [P, END). */
+static int so_raw_code(bcn_so_t *s, uint8_t *p, uint8_t *end)
+{
+#if defined(__x86_64__)
+    struct XedDecodedInst x;
+    /* Most functions do not have the bytes at all. */
+    {
+        const uint8_t *q = p;
+        while ((q = memchr(q, 0x0f, (size_t)(end - q))) && q + 1 < end && q[1] != 0x05)
+            q++;
+        if (!q || q + 1 >= end)
+            return 1;
+    }
+    while (p < end) {
+        size_t n = (size_t)(end - p);
+        xed_decoded_inst_zero_set_mode(&x, XED_MACHINE_MODE_LONG_64);
+        if (xed_instruction_length_decode(&x, p, n < 15 ? n : 15) || !x.length)
+            return 1;
+        if (x.length == 2 && p[0] == 0x0f && p[1] == 0x05) {
+            if (!so_raw_add(s, (uintptr_t)p))
+                return 0;
+            p[1] = 0x0b; /* ud2 */
+        }
+        p += x.length;
+    }
+#else
+    if ((uintptr_t)p & 3)
+        return 1;
+    for (; end - p >= 4; p += 4) {
+        uint32_t w;
+        memcpy(&w, p, 4);
+        if (w == 0xd4000001u) { /* svc #0 */
+            if (!so_raw_add(s, (uintptr_t)p))
+                return 0;
+            w = 0x00005c5cu; /* udf #0x5c5c */
+            memcpy(p, &w, 4);
+        }
+    }
+#endif
+    return 1;
+}
+
+/* 1 when [A, A + N) is in the code (PF_X) of the library. */
+static int so_raw_exec(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, uint64_t a, uint64_t n)
+{
+    unsigned i;
+    for (i = 0; i < phnum; i++) {
+        uint64_t lo = (uint64_t)(uintptr_t)(s->base + ph[i].p_vaddr);
+        if (ph[i].p_type == BCN_PT_LOAD && (ph[i].p_flags & BCN_PF_X) && a >= lo &&
+            a - lo <= ph[i].p_filesz && n <= ph[i].p_filesz - (a - lo))
+            return 1;
+    }
+    return 0;
+}
+
+static int so_raw_scan(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, const bcn_phdr *ehfp)
+{
+    const uint8_t *hdr, *p, *end;
+    int32_t rel;
+    if (!ehfp || ehfp->p_memsz < 8 || !so_in(s, ehfp->p_vaddr, 8))
+        return 1;
+    hdr = s->base + ehfp->p_vaddr;
+    if (hdr[0] != 1 || hdr[1] != 0x1b)
+        return 1;
+    memcpy(&rel, hdr + 4, 4);
+    p = hdr + 4 + rel;
+    end = s->base + s->hi;
+    if (p < s->base + s->lo || p > end)
+        return 1;
+    while (end - p >= 8) {
+        uint32_t len = get32(p), id;
+        const uint8_t *body = p + 4, *next, *cie, *q;
+        uint64_t start, size;
+        int enc, z;
+        if (len == 0 || len == 0xffffffffu || len < 4 || len > (size_t)(end - body))
+            break;
+        next = body + len;
+        id = get32(body);
+        if (id && id <= (size_t)(body - (s->base + s->lo))) { /* an FDE */
+            uint32_t clen;
+            cie = body - id;
+            clen = get32(cie);
+            if (clen >= 6 && clen <= (size_t)(end - cie - 4) && get32(cie + 4) == 0 &&
+                so_raw_cie(cie + 4, cie + 4 + clen, &enc, &z) &&
+                (q = so_raw_ptr(body + 4, next, enc, &start)) &&
+                so_raw_ptr(q, next, enc & 0x0f, &size) && size &&
+                so_raw_exec(s, ph, phnum, start, size) &&
+                !so_raw_code(s, (uint8_t *)(uintptr_t)start, (uint8_t *)(uintptr_t)(start + size)))
+                return 0;
+        }
+        p = next;
+    }
+    return 1;
+}
+
 /* 1 when BYTES is an ELF shared object of Linux for this CPU. */
 static int bcn_is_so(const uint8_t *bytes, size_t size)
 {
@@ -3737,6 +4187,27 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     bcn_so_lookup = lookup;
     if (!so_relocate(&s, rela, relasz) || !so_relocate(&s, jmprel, pltrelsz))
         goto out;
+    /* The raw system calls of Linux, before any code of the library runs
+     * (the resolvers of IRELATIVE and the constructors). */
+    if (so_raw_wanted()) {
+        int r;
+        if (!so_raw_scan(&s, ph, eh->e_phnum, ehfp))
+            goto out;
+        if (s.nraw) {
+            qsort(s.raw, s.nraw, sizeof(*s.raw), so_raw_cmp);
+            pthread_mutex_lock(&bcn_so_sig_lock);
+            r = so_raw_install();
+            pthread_mutex_unlock(&bcn_so_sig_lock);
+            if (!r || !so_raw_publish(s.raw, s.nraw, 1)) {
+                fail(&s.l, "the raw system calls of Linux cannot get their handler: %s",
+                     strerror(errno));
+                goto out;
+            }
+            s.raw_published = 1;
+            if (nif_debug)
+                fprintf(stderr, "nif_syscall: %zu raw system calls of Linux in %s\n", s.nraw, file);
+        }
+    }
 #if defined(__aarch64__)
     so_pac(&s, ph, eh->e_phnum, ehfp);
     __builtin___clear_cache((char *)m->data, (char *)m->data + m->data_size);
@@ -3945,6 +4416,11 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     }
     ok = 1;
 out:
+    /* A library that did not load: its addresses go from the table, and
+     * other code can come to them. */
+    if (!ok && s.raw_published)
+        so_raw_publish(s.raw, s.nraw, 0);
+    free(s.raw);
     free(prot);
     free(s.irel);
     free(s.stub_of);
