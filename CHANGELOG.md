@@ -105,10 +105,10 @@ notes of its release.
   with esqlite, exqlite, bcrypt_elixir, argon2_elixir, picosat_elixir,
   vix, rusty_csv and ex_pdfium runs with no custom build
   (`tests/programs/nif_deps_check`) on Linux, Windows, the BSDs and
-  Apple silicon. On an Intel Mac, vix and ex_pdfium do not load: their
-  builds for macOS need frameworks of macOS. vix calls its NIF while it
-  compiles, so a project with vix does not compile there. See "A Mix
-  project with NIF packages" in `docs/NIFS.md`.
+  macOS. On an Intel Mac, beam.com gets the builds of Linux for x86_64,
+  as on the BSDs: the builds of vix and ex_pdfium for macOS need
+  frameworks of macOS, which only dyld loads. See "A Mix project with
+  NIF packages" in `docs/NIFS.md`.
 - On Apple silicon, dyld, the dynamic linker of macOS, loads a NIF dylib
   that needs frameworks of macOS, libc++ or a library of its package:
   the builds of vix and ex_pdfium for macOS load. A helper dylib in

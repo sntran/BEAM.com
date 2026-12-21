@@ -13,8 +13,8 @@
 %%     key with Application.compile_env/3, and a release whose sys.config
 %%     does not set it then stops at boot. A value from the variable (the
 %%     default of compile_env/3) is not recorded. On FreeBSD, OpenBSD and
-%%     NetBSD, it also sets the target of Linux for the precompiled NIFs
-%%     (linux_target/0).
+%%     NetBSD, and on macOS on x86_64, it also sets the target of Linux
+%%     for the precompiled NIFs (linux_target/0).
 %%   - Without the package rustler, the module Rustler of beam.com
 %%     ('Elixir.Rustler') gives the module of the NIF an on_load function
 %%     that loads the linked NIF (using/1 and config/3). This function
@@ -52,7 +52,7 @@
          target_platform/1, other_targets/2, platform_dir/1, no_build/3]).
 
 -ifdef(TEST).
--export([linked/1, check/3, unlinked/0, bsd_target/2, metadata/1, precompiled/2,
+-export([linked/1, check/3, unlinked/0, linux_target/2, metadata/1, precompiled/2,
          other_builds/3]).
 -endif.
 
@@ -99,32 +99,37 @@ force_build(Nifs) ->
               application:set_env(App, Module, New, [{persistent, true}])
       end, linked(Nifs)).
 
-%% On FreeBSD, OpenBSD and NetBSD: set the target of Linux for the
-%% precompiled NIFs, in the environment variables TARGET_ARCH, TARGET_OS
-%% and TARGET_ABI. rustler_precompiled and the cc_precompiler of
-%% elixir_make read them. These packages have no build for such a system,
-%% and beam.com loads the shared objects of Linux there (docs/NIFS.md).
-%% No change on another system, or when one of the variables has a value.
+%% On FreeBSD, OpenBSD, NetBSD and macOS on x86_64: set the target of
+%% Linux for the precompiled NIFs, in the environment variables
+%% TARGET_ARCH, TARGET_OS and TARGET_ABI. rustler_precompiled and the
+%% cc_precompiler of elixir_make read them. The packages have no build
+%% for a BSD system. The builds of macOS for x86_64 of some packages need
+%% frameworks of macOS, which only dyld loads, and an Intel Mac has no
+%% dyld in the process of beam.com. beam.com loads the shared objects of
+%% Linux for x86_64 on these systems (docs/NIFS.md). No change on another
+%% system, or when one of the variables has a value.
 linux_target() ->
     Values = [os:getenv(V) || V <- ["TARGET_ARCH", "TARGET_OS", "TARGET_ABI"]],
     [os:putenv(Name, Value)
-     || {Name, Value} <- bsd_target(erlang:system_info(system_architecture), Values)],
+     || {Name, Value} <- linux_target(erlang:system_info(system_architecture), Values)],
     ok.
 
 %% The variables of linux_target/0 for the system architecture Arch and
 %% the values of the three variables: [{Name, Value}].
-bsd_target(Arch, [false, false, false]) ->
+linux_target(Arch, [false, false, false]) ->
     case string:split(Arch, "-", all) of
         [Cpu, _Vendor, System | _] ->
-            case lists:any(fun(Bsd) -> lists:prefix(Bsd, System) end,
-                           ["freebsd", "openbsd", "netbsd"]) of
+            Bsd = lists:any(fun(B) -> lists:prefix(B, System) end,
+                            ["freebsd", "openbsd", "netbsd"]),
+            IntelMac = Cpu =:= "x86_64" andalso lists:prefix("darwin", System),
+            case Bsd orelse IntelMac of
                 true -> [{"TARGET_ARCH", Cpu}, {"TARGET_OS", "linux"}, {"TARGET_ABI", "gnu"}];
                 false -> []
             end;
         _ ->
             []
     end;
-bsd_target(_Arch, _Values) ->
+linux_target(_Arch, _Values) ->
     [].
 
 %% The precompiled NIFs that a build gets (beam_com_build): host, the

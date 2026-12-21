@@ -75,9 +75,11 @@ gets its NIF in one of these ways, with no custom build of `beam.com`:
   Each file comes from the release of the package, with the checksum
   file of the package, and goes into the cache of that package. On
   FreeBSD, OpenBSD and NetBSD, the packages have no build for the
-  system: `beam.com` sets `TARGET_ARCH`, `TARGET_OS=linux` and
-  `TARGET_ABI=gnu`, and they get the shared object of Linux. A value
-  that you give to one of these variables stays.
+  system. On an Intel Mac, the builds of some packages for macOS need
+  frameworks of macOS (below). On these systems, `beam.com` sets
+  `TARGET_ARCH`, `TARGET_OS=linux` and `TARGET_ABI=gnu`, and the
+  packages get the shared object of Linux for x86_64. A value that you
+  give to one of these variables stays.
 
 `tests/programs/nif_deps_check` is a Mix project with eight such
 packages. CI runs it on each system:
@@ -88,22 +90,18 @@ packages. CI runs it on each system:
 | Windows, x86_64 and ARM64 | all 8 |
 | FreeBSD, OpenBSD, NetBSD (x86_64) | all 8 |
 | macOS on Apple silicon | all 8 |
-| macOS on Intel | 6: not vix and ex_pdfium (CI leaves them out) |
+| macOS on Intel | all 8, with the builds of Linux for x86_64 |
 
 The builds of vix and ex_pdfium for macOS need frameworks of macOS
-(AppKit, CoreFoundation, CoreGraphics) and `libc++`. On Apple silicon,
-dyld loads them ("dyld on Apple silicon", below). On an Intel Mac, the
-loader of dylibs loads only a dylib that needs `libSystem` and
-`libiconv`, so these two NIFs do not load:
-
-- vix calls its NIF while it compiles, so the compile of a project with
-  vix stops, after the error of `load_nif/2`.
-- The module of the NIF of ex_pdfium fails at its load, and each
-  function of the NIF raises `UndefinedFunctionError`.
-
-`NIF_DEPS_CHECK_OMIT` of `tests/programs/nif_deps_check/mix.exs` names
-the packages that the project leaves out. On an Intel Mac,
-`tests/run.sh` sets it to `vix ex_pdfium`.
+(AppKit, CoreFoundation, CoreGraphics) and `libc++`. Only dyld, the
+dynamic linker of macOS, loads them. On Apple silicon, `beam.com` starts
+through a native loader of macOS, so dyld is in the process ("dyld on
+Apple silicon", below). On an Intel Mac, `beam.com` runs as a static
+program with no dyld, and the loader of dylibs gives a dylib only
+`libSystem` and `libiconv`. So on an Intel Mac, `beam.com` gets the
+builds of Linux for x86_64, and loads them as on the other systems on
+x86_64. A build of Linux that uses the initial exec model of
+thread-local data loads only on Linux (below).
 
 ### One program for each platform
 
@@ -147,10 +145,7 @@ program larger: about 13 MB for each platform of vix, rusty_csv and
 ex_pdfium together. `beam.com DIR` gets only the build of the computer.
 
 CI makes the program of `tests/programs/nif_deps_check` one time, on
-Linux for x86_64, and runs it on each system: all 8 packages work. On
-an Intel Mac, the program loads vix and ex_pdfium from their builds of
-Linux for x86_64, so a program works there also where `beam.com DIR`
-leaves them out.
+Linux for x86_64, and runs it on each system: all 8 packages work.
 
 The limits:
 
@@ -741,11 +736,12 @@ The limits:
 - `rustler_precompiled` and `elixir_make` get the file of the system of
   the computer: they read `erlang:system_info(system_architecture)` (O28
   of [`UPSTREAM.md`](UPSTREAM.md)). On Linux and on Windows, that is the
-  shared object of Linux. On macOS, it is the dylib of macOS (below). On
-  the BSD systems, these packages have no file of the system, so
-  `beam.com` sets `TARGET_ARCH`, `TARGET_OS=linux` and `TARGET_ABI=gnu`
-  for them ("A Mix project with NIF packages", above): they get the
-  shared object of Linux for x86_64.
+  shared object of Linux. On macOS on Apple silicon, it is the dylib of
+  macOS (below). On the BSD systems, these packages have no file of the
+  system, and on an Intel Mac, a dylib can need frameworks of macOS. So
+  on these systems `beam.com` sets `TARGET_ARCH`, `TARGET_OS=linux` and
+  `TARGET_ABI=gnu` for them ("A Mix project with NIF packages", above):
+  they get the shared object of Linux for x86_64.
 - On Windows on ARM64, the native aarch64 half gets the file of Linux for
   aarch64, and it loads it. With `BEAM_COM_NATIVE=0`, the x86_64 half
   runs under the emulation of Windows, and it loads the file of Linux for
@@ -792,9 +788,11 @@ library needs and that the program does not have.
 
 ## Precompiled NIF libraries of macOS
 
-On macOS, `rustler_precompiled` and `elixir_make` get the build of the
-package for `aarch64-apple-darwin` or `x86_64-apple-darwin`: a Mach-O
-dylib with the name `.so`. On Apple silicon, the code of Linux for
+On Apple silicon, `rustler_precompiled` and `elixir_make` get the build
+of the package for `aarch64-apple-darwin`: a Mach-O dylib with the name
+`.so`. On an Intel Mac, they get the build of Linux for x86_64 (above),
+and `load_nif/2` loads a dylib for `x86_64-apple-darwin` that a program
+gives it. On Apple silicon, the code of Linux for
 aarch64 cannot run (it uses `x18`), but the code of macOS can: it does
 not use `x18`. The code of macOS calls the system only through its
 imports. `c_src/cosmo/beam_com_nif_macho.c` loads the dylib as `dyld`
@@ -911,7 +909,8 @@ macOS, with their malloc, their threads and their unwinder.
 The limits:
 
 - Apple silicon only. Cosmopolitan has no `dlopen()` on x86_64 macOS, so
-  on an Intel Mac such a dylib does not load.
+  on an Intel Mac such a dylib does not load. There, `beam.com` gets the
+  builds of Linux for x86_64 of the packages.
 - With no clang and `ld64.lld` in the build, beam.com has no helper, and
   such a dylib does not load.
 

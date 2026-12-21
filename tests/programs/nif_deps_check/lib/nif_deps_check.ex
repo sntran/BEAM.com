@@ -2,9 +2,10 @@ defmodule NifDepsCheck do
   @moduledoc """
   One call of the NIF of each package. Each package gives the line
   "nif_deps_check: NAME: ok", or "nif_deps_check: NAME: failed" and the
-  error. A package that the project leaves out (NIF_DEPS_CHECK_OMIT of
-  mix.exs) gives "nif_deps_check: NAME: skip". The last line gives the
-  count of the packages that work, of the packages in the project.
+  error. A package that is not in the project (a copy of the project
+  with fewer deps) gives "nif_deps_check: NAME: skip". The last line
+  gives the count of the packages that work, of the packages in the
+  project.
   """
 
   def main(_args) do

@@ -6,13 +6,9 @@
 #   - vix (elixir_make), rusty_csv and ex_pdfium (rustler_precompiled):
 #     the precompiled NIF libraries of the packages.
 #
-# NIF_DEPS_CHECK_OMIT names the packages to leave out, separated by
-# spaces. On an Intel Mac, tests/run.sh leaves out vix and ex_pdfium:
-# their builds for macOS need frameworks of macOS, and vix calls its NIF
-# while it compiles, so the compile of the project stops.
-#
-# CI also makes the program of -o of this project one time, on Linux,
-# and runs it on each system, also on an Intel Mac (build.yml).
+# CI runs the project on each system, and also makes the program of -o
+# of this project one time, on Linux, and runs it on each system
+# (build.yml).
 defmodule NifDepsCheck.MixProject do
   use Mix.Project
 
@@ -29,11 +25,6 @@ defmodule NifDepsCheck.MixProject do
   def application, do: [extra_applications: [:logger]]
 
   defp deps do
-    omit = String.split(System.get_env("NIF_DEPS_CHECK_OMIT", ""))
-    Enum.reject(all_deps(), fn {name, _} -> Atom.to_string(name) in omit end)
-  end
-
-  defp all_deps do
     [
       {:esqlite, "0.8.9"},
       {:exqlite, "0.43.0"},

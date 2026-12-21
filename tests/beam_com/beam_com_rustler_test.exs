@@ -84,7 +84,7 @@ defmodule BeamComRustlerTest do
 
   # On FreeBSD, OpenBSD and NetBSD, rustler_precompiled and elixir_make
   # get the shared object of Linux: they have no build for such a system.
-  describe "the target of Linux on a BSD system" do
+  describe "the target of Linux on a BSD system and on an Intel Mac" do
     test "a BSD system gets the target of Linux for its CPU" do
       for system <- ["freebsd", "openbsd", "netbsd", "freebsd14.3"] do
         assert [
@@ -92,13 +92,29 @@ defmodule BeamComRustlerTest do
                  {~c"TARGET_OS", ~c"linux"},
                  {~c"TARGET_ABI", ~c"gnu"}
                ] ==
-                 :beam_com_rustler.bsd_target(~c"x86_64-unknown-#{system}", [false, false, false])
+                 :beam_com_rustler.linux_target(~c"x86_64-unknown-#{system}", [
+                   false,
+                   false,
+                   false
+                 ])
+      end
+    end
+
+    # The builds of macOS for x86_64 of vix and ex_pdfium need frameworks
+    # of macOS, which only dyld loads.
+    test "macOS on x86_64 gets the target of Linux for x86_64" do
+      for arch <- [~c"x86_64-apple-darwin", ~c"x86_64-apple-darwin23.6.0"] do
+        assert [
+                 {~c"TARGET_ARCH", ~c"x86_64"},
+                 {~c"TARGET_OS", ~c"linux"},
+                 {~c"TARGET_ABI", ~c"gnu"}
+               ] == :beam_com_rustler.linux_target(arch, [false, false, false])
       end
     end
 
     test "another system, or a target variable with a value, gets nothing" do
       for arch <- [~c"x86_64-pc-linux-gnu", ~c"aarch64-apple-darwin", ~c"x86_64", ~c""] do
-        assert [] == :beam_com_rustler.bsd_target(arch, [false, false, false])
+        assert [] == :beam_com_rustler.linux_target(arch, [false, false, false])
       end
 
       values = [
@@ -108,17 +124,17 @@ defmodule BeamComRustlerTest do
       ]
 
       for v <- values do
-        assert [] == :beam_com_rustler.bsd_target(~c"x86_64-unknown-freebsd", v)
+        assert [] == :beam_com_rustler.linux_target(~c"x86_64-unknown-freebsd", v)
       end
     end
 
-    test "force_build/1 sets the variables only on a BSD system" do
+    test "force_build/1 sets the variables only on a BSD system or an Intel Mac" do
       for name <- ["TARGET_ARCH", "TARGET_OS", "TARGET_ABI"], do: System.delete_env(name)
       :ok = :beam_com_rustler.force_build([])
       arch = :erlang.system_info(:system_architecture)
 
       expected =
-        case :beam_com_rustler.bsd_target(arch, [false, false, false]) do
+        case :beam_com_rustler.linux_target(arch, [false, false, false]) do
           [] -> nil
           _ -> "linux"
         end
