@@ -1190,8 +1190,13 @@ The limits:
 The WebAssembly runtime of the edge part of `app.com` (Cloudflare
 Workers, Deno, Node.js, a web page) loads the same `.wasm` file. ERTS itself runs in
 WebAssembly there, and the engine of the host (V8) compiles and runs the
-module, at about the speed of an AOT file (see "Speed"). The AOT files
-are not used, and `beam.com` leaves them out of the edge part.
+module, at about the speed of an AOT file (see "Speed"). The edge runs
+no code of a CPU, so it leaves out the native files of each priv
+directory: the AOT files, the native NIF objects, each `.so`, `.dylib`
+and `.dll`, and the builds of the platforms of a precompiled NIF
+(`beam_com-PLATFORM`). `native_file/1` of `beam_com_wasm` and
+`native()` of `app-com.js` have the rule. A package with only a native
+NIF (vix, rusty_csv, ex_pdfium, lazy_html) has no NIF at the edge.
 
 - **Workers.** A Worker cannot compile WebAssembly at run time. So
   `beam.com --nif-modules app.com .` writes each NIF library of the

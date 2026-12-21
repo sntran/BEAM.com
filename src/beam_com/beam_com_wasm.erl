@@ -34,7 +34,7 @@
 -ifdef(TEST).
 -export([release_files/2, with_host/2, with_boot_modules/2, vm_args/1, pack/1,
          runtime_dir/1, meta/1, worker_files/3, snapshot_key/2, snapshot_key/3, runtime_nifs/1,
-         strip_beams/1, strip/2, compress_beams/2, with_cacerts/2, worker_name/1, with_wasm/1, without_aot/1,
+         strip_beams/1, strip/2, compress_beams/2, with_cacerts/2, worker_name/1, with_wasm/1, without_native/1,
          nif_files/1, nif_module/1,
          page_files/3, page_env/1, page_worker/1, host_worker/2, static_files/2, write_page/2,
          edge_runtime/1, runtime_id/1, apps/1]).
@@ -42,6 +42,10 @@
 
 %% The chunks of a .beam file in a release: the loader, the line numbers and
 %% the attributes.
+%% The names of the native files of native_file/1.
+-define(NATIVE_FILE,
+        "\\.(so(\\.[0-9]+)*|dylib|dll|x86_64\\.o|aarch64\\.o|x86_64\\.aot|aarch64\\.aot)$").
+
 -define(KEEP_CHUNKS, ["Atom", "AtU8", "Attr", "Code", "StrT", "ImpT", "ExpT", "FunT",
                       "LitT", "Line", "Type", "Meta", "Recs"]).
 
@@ -67,7 +71,7 @@ write(Output, #{name := Name, vsn := Vsn, files := Files0} = Rel, Opts) ->
     Apps = apps(Files0),
     [warn(Quiet, "warning: ~p has a NIF that the WebAssembly runtime does not have", [A])
      || A <- lists:usort(Apps), lists:member(A, native_nifs() -- runtime_nifs(Runtime))],
-    Files1 = with_cacerts(with_wasm(with_sqlite(with_host(without_aot(Files0), Root), Root)), Opts),
+    Files1 = with_cacerts(with_wasm(with_sqlite(with_host(without_native(Files0), Root), Root)), Opts),
     Env = maps:get(build_env, Opts, []),
     Meta = meta(Rel#{apps => Apps, cacerts => lists:keymember(?CACERTS, 1, Files1),
                      build_env => Env}),
@@ -374,12 +378,28 @@ sqlite_shim(Beam) ->
     {ok, Mod, Bin} = compile:forms(Forms, [binary, return_errors]),
     Bin.
 
-%% The AOT files of NIF libraries in WebAssembly (docs/NIFS.md): the
-%% runtime runs only the .wasm file, so release.bin does not need them.
-without_aot(Files) ->
-    [F || {P, _} = F <- Files,
-          not (lists:suffix(".x86_64.aot", P) orelse lists:suffix(".aarch64.aot", P))
-          orelse not lists:member("priv", filename:split(P))].
+%% The release without the native files of its priv directories
+%% (native_file/1): the runtime runs only the .wasm file of a NIF library
+%% (docs/NIFS.md), and no code of a CPU, so release.bin does not need
+%% them.
+without_native(Files) ->
+    [F || {P, _} = F <- Files, not native_file(P)].
+
+%% A file of lib/APP-VSN/priv for a CPU: a NIF library or a library of
+%% Linux, macOS or Windows (NAME.so, NAME.so.N, NAME.dylib, NAME.dll), a
+%% native NIF object, an AOT file, or a file of the build of a platform of
+%% a precompiled NIF (a folder beam_com-PLATFORM, beam_com_rustler:
+%% platforms/1). The reader of the edge part of a native file
+%% (native(name) of app-com.js of wasm_host) has the same rule.
+native_file(P) ->
+    case filename:split(P) of
+        ["lib", _, "priv" | [_ | _] = Rest] ->
+            re:run(lists:last(Rest), ?NATIVE_FILE, [{capture, none}, unicode]) =:= match
+                orelse lists:any(fun(D) -> lists:prefix("beam_com-", D) end,
+                                 lists:droplast(Rest));
+        _ ->
+            false
+    end.
 
 %% WebAssembly (the API of the application wasm of beam.com, whose NIF is
 %% WAMR): the module wasm calls wasm_host_wasm, and the engine of the host

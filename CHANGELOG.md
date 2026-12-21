@@ -121,6 +121,12 @@ notes of its release.
   the libstdc++ of beam.com, or dyld on Apple silicon. beam.com is
   1.0 MB smaller. The edge has no lazy_html: it runs only NIF libraries
   in WebAssembly. See "C++ (lazy_html)" in `docs/NIFS.md`.
+- The edge part of a program, and a file of `--target wasm32`, leave out
+  the native files of each priv directory: the AOT files, the native NIF
+  objects, the `.so`, `.dylib` and `.dll` files, and the builds of the
+  platforms of a precompiled NIF. The edge runs no code of a CPU, and
+  these files made the release in its memory larger. See "At the edge"
+  in `docs/NIFS.md`.
 - A program of `beam.com DIR -o FILE` runs on each system, wherever it
   is made. It has three builds of each precompiled NIF: Linux on x86_64
   (for each system on x86_64), Linux on aarch64 (Linux and Windows) and

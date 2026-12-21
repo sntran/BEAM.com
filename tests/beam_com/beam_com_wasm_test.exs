@@ -761,21 +761,36 @@ defmodule BeamComWasmTest do
     end
   end
 
-  test "without_aot/1 removes the AOT files of NIF libraries, and keeps the .wasm files" do
+  # The runtime runs no code of a CPU: release.bin has no native NIF
+  # library, object, AOT file, or build of a platform (a folder
+  # beam_com-PLATFORM of a program of -o).
+  test "without_native/1 removes the native files of priv, and keeps the .wasm files" do
     keep = [
       {~c"lib/my_nif-1.0.0/priv/my_nif.wasm", "wasm"},
       {~c"lib/my_nif-1.0.0/ebin/my_nif.beam", "beam"},
-      {~c"lib/other-1.0.0/data.x86_64.aot", "not in priv"}
+      {~c"lib/my_nif-1.0.0/priv/data.json", "data"},
+      {~c"lib/my_nif-1.0.0/priv/beam_com-x86_64-linux", "a file, not a folder"},
+      {~c"lib/my_nif-1.0.0/priv/libso.txt", "text"},
+      {~c"lib/other-1.0.0/data.x86_64.aot", "not in priv"},
+      {~c"releases/1.0.0/start.boot", "boot"}
     ]
 
     files =
       keep ++
         [
           {~c"lib/my_nif-1.0.0/priv/my_nif.x86_64.aot", "x86_64"},
-          {~c"lib/my_nif-1.0.0/priv/sub/my_nif.aarch64.aot", "aarch64"}
+          {~c"lib/my_nif-1.0.0/priv/sub/my_nif.aarch64.aot", "aarch64"},
+          {~c"lib/vix-0.44.0/priv/vix.so", "elf"},
+          {~c"lib/vix-0.44.0/priv/precompiled_libvips/lib/libvips-cpp.so.8.18.7", "elf"},
+          {~c"lib/vix-0.44.0/priv/beam_com-aarch64-darwin/precompiled_libvips/lib/x.dylib",
+           "macho"},
+          {~c"lib/vix-0.44.0/priv/beam_com-aarch64-linux/data.txt", "a build"},
+          {~c"lib/picosat_elixir-0.2.3/priv/picosat_nif.x86_64.o", "object"},
+          {~c"lib/picosat_elixir-0.2.3/priv/picosat_nif.aarch64.o", "object"},
+          {~c"lib/win-1.0.0/priv/native/win.dll", "pe"}
         ]
 
-    assert keep == :beam_com_wasm.without_aot(files)
+    assert keep == :beam_com_wasm.without_native(files)
   end
 
   describe "NIF libraries in WebAssembly for Workers" do
