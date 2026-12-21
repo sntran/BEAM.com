@@ -1409,14 +1409,14 @@ static int so_raw_trap(void *ctx)
     return 1;
 }
 
-/* A SIGILL that is not of a changed instruction, with no handler of a
- * library: the handler before so_raw_install(), else the default action
- * when the instruction runs again. */
+/* A signal that no handler of a library takes (a SIGILL that is not of a
+ * changed instruction, or a SIGBUS): the handler P, which was there before
+ * so_raw_install() or so_bus_install(), else the default action when the
+ * instruction runs again. */
 static void so_sig_entry(int sig, siginfo_t *si, void *ctx);
 
-static void so_raw_chain(int sig, siginfo_t *si, void *ctx)
+static void so_sig_chain(const struct sigaction *p, int sig, siginfo_t *si, void *ctx)
 {
-    struct sigaction *p = &so_raw_prev;
     if ((p->sa_flags & SA_SIGINFO) && (uintptr_t)p->sa_sigaction > 1 &&
         p->sa_sigaction != so_sig_entry) {
         p->sa_sigaction(sig, si, ctx);
@@ -1509,11 +1509,24 @@ static void so_win_fault_addr(siginfo_t *si)
         si->si_addr = (void *)atomic_load(&so_win_faults[i].addr);
 }
 
+/*
+ * On FreeBSD and macOS, an access to a page that does not permit it gives
+ * SIGBUS (BUS_PAGE_FAULT on FreeBSD), and SIGSEGV on Linux. wasmtime has
+ * only a handler of SIGSEGV on Linux, and its load outside the memory of
+ * a module ended the VM on FreeBSD. So a handler of SIGSEGV of a library
+ * also gets SIGBUS there, with the number of SIGSEGV. so_bus_prev is the
+ * handler of SIGBUS before that.
+ */
+static struct sigaction so_bus_prev;
+static atomic_int so_bus_on;
+
 static void so_sig_entry(int sig, siginfo_t *si, void *ctx)
 {
     void (*h)(int, siginfo_t *, void *) = NULL;
     if (sig == SIGILL && atomic_load(&so_raw_on) && so_raw_trap(ctx))
         return;
+    if (sig == SIGBUS && atomic_load(&so_bus_on) && atomic_load(&bcn_so_sigcall[SIGSEGV]))
+        sig = SIGSEGV;
     if (sig > 0 && sig <= 64)
         h = (void (*)(int, siginfo_t *, void *))atomic_load(&bcn_so_sigcall[sig]);
     if (h && IsWindows() && (sig == SIGSEGV || sig == SIGBUS))
@@ -1521,7 +1534,21 @@ static void so_sig_entry(int sig, siginfo_t *si, void *ctx)
     if (h)
         h(so_sig_linux(sig), si, ctx);
     else if (sig == SIGILL)
-        so_raw_chain(sig, si, ctx);
+        so_sig_chain(&so_raw_prev, sig, si, ctx);
+    else if (sig == SIGBUS && atomic_load(&so_bus_on))
+        so_sig_chain(&so_bus_prev, sig, si, ctx);
+}
+
+/* Makes so_sig_entry() the handler of SIGBUS too, once (under
+ * bcn_so_sig_lock). SEGV is its action for SIGSEGV. */
+static void so_bus_install(const struct sigaction *segv)
+{
+    struct sigaction o;
+    if (!(IsFreebsd() || IsXnu()) || atomic_load(&so_bus_on) || sigaction(SIGBUS, segv, &o))
+        return;
+    if (o.sa_sigaction != so_sig_entry)
+        so_bus_prev = o;
+    atomic_store(&so_bus_on, 1);
 }
 
 /* Makes so_sig_entry() the handler of SIGILL, once (under
@@ -1560,11 +1587,12 @@ static int bcn_so_sigaction(int lsig, const struct bcn_linux_sigaction *act,
         so_sigset(&c.sa_mask, act->mask);
         c.sa_flags = so_sa_flags(act->flags);
         if (act->handler == (void *)so_sig_entry ||
-            (sig == SIGILL && (uintptr_t)act->handler <= 1 && atomic_load(&so_raw_on))) {
+            ((uintptr_t)act->handler <= 1 && ((sig == SIGILL && atomic_load(&so_raw_on)) ||
+                                              (sig == SIGBUS && atomic_load(&so_bus_on))))) {
             /* The handler that sigaction() gave for no handler of a
              * library, or SIG_DFL and SIG_IGN while so_sig_entry() handles
-             * the raw system calls: so_sig_entry() stays, with no handler
-             * of a library. */
+             * the raw system calls or SIGBUS for SIGSEGV: so_sig_entry()
+             * stays, with no handler of a library. */
             c.sa_sigaction = so_sig_entry;
             c.sa_flags |= SA_SIGINFO;
         } else if ((uintptr_t)act->handler <= 1) { /* SIG_DFL and SIG_IGN */
@@ -1594,6 +1622,8 @@ static int bcn_so_sigaction(int lsig, const struct bcn_linux_sigaction *act,
         bcn_so_sigflags[sig] = prev_flags;
     } else if (act && !call) {
         atomic_store(&bcn_so_sigcall[sig], NULL);
+    } else if (call && sig == SIGSEGV) {
+        so_bus_install(&c);
     }
     pthread_mutex_unlock(&bcn_so_sig_lock);
     if (r) {

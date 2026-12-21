@@ -1038,8 +1038,13 @@ Linux these properties of Linux:
 - `membarrier()` calls `FlushProcessWriteBuffers()`, as wasmtime does in
   its build for Windows.
 
-`vm()` and `fault()` of `tests/cosmo/so_probe.c` check these on each
-system.
+`vm()` and `fault()` of `tests/cosmo/so_probe.c` check these. `fault()`
+runs on each system.
+
+FreeBSD and macOS also differ from Linux for a crash signal: an access to
+a page that does not permit it gives `SIGBUS` there, and `SIGSEGV` on
+Linux. A handler of `SIGSEGV` of a library of Linux gets this `SIGBUS` as
+a `SIGSEGV` (`so_bus_install()`).
 
 ## Precompiled NIF libraries of macOS
 

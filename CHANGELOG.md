@@ -175,6 +175,10 @@ notes of its release.
 
   See "epoll and eventfd on Windows" and "Libraries that write code, on
   Windows" in `docs/NIFS.md`.
+- On FreeBSD and macOS, a handler of `SIGSEGV` of a NIF library of Linux
+  also gets the `SIGBUS` of an access to a page that does not permit it.
+  Before, a load of a WebAssembly module outside its memory (wasmex) ended
+  the VM on FreeBSD.
 - FreeBSD on arm64 runs the arm64 half of beam.com with its Linux layer
   (`kldload linux64` and `sysctl kern.elf64.fallback_brand=3`). CI runs
   some checks in a VM of FreeBSD 15.1 for aarch64
