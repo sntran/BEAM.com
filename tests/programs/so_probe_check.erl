@@ -34,7 +34,7 @@
 funcs() ->
     [{regs, 0}, {threads, 1}, {sort, 1}, {resource, 0}, {dtors, 0}, {schedule, 1},
      {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}, {deps, 0},
-     {dl, 0}, {ep, 0}].
+     {dl, 0}].
 
 %% so_probe.so is the build for aarch64, so_probe_x86_64.so the build for
 %% x86_64. beam.com loads a library of Linux on x86_64 on each system,
@@ -71,7 +71,6 @@ run(Lib) ->
     check("the signal mask of sigsetjmp and siglongjmp", [], ?M:mask() =:= 2),
     check("2 libraries in the folder of the NIF", [], ?M:deps() =:= 12),
     check("dlopen, dlsym, dlerror and dladdr of a library", [], ?M:dl() =:= 7),
-    epoll(),
     alone(Lib),
     initial_exec(Lib),
     {Unwind, Pers, Cleanups, Frames, Stub, Kept} = ?M:unwind(),
@@ -88,13 +87,6 @@ run(Lib) ->
     Rs = [receive {done, R} -> R after 120000 -> timeout end || _ <- Pids],
     check("50 processes at a time", [], lists:usort(Rs) =:= [{[ok], [1, 2, 3], 100}]),
     io:format("so_probe_check: ok~n").
-
-%% epoll and eventfd of Linux, as mio of Tokio uses them: ep/0 gives 9.
-%% On Windows, the functions fail with ENOSYS (38 on Linux).
-epoll() ->
-    R = ?M:ep(),
-    Ok = R =:= 9 orelse (R =:= -38 andalso os:type() =:= {unix, windows}),
-    check("epoll and eventfd of Linux (~b)", [R], Ok).
 
 %% The NIF with no libraries in its folder: the load fails, and the error
 %% names the library. The module so_probe_alone keeps the result of

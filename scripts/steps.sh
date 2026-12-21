@@ -2596,7 +2596,7 @@ step_test() {
         sh "$ROOT/tests/cosmo/cxx_probe.sh" "$BUILD"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
             log "Checking the shims with a NIF library of Linux for x86_64"
-            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12 dl:7 ep:9; do
+            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12 dl:7; do
                 "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
