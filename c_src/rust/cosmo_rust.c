@@ -13,7 +13,6 @@
 #include <cosmo.h>
 #include <errno.h>
 #include <libc/dce.h>
-#include <libc/nt/dll.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
@@ -132,31 +131,6 @@ int beam_rs_clock_nanosleep(int clock, int flags, const struct timespec *t, stru
 #define SYS_MEMBARRIER 283
 #endif
 
-/* membarrier() on Windows, for the code that wasmtime writes on aarch64:
- * FlushProcessWriteBuffers() interrupts each processor that runs a thread
- * of the process, as wasmtime itself uses it on Windows. MEMBARRIER_CMD_*
- * of Linux: QUERY 0, GLOBAL 1, PRIVATE_EXPEDITED 8 and _SYNC_CORE 32,
- * with their REGISTER commands 16 and 64. */
-#ifdef __x86_64__
-#define NT_ABI __attribute__((__ms_abi__))
-#else
-#define NT_ABI
-#endif
-static long nt_membarrier(long cmd, long flags) {
-  static void(NT_ABI *_Atomic flush)(void);
-  void(NT_ABI *f)(void) = flush;
-  if (flags || cmd < 0 || (cmd & (cmd - 1)) || (cmd & ~0x79L)) return set_linux_errno(22), -1;
-  if (!f) {
-    f = (void(NT_ABI *)(void))GetProcAddress(GetModuleHandle("kernel32.dll"),
-                                             "FlushProcessWriteBuffers");
-    if (!f) return set_linux_errno(38), -1;
-    flush = f;
-  }
-  if (cmd == 0) return 0x79;
-  if (cmd != 16 && cmd != 64) f();
-  return 0;
-}
-
 long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
   if (n == SYS_FUTEX) {
     int op = b & ~128; /* FUTEX_PRIVATE_FLAG */
@@ -191,7 +165,6 @@ long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
   /* membarrier(): wasmtime makes each core of the process run the code
    * that it wrote (aarch64). On Linux, the system call itself. */
   if (n == SYS_MEMBARRIER && IsLinux()) return linux_syscall(n, a, b, c, 0, 0, 0);
-  if (n == SYS_MEMBARRIER && IsWindows()) return nt_membarrier(a, b);
   /* Each other system call fails with ENOSYS, also on Linux: the syscall()
    * of Cosmopolitan does not take the numbers of Linux aarch64. std then
    * takes its fallback, for example fstat() for statx. */

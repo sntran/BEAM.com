@@ -1170,6 +1170,7 @@ static int bcn_ep_dup3(int fd, int to, int f);
 static int bcn_glibc_madvise(void *a, size_t n, int advice);
 static int bcn_glibc_mprotect(void *a, size_t n, int prot);
 static int bcn_glibc_munmap(void *a, size_t n);
+static long bcn_glibc_syscall(long n, long a, long b, long c, long d, long e, long f);
 static void *bcn_glibc_mmap(void *a, size_t n, int prot, int flags, int fd, long off);
 static void *bcn_so_mremap(void *old, size_t oldsize, size_t size, int flags, ...);
 
@@ -1352,7 +1353,7 @@ static long so_raw_run(long nr, const long *a)
             return -(long)*beam_rs___errno_location();
         return (long)p;
     }
-    case SO_RAW_SYSCALL: r = beam_rs_syscall(nr, a[0], a[1], a[2], a[3], a[4], a[5]); break;
+    case SO_RAW_SYSCALL: r = bcn_glibc_syscall(nr, a[0], a[1], a[2], a[3], a[4], a[5]); break;
     default: return -38; /* ENOSYS */
     }
     return r < 0 ? -(long)*beam_rs___errno_location() : r;
@@ -1858,7 +1859,7 @@ static const struct {
     { "stat64", (void *)beam_rs_stat },
     { "statx", (void *)bcn_so_statx },
     { "strerror", (void *)bcn_so_strerror },
-    { "syscall", (void *)beam_rs_syscall },
+    { "syscall", (void *)bcn_glibc_syscall },
     { "utimes", (void *)bcn_so_utimes },
 };
 

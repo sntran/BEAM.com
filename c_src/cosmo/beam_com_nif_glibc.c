@@ -1523,6 +1523,46 @@ static int bcn_glibc_munmap(void *a, size_t n)
     return munmap(a, n);
 }
 
+/*
+ * syscall() of a library. On Windows, membarrier() is here, for the code
+ * that wasmtime writes on aarch64: FlushProcessWriteBuffers() interrupts
+ * each processor that runs a thread of the process, as wasmtime itself
+ * uses it on Windows. MEMBARRIER_CMD_* of Linux: QUERY 0, GLOBAL 1,
+ * PRIVATE_EXPEDITED 8 and _SYNC_CORE 32, with their REGISTER commands 16
+ * and 64. It is not in cosmo_rust.c: a NIF object of a part has that file,
+ * and cannot use the names of Windows.
+ */
+#include <libc/nt/dll.h>
+
+static long bcn_nt_membarrier(long cmd, long flags)
+{
+    static void(BCN_NT_ABI *_Atomic flush)(void);
+    void(BCN_NT_ABI *f)(void) = flush;
+    if (flags || cmd < 0 || (cmd & (cmd - 1)) || (cmd & ~0x79L)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!f) {
+        f = (void(BCN_NT_ABI *)(void))GetProcAddress(GetModuleHandle("kernel32.dll"),
+                                                     "FlushProcessWriteBuffers");
+        if (!f)
+            return bcn_glibc_enosys();
+        flush = f;
+    }
+    if (cmd == 0)
+        return 0x79;
+    if (cmd != 16 && cmd != 64)
+        f();
+    return 0;
+}
+
+static long bcn_glibc_syscall(long n, long a, long b, long c, long d, long e, long f)
+{
+    if (n == SYS_MEMBARRIER && IsWindows())
+        return bcn_nt_membarrier(a, b);
+    return beam_rs_syscall(n, a, b, c, d, e, f);
+}
+
 /* mremap() with MREMAP_MAYMOVE (1) of such a mapping: the new address, or
  * NULL when OLD is not one. */
 static void *bcn_res_mremap(void *old, size_t oldsize, size_t size, int flags)
