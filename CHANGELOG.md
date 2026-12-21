@@ -151,6 +151,10 @@ notes of its release.
   folders, pipes and file locks, `getrandom`, `clock_gettime` and others.
   Each other call gives `-ENOSYS`. 13 of 68 popular packages make such
   calls. See "Raw system calls of Linux" in `docs/NIFS.md`.
+- On x86_64 on FreeBSD, NetBSD, OpenBSD and macOS, `epoll` and `eventfd`
+  of a NIF library of Linux use kqueue, through glibc and with raw system
+  calls: the I/O driver of Tokio (mio) and async-io work there. See
+  "epoll and eventfd on kqueue" in `docs/NIFS.md`.
 - FreeBSD on arm64 runs the arm64 half of beam.com with its Linux layer
   (`kldload linux64` and `sysctl kern.elf64.fallback_brand=3`). CI runs
   some checks in a VM of FreeBSD 15.1 for aarch64

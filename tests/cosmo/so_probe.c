@@ -71,6 +71,13 @@
  *                   clock_gettime, pipe2 with ioctl(FIONREAD), getuid,
  *                   mkdirat and unlinkat, ftruncate and fsync, and the
  *                   unlinkat of the file.
+ *   ep()            9: epoll and eventfd as the I/O driver of Tokio (mio)
+ *                   uses them: edge-triggered events of an eventfd and of
+ *                   a socket, a wake from another thread, the close of
+ *                   the peer, and EPOLL_CTL_DEL. -ENOSYS (of Linux) when
+ *                   the system has no epoll (Windows).
+ *   ep_raw()        the same with raw system calls, as async-io uses them
+ *                   (the backend linux_raw of rustix).
  */
 /* The compiler of cosmocc has no headers for Linux: the types come from
  * the compiler. */
@@ -1070,6 +1077,163 @@ static term raw2(env_t *env, int argc, const term *argv)
     RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
+/* epoll and eventfd of glibc: struct epoll_event is packed on x86_64. */
+struct lepoll_event {
+    unsigned events;
+    uint64_t data;
+}
+#if defined(__x86_64__)
+__attribute__((packed))
+#endif
+;
+int epoll_create1(int);
+int epoll_ctl(int, int, int, struct lepoll_event *);
+int epoll_wait(int, struct lepoll_event *, int, int);
+int eventfd(unsigned, int);
+int socketpair(int, int, int, int *);
+long write(int, const void *, size_t);
+int *__errno_location(void);
+
+/* The numbers of Linux. */
+#define EP_IN 0x1u
+#define EP_OUT 0x4u
+#define EP_HUP 0x10u
+#define EP_RDHUP 0x2000u
+#define EP_ET 0x80000000u
+#define EP_CLOEXEC 0x80000
+#define EP_NONBLOCK 0x800
+#if defined(__x86_64__)
+#define NR_EPOLL_CREATE1 291
+#define NR_EPOLL_CTL 233
+#define NR_EPOLL_PWAIT 281
+#define NR_EVENTFD2 290
+#else
+#define NR_EPOLL_CREATE1 20
+#define NR_EPOLL_CTL 21
+#define NR_EPOLL_PWAIT 22
+#define NR_EVENTFD2 19
+#endif
+
+/* The calls of ep() and ep_raw(): the functions of glibc (RAW 0) or the
+ * raw system calls (RAW 1). Each gives the result, or -errno. */
+static long ep_ret(long r)
+{
+    return r < 0 ? -*__errno_location() : r;
+}
+
+static long ep_create(int raw)
+{
+    return raw ? raw6(NR_EPOLL_CREATE1, EP_CLOEXEC, 0, 0, 0, 0, 0) : ep_ret(epoll_create1(EP_CLOEXEC));
+}
+
+static long ep_ctl(int raw, int e, int op, int fd, struct lepoll_event *ev)
+{
+    return raw ? raw6(NR_EPOLL_CTL, e, op, fd, (long)ev, 0, 0) : ep_ret(epoll_ctl(e, op, fd, ev));
+}
+
+static long ep_get(int raw, int e, struct lepoll_event *ev, int n, int timeout)
+{
+    return raw ? raw6(NR_EPOLL_PWAIT, e, (long)ev, n, timeout, 0, 8)
+               : ep_ret(epoll_wait(e, ev, n, timeout));
+}
+
+static long ep_eventfd(int raw)
+{
+    return raw ? raw6(NR_EVENTFD2, 0, EP_NONBLOCK | EP_CLOEXEC, 0, 0, 0, 0)
+               : ep_ret(eventfd(0, EP_NONBLOCK | EP_CLOEXEC));
+}
+
+/* 1 when the wait gives an event for DATA with one of the events WANT, 0
+ * when it does not, and -1 for an error. */
+static int ep_wait(int raw, int e, uint64_t data, unsigned want, int timeout)
+{
+    struct lepoll_event ev[8];
+    long n = ep_get(raw, e, ev, 8, timeout), i;
+    int hit = 0;
+    for (i = 0; i < n; i++)
+        if (ev[i].data == data && (ev[i].events & want))
+            hit = 1;
+    return n < 0 ? -1 : hit;
+}
+
+static void *ep_wake(void *arg)
+{
+    uint64_t one = 1;
+    usleep(50000);
+    write(*(int *)arg, &one, 8);
+    return NULL;
+}
+
+static int ep_body(int raw)
+{
+    struct lepoll_event a, b;
+    uint64_t one = 1, thread;
+    long e, efd;
+    int sv[2], ok = 0, fd;
+    char c = 'x';
+    if ((e = ep_create(raw)) < 0)
+        return (int)e;
+    efd = ep_eventfd(raw);
+    if (efd < 0 || socketpair(1, 1, 0, sv)) { /* AF_UNIX, SOCK_STREAM */
+        close((int)e);
+        return -1000;
+    }
+    fd = (int)efd;
+    a.events = EP_IN | EP_ET;
+    a.data = 1;
+    b.events = EP_IN | EP_OUT | EP_RDHUP | EP_ET;
+    b.data = 2;
+    if (!ep_ctl(raw, (int)e, 1, fd, &a) && !ep_ctl(raw, (int)e, 1, sv[0], &b)) /* EPOLL_CTL_ADD */
+        ok++;
+    /* The socket can take data: one event, and no event after it. */
+    if (ep_wait(raw, (int)e, 2, EP_OUT, 1000) == 1)
+        ok++;
+    if (ep_get(raw, (int)e, &a, 1, 0) == 0)
+        ok++;
+    /* A write to the eventfd: one event, and no event after it. */
+    if (write(fd, &one, 8) == 8 && ep_wait(raw, (int)e, 1, EP_IN, 1000) == 1)
+        ok++;
+    if (ep_get(raw, (int)e, &a, 1, 0) == 0)
+        ok++;
+    /* A write of another thread wakes a wait. */
+    if (!pthread_create(&thread, NULL, ep_wake, &fd)) {
+        if (ep_wait(raw, (int)e, 1, EP_IN, 5000) == 1)
+            ok++;
+        pthread_join(thread, NULL);
+    }
+    /* Data of the peer, and then the close of the peer. */
+    if (write(sv[1], &c, 1) == 1 && ep_wait(raw, (int)e, 2, EP_IN, 1000) == 1 &&
+        read(sv[0], &c, 1) == 1)
+        ok++;
+    close(sv[1]);
+    if (ep_wait(raw, (int)e, 2, EP_RDHUP | EP_HUP, 1000) == 1)
+        ok++;
+    /* EPOLL_CTL_DEL: no event of the eventfd after it. */
+    if (!ep_ctl(raw, (int)e, 2, fd, NULL) && write(fd, &one, 8) == 8 &&
+        ep_wait(raw, (int)e, 1, ~0u, 100) == 0)
+        ok++;
+    close(sv[0]);
+    close(fd);
+    close((int)e);
+    return ok;
+}
+
+static term ep(env_t *env, int argc, const term *argv)
+{
+    int ok;
+    (void)argc, (void)argv;
+    ok = ep_body(0);
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
+static term ep_raw(env_t *env, int argc, const term *argv)
+{
+    int ok;
+    (void)argc, (void)argv;
+    ok = ep_body(1);
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
 static term raw(env_t *env, int argc, const term *argv)
 {
 #if defined(__x86_64__)
@@ -1106,6 +1270,7 @@ static struct func funcs[] = {
     { "unwind", 0, unwind, 0 },     { "mask", 0, mask, 0 },
     { "deps", 0, deps, 0 },         { "dl", 0, dl, 0 },
     { "raw", 0, raw, 0 },           { "raw2", 0, raw2, 0 },
+    { "ep", 0, ep, 0 },             { "ep_raw", 0, ep_raw, 0 },
 };
 static struct {
     int major, minor;

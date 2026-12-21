@@ -1003,7 +1003,9 @@ enum {
     SO_RAW_FCNTL, SO_RAW_FLOCK, SO_RAW_FSYNC, SO_RAW_FDATASYNC, SO_RAW_FTRUNCATE,
     SO_RAW_FALLOCATE, SO_RAW_IOCTL, SO_RAW_PIPE, SO_RAW_PIPE2, SO_RAW_DUP, SO_RAW_DUP3,
     SO_RAW_GETRANDOM, SO_RAW_CLOCK_GETTIME, SO_RAW_GETUID, SO_RAW_GETEUID, SO_RAW_GETGID,
-    SO_RAW_GETEGID, SO_RAW_XATTR, SO_RAW_SCHED_YIELD, SO_RAW_GETCWD,
+    SO_RAW_GETEGID, SO_RAW_XATTR, SO_RAW_SCHED_YIELD, SO_RAW_GETCWD, SO_RAW_EPOLL_CREATE,
+    SO_RAW_EPOLL_CREATE1, SO_RAW_EPOLL_CTL, SO_RAW_EPOLL_WAIT, SO_RAW_EPOLL_PWAIT,
+    SO_RAW_EVENTFD, SO_RAW_EVENTFD2,
 };
 
 /* The number of the call of the system call NR of Linux. */
@@ -1044,7 +1046,14 @@ static int so_raw_op(long nr)
     case 107: return SO_RAW_GETEUID;
     case 108: return SO_RAW_GETEGID;
     case 186: return SO_RAW_GETTID;
+    case 213: return SO_RAW_EPOLL_CREATE;
     case 228: return SO_RAW_CLOCK_GETTIME;
+    case 232: return SO_RAW_EPOLL_WAIT;
+    case 233: return SO_RAW_EPOLL_CTL;
+    case 281: return SO_RAW_EPOLL_PWAIT;
+    case 284: return SO_RAW_EVENTFD;
+    case 290: return SO_RAW_EVENTFD2;
+    case 291: return SO_RAW_EPOLL_CREATE1;
     case 257: return SO_RAW_OPENAT;
     case 258: return SO_RAW_MKDIRAT;
     case 262: return SO_RAW_FSTATAT;
@@ -1063,6 +1072,10 @@ static int so_raw_op(long nr)
         return SO_RAW_XATTR;
 #else
     switch (nr) {
+    case 19: return SO_RAW_EVENTFD2;
+    case 20: return SO_RAW_EPOLL_CREATE1;
+    case 21: return SO_RAW_EPOLL_CTL;
+    case 22: return SO_RAW_EPOLL_PWAIT;
     case 17: return SO_RAW_GETCWD;
     case 23: return SO_RAW_DUP;
     case 24: return SO_RAW_DUP3;
@@ -1118,6 +1131,12 @@ static int bcn_glibc_flock(int fd, int op);
 static int bcn_glibc_fallocate(int fd, int mode, int64_t off, int64_t n);
 static int bcn_glibc_dir(int dir);
 static int bcn_so_fcntl(int fd, int cmd, uintptr_t arg);
+static int bcn_glibc_epoll_create(int size);
+static int bcn_glibc_epoll_create1(int flags);
+static int bcn_glibc_epoll_ctl(int epfd, int op, int fd, void *event);
+static int bcn_glibc_epoll_pwait(int epfd, void *events, int max, int timeout,
+                                 const void *sigmask);
+static int bcn_glibc_eventfd(unsigned initval, int flags);
 
 /* The flags O_CLOEXEC, O_NONBLOCK and O_DIRECT of Linux (pipe2(), dup3()):
  * the flags of the system, or -1 for another flag. */
@@ -1268,6 +1287,20 @@ static long so_raw_call(long nr, const long *a)
         if (!getcwd((char *)a[0], (size_t)a[1]))
             return -(long)*beam_rs___errno_location();
         return (long)strlen((char *)a[0]) + 1;
+    case SO_RAW_EPOLL_CREATE: r = bcn_glibc_epoll_create((int)a[0]); break;
+    case SO_RAW_EPOLL_CREATE1: r = bcn_glibc_epoll_create1((int)a[0]); break;
+    case SO_RAW_EPOLL_CTL:
+        r = bcn_glibc_epoll_ctl((int)a[0], (int)a[1], (int)a[2], (void *)a[3]);
+        break;
+    case SO_RAW_EPOLL_WAIT:
+        r = bcn_glibc_epoll_pwait((int)a[0], (void *)a[1], (int)a[2], (int)a[3], NULL);
+        break;
+    case SO_RAW_EPOLL_PWAIT:
+        r = bcn_glibc_epoll_pwait((int)a[0], (void *)a[1], (int)a[2], (int)a[3],
+                                  (const void *)a[4]);
+        break;
+    case SO_RAW_EVENTFD: r = bcn_glibc_eventfd((unsigned)a[0], 0); break;
+    case SO_RAW_EVENTFD2: r = bcn_glibc_eventfd((unsigned)a[0], (int)a[1]); break;
     default: return -38; /* ENOSYS */
     }
     return r < 0 ? -(long)*beam_rs___errno_location() : r;

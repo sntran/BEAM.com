@@ -186,23 +186,25 @@ the mix task `rustler.new` of rustler reads its templates then.
 
 wasmex starts a runtime of Tokio, whose I/O driver needs `epoll` and
 `eventfd`, and wasmtime calls `membarrier` on aarch64. On Linux, the
-library gets these system calls of the kernel. On the other systems,
-they fail with `ENOSYS`, and the call of wasmex gives an error
-(`nif_panicked`).
+library gets these system calls of the kernel. On x86_64 on FreeBSD,
+NetBSD, OpenBSD and macOS, the loader gives them through kqueue
+("epoll and eventfd on kqueue", below). On Windows, they fail with
+`ENOSYS`, and the call of wasmex gives an error (`nif_panicked`).
 
-epoll on kqueue is not sufficient for wasmex. A test with it ran the
-runtime of Tokio on FreeBSD, NetBSD, OpenBSD and an Intel Mac, but then
-the VM stopped with `SIGSEGV`. wasmtime makes the system calls of Linux
-itself, with the `syscall` instruction (the backend `linux_raw` of
-rustix): the build for x86_64 has 365 of them, for example `mmap`,
-`munmap`, `mprotect`, `fcntl`, `openat` and the calls of sockets. The
-loader does not see these calls. On another system, the same numbers
-are other system calls: `mmap` (9) is `link()` on FreeBSD, and wasmtime
-used its error, 14, as the address of its memory. The loader now stops
-each such call off Linux ("Raw system calls of Linux", below), and wasmex
-can run there when the loader runs the calls that it needs. explorer uses the initial exec model of thread-local
-data, so its build for Linux on x86_64 does not load on Windows and on
-an Intel Mac ("Precompiled NIF libraries of Linux", below).
+wasmtime also makes the system calls of Linux itself, with the
+`syscall` instruction (the backend `linux_raw` of rustix): the build for
+x86_64 has 365 of them, for example `mmap`, `munmap`, `mprotect`,
+`fcntl`, `openat` and the calls of sockets. On another system, the same
+numbers are other system calls: `mmap` (9) is `link()` on FreeBSD. A
+test of epoll on kqueue with no trap of these calls ran the runtime of
+Tokio, and then the VM stopped with `SIGSEGV`: wasmtime used the error
+of `link()`, 14, as the address of its memory. The loader now stops
+each such call off Linux ("Raw system calls of Linux", below), and
+wasmex can run there when the loader runs the calls that it needs.
+
+explorer uses the initial exec model of thread-local data, so its build
+for Linux on x86_64 does not load on Windows and on an Intel Mac
+("Precompiled NIF libraries of Linux", below).
 
 The limits:
 
@@ -893,12 +895,43 @@ any code of the library runs (`so_raw_scan()` of
     `FIONREAD`, `FIONBIO` and `TIOCGWINSZ`.
   - Other calls: `getrandom`, `clock_gettime`, `getpid`, `gettid`,
     `getuid`, `geteuid`, `getgid`, `getegid`, `getcwd` and `sched_yield`.
+  - epoll and eventfd: `epoll_create1`, `epoll_ctl`, `epoll_wait`,
+    `epoll_pwait` with no mask of signals, and `eventfd2`, as the
+    functions of glibc ("epoll and eventfd on kqueue", below).
   - `statx` gives `-ENOSYS` (rustix then uses `newfstatat`), the calls
     of extended attributes give `-EOPNOTSUPP`, and `renameat2` with a
     flag gives `-EINVAL`.
 - Each other call gives `-ENOSYS`: the library gets an error, and never
   a wrong system call of the host. The settings of a terminal (`TCGETS`),
-  the memory (`mmap`), the sockets and epoll are not done yet.
+  the memory (`mmap`) and the sockets are not done yet.
+
+### epoll and eventfd on kqueue
+
+On x86_64 on FreeBSD, NetBSD, OpenBSD and macOS, `epoll_create1()`,
+`epoll_ctl()`, `epoll_wait()` and `eventfd()` of a library of Linux use
+kqueue (`bcn_kq_*` of `c_src/cosmo/beam_com_nif_glibc.c`), for the
+functions of glibc and for the raw system calls:
+
+- An epoll fd is a kqueue. `EPOLLIN` (and `EPOLLPRI` and `EPOLLRDHUP`)
+  is the filter `EVFILT_READ`, and `EPOLLOUT` is `EVFILT_WRITE`.
+  `EPOLLET` is `EV_CLEAR`, as mio uses it on the BSD systems, and
+  `EPOLLONESHOT` is `EV_ONESHOT`. The data of the event is the `udata`
+  of each filter. `EV_EOF` of `EVFILT_READ` is `EPOLLRDHUP`, `EV_EOF` of
+  `EVFILT_WRITE` is `EPOLLHUP`, and `EV_EOF` with an error is
+  `EPOLLERR`.
+- The loader writes the `struct kevent` of each system: FreeBSD (64
+  bytes), OpenBSD and macOS (32 bytes), and NetBSD 11 (`__kevent100`, 72
+  bytes, with `__kevent50` before NetBSD 11).
+- An eventfd is a FIFO that is open for read and write. mio writes 1 to
+  wake its driver, and reads only when a write gives `EAGAIN`, so the
+  value that a read gives does not matter to it. `EFD_SEMAPHORE` is not
+  supported.
+- `epoll_pwait()` with a mask of signals gives `ENOSYS`.
+
+`ep()` and `ep_raw()` of `tests/cosmo/so_probe.c` use epoll and eventfd
+as mio does, through glibc and with raw system calls: events that come
+once, a wake from another thread, a socket, the close of the peer, and
+`EPOLL_CTL_DEL`.
 - The decoder reads only the functions with the bytes `0f 05`. The load
   of the build of wasmex (68 MB) takes approximately 0.05 s more. For
   explorer, typst and wasmex, the loader finds the same count of calls
