@@ -293,7 +293,7 @@ them.
 
 The directory `lib/beam_com/priv/nifs/APP-VSN` of the zip of `beam.com`
 holds files of the priv directory of the package `APP` of version
-`VSN`: a NIF library in WebAssembly (lazy_html), or native NIF objects.
+`VSN`: a NIF library in WebAssembly, or native NIF objects.
 For example, `nifs/vix-0.44.0/vix.x86_64.o` and
 `nifs/rusty_csv-0.5.0/native/librustycsv.x86_64.o`. A release of
 `beam.com` has the native NIF objects of picosat_elixir 0.2.3 (the build
@@ -411,10 +411,10 @@ job or a `mix release` that starts with no build path needs no step.
 
 With no `beam.com`, each package gets its NIF as in any project:
 
-- vix and lazy_html: `elixir_make` gets the precompiled NIF of the
-  release of the package for the system, with its checksum (vix also
-  gets libvips). `beam.com` adds these packages to the env
-  `force_build` of `elixir_make` only in its own VM.
+- vix: `elixir_make` gets the precompiled NIF of the release of the
+  package for the system, with its checksum, and libvips. `beam.com`
+  adds a package with NIF files to the env `force_build` of
+  `elixir_make` only in its own VM.
 - rusty_csv and ex_pdfium: `rustler_precompiled` gets the precompiled
   NIF, or Rustler compiles the crate with `cargo`.
 - A package with a NIF that is linked into `beam.com` (exqlite,
@@ -1020,24 +1020,25 @@ On macOS with Apple silicon, the AOT code runs from memory with
 
 ## C++ (lazy_html)
 
-[lazy_html](https://hex.pm/packages/lazy_html) 0.1.16 (the HTML parser
-of `Phoenix.LiveViewTest`, a C++ NIF with fine and lexbor) works as a
-NIF library in WebAssembly. The 93 tests of lazy_html 0.1.13 passed with
-the `.wasm` file and with the AOT file, also `render_component/3` and
-`live_isolated/2` of LiveViewTest. CI runs the tests of
-`examples/phoenix_demo` (LiveViewTest) with lazy_html 0.1.16.
+[lazy_html](https://hex.pm/packages/lazy_html) (the HTML parser of
+`Phoenix.LiveViewTest`, a C++ NIF with fine and lexbor) uses its
+precompiled NIF library, as vix does: `beam.com` has no build of it. The
+build of Linux needs `libstdc++.so.6`, and the loader takes the one of
+`beam.com` (`nif/CPU/`). On Apple silicon, the build of macOS needs
+`libc++`, so dyld loads it. `beam.com DIR -o app.com` puts the builds of
+the three platforms into the program, and `mix test` with `beam.com
+mix` gets the build of the computer, as elixir_make does. CI runs the
+tests of `examples/phoenix_demo` (LiveViewTest) with lazy_html 0.1.16.
 
-`beam.com` has this library: a Mix project with `{:lazy_html,
-"0.1.16"}` gets it, with no C++ compiler and no download. The tools of
-Elixir (`mix.com`, `iex.com`) make elixir_make build lazy_html with
-make (the env `force_build` of elixir_make), and the make of `beam.com`
-copies `liblazy_html.wasm` and its AOT files into the priv directory of
-the package. `beam.com PROJECT -o app.com` puts the same files into the
-program. A program with another version of lazy_html gets an error that
-names the version of `beam.com`. The files add about 3.6 MB (1.0 MB
-compressed) to `beam.com`, and nothing to a program without lazy_html.
-[`scripts/lazy_html.sh`](../scripts/lazy_html.sh) builds them again
-(`priv/nifs/lazy_html-0.1.16/`).
+Before, `beam.com` had lazy_html 0.1.16 as a NIF library in WebAssembly,
+with its AOT files (3.6 MB, 1.0 MB compressed). The native build is
+faster (the table below), and needs no files in `beam.com`.
+
+The runtime of the edge runs only a NIF library in WebAssembly ("At the
+edge", below), so a program has no lazy_html there. lazy_html is a
+dependency of the tests of a Phoenix project, which do not run at the
+edge. To have lazy_html at the edge, build it as a NIF library in
+WebAssembly, as follows.
 
 wasm32-wasi links no C++ exceptions, so fine and lazy_html need a small
 change, which a flag turns on:
@@ -1060,7 +1061,8 @@ zig c++ -target wasm32-wasi -mexec-model=reactor -O3 -std=c++17 \
     c_src/lazy_html.cpp liblexbor.a -s -o priv/liblazy_html.wasm
 ```
 
-A document of 553 KB, the median of 15 calls:
+A document of 553 KB, the median of 15 calls, with lazy_html 0.1.13
+(the AOT file and the interpreter: the build in WebAssembly):
 
 | Step | Native NIF | AOT file | Interpreter |
 |---|---|---|---|
@@ -1074,9 +1076,9 @@ of lazy_html, 21,000 calls): 0.5 s with the AOT file, 110 ms with the
 native NIF. The calls into one library run one at a time.
 
 `from_tree` of a tree with a depth of 20,000: 51 ms with the AOT file and
-the two patches of fine, 14.7 s with the native NIF of the hex package.
-All the tests of lazy_html (and of the bridge) take 3.5 s with the AOT
-file.
+the two patches of fine, 14.7 s with the native NIF of the hex package
+0.1.13. All the tests of lazy_html (and of the bridge) take 3.5 s with
+the AOT file.
 
 ## Rust (rustler)
 

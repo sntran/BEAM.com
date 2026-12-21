@@ -43,8 +43,8 @@ defmodule PhoenixDemo.MixProject do
   # Type `mix help deps` for examples and options.
   defp deps do
     [
-      # beam.com links the NIFs of bcrypt_elixir 4.0.0 and exqlite 0.43.0,
-      # and holds the NIF files of lazy_html 0.1.16. Keep these versions.
+      # beam.com links the NIFs of bcrypt_elixir 4.0.0 and exqlite 0.43.0.
+      # Keep these versions. lazy_html uses its precompiled NIF library.
       {:bcrypt_elixir, "4.0.0"},
       {:exqlite, "0.43.0"},
       {:phoenix, github: "phoenixframework/phoenix", override: true},

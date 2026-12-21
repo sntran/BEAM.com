@@ -127,9 +127,10 @@ defmodule BeamComMakeTest do
     end
   end
 
-  # lazy_html: a NIF library in WebAssembly in beam.com, with its files in
-  # priv/nifs/lazy_html-0.1.13. vix: native NIF objects, in two versions.
-  # rusty_csv: an object in the subdirectory native/.
+  # A fake priv/nifs of beam.com. lazy_html: a NIF library in
+  # WebAssembly, with its files in priv/nifs/lazy_html-0.1.13. vix: native
+  # NIF objects, in two versions. rusty_csv: an object in the subdirectory
+  # native/.
   describe "nif_files_test_" do
     setup %{tmp_dir: tmp_dir} do
       dir = String.to_charlist(tmp_dir)
@@ -278,13 +279,14 @@ defmodule BeamComMakeTest do
       assert [] == :beam_com_make.file_nifs(:filename.join(ctx.dir, ~c"none"))
     end
 
-    # The files of priv/nifs of this repository.
+    # This repository has no priv/nifs: the step bundle of
+    # scripts/steps.sh adds the native NIF objects of HEX_FILE_NIFS, and
+    # its step test checks them in the zip. beam.com has no lazy_html: the
+    # package uses its precompiled NIF library.
     test "nif_files/2 and file_nifs/0: the files of beam.com" do
-      names = for {name, _} <- :beam_com_make.nif_files(:lazy_html, ~c"0.1.16"), do: name
-      assert ~w(liblazy_html.aarch64.aot liblazy_html.wasm liblazy_html.x86_64.aot)c == names
-      assert [] == :beam_com_make.nif_files(:lazy_html, ~c"0.1.13")
+      assert [] == :beam_com_make.nif_files(:lazy_html, ~c"0.1.16")
       assert [] == :beam_com_make.nif_files(:other, ~c"0.1.16")
-      assert {:lazy_html, ~c"0.1.16"} in :beam_com_make.file_nifs()
+      refute List.keymember?(:beam_com_make.file_nifs(), :lazy_html, 0)
       assert :beam_com_make.priv() == :filename.join(:code.lib_dir(:beam_com), ~c"priv")
     end
 
@@ -318,7 +320,6 @@ defmodule BeamComMakeTest do
         :ok = :beam_com_make.force_build()
         {:ok, list} = :application.get_env(:elixir_make, :force_build)
         assert list[:vix] == true
-        assert list[:lazy_html] == true
       after
         :application.unset_env(:elixir_make, :force_build)
 

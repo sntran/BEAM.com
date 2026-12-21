@@ -2285,10 +2285,8 @@ step_bundle() {
         -e "s/{nifs, \[\]}/{nifs, [$nifs]}/" \
         "$ROOT/src/beam_com/beam_com.app.src" \
         > "$STAGE/lib/beam_com/ebin/beam_com.app"
-    # The NIF libraries in WebAssembly of Elixir packages
-    # (scripts/lazy_html.sh), which beam_com_make copies.
+    # The NIF files of Hex packages, which beam_com_make copies.
     mkdir -p "$STAGE/lib/beam_com/priv"
-    cp -R "$ROOT/priv/nifs" "$STAGE/lib/beam_com/priv/"
     stage_file_nifs
     # The warning of --allow-net=*.DOMAIN (beam_com_build:net_shared/2).
     cp "$ROOT/priv/public_suffix_list.dat" "$STAGE/lib/beam_com/priv/"

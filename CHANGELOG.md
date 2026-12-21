@@ -116,6 +116,11 @@ notes of its release.
   a thread that the dylib starts gets a thread pointer of Cosmopolitan at
   its first call of beam.com. The build needs `clang` and `ld64.lld` for
   the helper. See "dyld on Apple silicon" in `docs/NIFS.md`.
+- beam.com has no build of lazy_html. A project with lazy_html (the HTML
+  parser of LiveViewTest) uses its precompiled NIF library of C++, with
+  the libstdc++ of beam.com, or dyld on Apple silicon. beam.com is
+  1.0 MB smaller. The edge has no lazy_html: it runs only NIF libraries
+  in WebAssembly. See "C++ (lazy_html)" in `docs/NIFS.md`.
 - A program of `beam.com DIR -o FILE` runs on each system, wherever it
   is made. It has three builds of each precompiled NIF: Linux on x86_64
   (for each system on x86_64), Linux on aarch64 (Linux and Windows) and

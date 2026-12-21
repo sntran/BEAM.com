@@ -85,9 +85,10 @@ a report to rustler.
 
 ## fine and lazy_html (`patches/fine/`, `patches/lazy_html/`)
 
-The build of BEAM.com does not use them. They are for users who build
-lazy_html as a NIF library in WebAssembly ([`docs/NIFS.md`](../docs/NIFS.md),
-"C++"), and for a report to fine.
+The build of BEAM.com does not use them, and `beam.com` has no build of
+lazy_html. They are for users who build lazy_html as a NIF library in
+WebAssembly, for the edge ([`docs/NIFS.md`](../docs/NIFS.md), "C++"), and
+for a report to fine.
 
 | Patch | File | What it does | Items |
 |---|---|---|---|
