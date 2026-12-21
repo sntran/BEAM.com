@@ -140,6 +140,9 @@ notes of its release.
     resvg and wasmex).
   - The check counts a package whose NIF does not load as a failure,
     not as a package that the project does not have.
+- On FreeBSD, NetBSD and OpenBSD, a NIF library of Linux for x86_64 can
+  use the initial exec model of thread-local data (`R_X86_64_TPOFF64`):
+  explorer works there. Before, it loaded only on Linux.
 - FreeBSD on arm64 runs the arm64 half of beam.com with its Linux layer
   (`kldload linux64` and `sysctl kern.elf64.fallback_brand=3`). CI runs
   some checks in a VM of FreeBSD 15.1 for aarch64

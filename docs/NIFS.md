@@ -101,7 +101,7 @@ program with no dyld, and the loader of dylibs gives a dylib only
 `libSystem` and `libiconv`. So on an Intel Mac, `beam.com` gets the
 builds of Linux for x86_64, and loads them as on the other systems on
 x86_64. A build of Linux that uses the initial exec model of
-thread-local data loads only on Linux (below).
+thread-local data does not load on an Intel Mac (below).
 
 ### One program for each platform
 
@@ -162,9 +162,10 @@ gives the line of each package. The results:
 - macOS on Apple silicon, with the builds for macOS: 16 of 16. dyld
   loads the six builds of Rust that need names of libSystem that the
   loader of beam.com does not have ("dyld on Apple silicon", below).
-- Windows on x64, FreeBSD, NetBSD, OpenBSD and an Intel Mac, with the
-  builds of Linux for x86_64: 14 of 16. explorer and wasmex do not work
-  (below).
+- FreeBSD, NetBSD and OpenBSD, with the builds of Linux for x86_64: 15
+  of 16. wasmex does not work (below).
+- Windows on x64 and an Intel Mac, with the builds of Linux for x86_64:
+  14 of 16. explorer and wasmex do not work (below).
 - Windows on arm64, with the builds of Linux for aarch64: 15 of 16.
   wasmex does not work.
 
@@ -188,8 +189,8 @@ wasmex starts a runtime of Tokio, whose I/O driver needs `epoll` and
 library gets these system calls of the kernel. On the other systems,
 they fail with `ENOSYS`, and the call of wasmex gives an error
 (`nif_panicked`). explorer uses the initial exec model of thread-local
-data, so its build for Linux on x86_64 loads only on Linux ("Precompiled
-NIF libraries of Linux", below).
+data, so its build for Linux on x86_64 does not load on Windows and on
+an Intel Mac ("Precompiled NIF libraries of Linux", below).
 
 The limits:
 
@@ -774,11 +775,16 @@ The limits:
   `IRELATIVE`. A name of the type `STT_GNU_IFUNC` that another library
   gives does not load.
 - On x86_64, the initial exec model of thread-local data (`TPOFF64`,
-  for example in mimalloc) loads only on Linux. Its code reads the data
-  at `%fs` plus an offset. On Linux, the `%fs` of each thread of
-  `pthread_create()` is the thread pointer of Cosmopolitan, and the loader
-  gives the main thread that value when the load runs there. Cosmopolitan
-  keeps other values in `%fs` on the other systems.
+  for example in mimalloc) loads on Linux, FreeBSD, NetBSD and OpenBSD.
+  Its code reads the data at `%fs` plus an offset from the thread
+  pointer of Cosmopolitan:
+  - On Linux and FreeBSD, the `%fs` of each thread of `pthread_create()`
+    is that pointer. The loader gives the main thread that value when the
+    load runs there (`arch_prctl()` on Linux, `sysarch()` on FreeBSD).
+  - On OpenBSD and NetBSD, Cosmopolitan keeps the pointer in `%fs` of
+    each thread.
+  - On Windows and macOS, a program cannot set `%fs`, so the model does
+    not load there.
 - `rustler_precompiled` and `elixir_make` get the file of the system of
   the computer: they read `erlang:system_info(system_architecture)` (O28
   of [`UPSTREAM.md`](UPSTREAM.md)). On Linux and on Windows, that is the
