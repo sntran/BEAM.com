@@ -832,18 +832,16 @@ if [ -d examples ]; then
     # shows the line of each package, and then the count.
     #
     # The results of each system (docs/NIFS.md, "Popular packages"): on
-    # Linux and on Apple silicon, the 16 packages work. On the other
-    # systems with the builds of Linux for x86_64, wasmex (epoll, eventfd
-    # and membarrier of Linux) does not run. On an Intel Mac, explorer
-    # (the initial exec model of thread-local data) does not load. The
-    # other systems show only the count.
+    # Linux, on Apple silicon and on the BSD systems, the 16 packages
+    # work. On an Intel Mac, explorer (the initial exec model of
+    # thread-local data) does not load. The other systems show only the
+    # count.
     case $os-$(uname -m) in
-    linux-*|darwin-arm64) top_want='^nif_top_check: 16 of 16 work$' ;;
-    freebsd-amd64|netbsd-amd64|openbsd-amd64)
-        top_want='^nif_top_check: explorer: ok$@@^nif_top_check: wasmex: failed@@^nif_top_check: 15 of 16 work$'
+    linux-*|darwin-arm64|freebsd-amd64|netbsd-amd64|openbsd-amd64)
+        top_want='^nif_top_check: 16 of 16 work$'
         ;;
     darwin-x86_64)
-        top_want='^nif_top_check: explorer: failed@@^nif_top_check: wasmex: failed@@^nif_top_check: 14 of 16 work$'
+        top_want='^nif_top_check: explorer: failed@@^nif_top_check: wasmex: ok$@@^nif_top_check: 15 of 16 work$'
         ;;
     *) top_want='^nif_top_check: [0-9]* of 16 work$' ;;
     esac
