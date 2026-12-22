@@ -8,6 +8,7 @@ defmodule BeamComMakeTest do
   """
   use ExUnit.Case, async: false
   use ExUnitProperties
+  import ExUnit.CaptureIO
 
   @moduletag :tmp_dir
 
@@ -102,6 +103,42 @@ defmodule BeamComMakeTest do
                ~c"bcrypt_elixir 4.0.0 (which it always uses). Use bcrypt_elixir " ++
                ~c"4.0.0 or 3.3.2 (in the deps of mix.exs: {:bcrypt_elixir, \"4.0.0\"})" ==
                run.(~c"3.3.1")
+    end
+
+    test "another package: the C compiler in beam.com, else the make of PATH", ctx do
+      %{dir: dir, other: other} = ctx
+      path = System.get_env("PATH")
+      on_exit(fn -> System.put_env("PATH", path) end)
+
+      run = fn result ->
+        cc = fn app, cwd, args, app_path ->
+          send(self(), {app, cwd, args, app_path})
+          result
+        end
+
+        env = %{cwd: other, app_path: ~c"/p/lib/lz9", nifs: @linked_nifs, cc: cc, make: ~c""}
+        :beam_com_make.run([~c"all"], env)
+      end
+
+      assert :ok == run.(:ok)
+      assert_received {:lz9, ^other, [~c"all"], ~c"/p/lib/lz9"}
+
+      # A make in PATH.
+      make = Path.join(dir, "make")
+      File.write!(make, "")
+      File.chmod!(make, 0o755)
+      System.put_env("PATH", List.to_string(dir))
+
+      assert capture_io(fn ->
+               assert {:make, String.to_charlist(make), [~c"all"]} == run.({:error, "x.c:1: no"})
+             end) ==
+               "beam.com: make: the C code of lz9, with the compiler in beam.com: x.c:1: no. " <>
+                 "The make of PATH runs.\n"
+
+      File.rm!(make)
+
+      assert ~c"the C code of lz9, with the compiler in beam.com: x.c:1: no (and there is no " ++
+               ~c"make in PATH)" == error_text(fn -> run.({:error, "x.c:1: no"}) end)
     end
 
     test "another package: the make of PATH, else an error", %{dir: dir, other: other} do

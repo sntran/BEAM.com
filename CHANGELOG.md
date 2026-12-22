@@ -7,12 +7,15 @@ notes of its release.
 
 - `beam.com` compiles the C code of NIFs itself, for x86_64 and aarch64,
   with no compiler on the computer: `port_specs` of `rebar.config` (the
-  plugin `pc`, for example jiffy and b64fast), and the `c_src/*.c` files
-  of a project with no build file. There is no new command: `beam.com
-  DIR`, `beam.com DIR -o FILE` and `beam.com mix compile` do it. A program
-  of `-o` has the libraries of both CPUs and runs on each system. The
-  compiler is TinyCC, about 1.5 MB in `beam.com`, and not in a program.
-  It takes C, not C++, and its code is slower than the code of GCC.
+  plugin `pc`, for example jiffy and b64fast), a `Makefile` of
+  `elixir_make` or of a hook of rebar3 (for example brotli, lz4 and
+  cmark; not on Windows), and the `c_src/*.c` files of a project with no
+  build file. There is no new command: `beam.com DIR`,
+  `beam.com DIR -o FILE` and `beam.com mix compile` do it. A program of
+  `-o` has the libraries of both CPUs and runs on each system. The
+  compiler is TinyCC, and the make is GNU Make: about 2.4 MB in
+  `beam.com`, and not in a program. The compiler takes C, not C++, and
+  its code is slower than the code of GCC.
   `BEAM_COM_CC=0` turns it off. See "C code of a project" in
   `docs/NIFS.md`.
 - `erlang:load_nif/2` loads a precompiled NIF library of Linux: the

@@ -304,6 +304,8 @@ extern int epmd_main(int argc, char **argv);
 extern int beam_com_inotifywait_main(int argc, char **argv);
 extern int beam_com_mac_listener_main(int argc, char **argv);
 extern int beam_com_ssh_agent_main(int argc, char **argv);
+extern const char *const beam_com_cc_names[];
+extern int beam_com_cc_main(const char *name, int argc, char **argv);
 extern int beam_com_sha1dc_main(int argc, char **argv);
 
 struct arglist {
@@ -1585,6 +1587,27 @@ static char *cache_program_in(const char *sub, const char *name)
 static char *cache_program(const char *name)
 {
     return cache_program_in("", name);
+}
+
+/*
+ * cc_links: the directory for the start of PATH of a build with a Makefile
+ * (c_src/cosmo/beam_com_cc.c), in the cache of BEAM.com: bin/cc, with the
+ * names of the tools. Prints its path.
+ */
+static int cc_links(void)
+{
+    char *link = NULL;
+    size_t i;
+
+    for (i = 0; beam_com_cc_names[i]; i++)
+        if (!(link = cache_program_in("/cc", beam_com_cc_names[i]))) {
+            fprintf(stderr, "beam.com: no directory for the tools of make: %s\n",
+                    strerror(errno));
+            return 1;
+        }
+    *strrchr(link, '/') = '\0';
+    puts(link);
+    return fflush(stdout) == 0 ? 0 : 1;
 }
 
 /*
@@ -2926,6 +2949,13 @@ void beam_com_main(int *argcp, char ***argvp)
      * "git_sha1dc", and "git_sha1dc" starts with no other helper name. */
     if (starts_with(name, "git_sha1dc"))
         exit(beam_com_sha1dc_main(argc, argv));
+
+    /* The tools of a build with a Makefile (c_src/cosmo/beam_com_cc.c), and
+     * the directory with their names, for beam_com_cc_make.erl. */
+    if ((i = beam_com_cc_main(name, argc, argv)) != -1)
+        exit(i);
+    if (strcmp(name, "cc_links") == 0)
+        exit(cc_links());
 
     /* make: the program that make_link() makes, for elixir_make. It runs
      * beam_com_make (the commands of beam.com, below). */

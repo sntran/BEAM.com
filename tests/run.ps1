@@ -453,6 +453,11 @@ if (Test-Path "examples") {
     if ((Test-Path (Join-Path $Dir "c_src_check.com")) -or (Skip "c_src_check.com: not in $Dir")) {
         Check "c_src_check.com" $csrc @()
     }
+    # C code with a Makefile: only the program from the job build. On
+    # Windows, beam.com runs no Makefile (docs/NIFS.md).
+    if ((Test-Path (Join-Path $Dir "c_make_check.com")) -or (Skip "c_make_check.com: not in $Dir")) {
+        Check "c_make_check.com" '(?m)^c_make_check: the Makefile of the project: ok@@(?m)^c_make_check: brotli: ok@@(?m)^c_make_check: lz4: ok@@(?m)^c_make_check: cmark: ok@@(?m)^c_make_check: sha3: ok@@(?m)^c_make_check: ok' @()
+    }
     # A Mix project that Mix itself builds (config/runtime.exs), with
     # tiktoken (which needs the package rustler), ex_ratatui and esqlite.
     # No pattern for the line "Mix gets the deps" (see tests/run.sh).

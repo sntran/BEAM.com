@@ -84,9 +84,9 @@ gets its NIF in one of these ways, with no custom build of `beam.com`:
   `TARGET_ARCH`, `TARGET_OS=linux` and `TARGET_ABI=gnu`, and the
   packages get the shared object of Linux for x86_64. A value that you
   give to one of these variables stays.
-- The C code of the package, when its `rebar.config` has `port_specs`
-  (jiffy, b64fast): `beam.com` compiles it ("C code of a project",
-  below).
+- The C code of the package, with `port_specs` in `rebar.config` (jiffy,
+  b64fast) or with a `Makefile` (brotli, lz4, cmark): `beam.com` compiles
+  it ("C code of a project", below).
 
 `tests/programs/nif_deps_check` is a Mix project with eight such
 packages. CI runs it on each system:
@@ -239,31 +239,34 @@ Three packages need more than the functions of a C library:
 The limits:
 
 - A package of Rustler with no rustler_precompiled, or of elixir_make
-  with no precompiler, needs a compiler of the system. The compiler in
-  `beam.com` takes C code with `port_specs` or with no build file, and
-  not a `Makefile` or a crate of Rust ("C code of a project", below): the compilation of a crate of Rustler stops with
+  with no precompiler and with C++ code, needs a compiler of the system.
+  `beam.com` compiles C code, also with a `Makefile`, and not a crate of
+  Rust ("C code of a project", below): the compilation of a crate of Rustler stops with
   an error (`BEAM_COM_UNLINKED_NIFS=stub` compiles the module with no
   NIF).
 
 ## C code of a project
 
 A project with C code needs no compiler on the computer. `beam.com` has
-one in its zip, TinyCC, with the headers of C and `erl_nif.h`. There is
-no command for it: `beam.com DIR`, `beam.com DIR -o OUTPUT` and
-`beam.com mix compile` compile the C code of the project and of its deps
-(`src/beam_com/beam_com_cc.erl`).
+one in its zip, TinyCC, with the headers of C and `erl_nif.h`, and it has
+GNU Make. There is no command for them: `beam.com DIR`,
+`beam.com DIR -o OUTPUT` and `beam.com mix compile` compile the C code of
+the project and of its deps (`src/beam_com/beam_com_cc.erl`).
 
 The C code is one of these:
 
 1. `port_specs` of `rebar.config`, the option of the plugin `pc` of
    rebar3. It names the files of each library, and `port_env` gives the
    flags. `beam.com` uses the entries for Linux.
-2. The folder `c_src/`, when the project has no `port_specs` and no build
+2. A `Makefile` ("A Makefile", below): the compiler `elixir_make` of
+   `mix.exs`, or a hook of `rebar.config` that only runs make, such as
+   `{pre_hooks, [{"linux", compile, "make -C c_src"}]}`.
+3. The folder `c_src/`, when the project has none of these and no build
    file (`Makefile`, `CMakeLists.txt`, `configure` and others). Each file
    `c_src/NAME.c` with `ERL_NIF_INIT` makes the library `priv/NAME`. Each
    other `.c` file of the folder is a part of each library.
 
-For example, this project needs nothing else:
+For example, this project of the third form needs nothing else:
 
 ```
 mix.exs               or rebar.config
@@ -300,8 +303,6 @@ The limits:
 - The code is slower than the code of GCC, because TinyCC does not
   optimize. Measured on x86_64: 1.5 times the time for a hash of bcrypt,
   2 times for SQLite, and 5.6 times for Argon2.
-- `beam.com` does not run a `Makefile`. A package with a `Makefile` needs
-  a precompiled library, or `make` and a compiler of the system.
 - `rebar.config.script` counts only with `beam.com mix`: the builder of
   `beam.com DIR` does not run it.
 
@@ -311,14 +312,60 @@ package, the CPU and the first error, and the NIF then does not load.
 `BEAM_COM_CC=0` turns the compiler off, for example when you compile the
 C code yourself.
 
-`tests/programs/c_src_check` is a project with C code, jiffy and b64fast.
-CI runs it on each system. CI also makes the program of `-o` one time, on
-Linux for x86_64, and runs it on each system.
+`tests/programs/c_src_check` is a project with C code, jiffy and b64fast,
+and `tests/programs/c_make_check` is one with Makefiles: its own, and the
+ones of brotli, lz4, cmark and sha3. CI runs them on each system
+(`c_make_check` not on Windows). CI also makes the programs of `-o` one
+time, on Linux for x86_64 with no compiler and no make in `PATH`, and
+runs them on each system, also on Windows.
 
 The compiler is the commit of `scripts/tcc_pins.sh` with the patches of
-`patches/tinycc`, built by `scripts/tcc.sh` with `cosmocc`. It adds about
-1.5 MB to `beam.com`. A program of `-o` does not have it. A build of
-`beam.com` with `TINYCC=0` leaves it out.
+`patches/tinycc`, built by `scripts/tcc.sh` with `cosmocc`. The make is
+the one of `cosmocc`. They add about 2.4 MB to `beam.com`. A program of
+`-o` does not have them. A build of `beam.com` with `TINYCC=0` leaves
+them out.
+
+### A Makefile
+
+The Makefile of a package does not change. `beam.com` runs it with the
+make in its zip, and with a folder at the start of `PATH` that has these
+tools (`c_src/cosmo/beam_com_cc.c`):
+
+| Name | What it does |
+| --- | --- |
+| `make`, `gmake` | GNU Make 4.4.1 |
+| `cc`, `gcc`, `clang`, `c99` | the compiler in `beam.com`, with no options for a linker |
+| `ar`, `ranlib`, `strip` | the archives of the compiler |
+| `uname` | `Linux` and the CPU of the code, so a Makefile takes its flags for Linux on each system |
+| `erl` | the emulator of `beam.com` |
+| `c++`, `g++`, `clang++`, `cargo`, `cmake` | an error: `beam.com` does not have them |
+
+`CC`, `AR` and the other variables of make have these names, and the
+variables of `elixir_make` (`MIX_APP_PATH`, `ERTS_INCLUDE_DIR` and
+others) and `make_env` have their usual values. `sh`, `mkdir`, `cp` and
+the other programs of the recipes are the ones of the system.
+
+make runs in a copy of the package, one for each CPU
+(`src/beam_com/beam_com_cc_make.erl`), so the source does not change. With
+`beam.com mix`, the copies stay in `_build/ENV/beam_com_cc/`, and make
+compiles only what changed. Each shared object that the Makefile writes
+into `priv/` or into `$(MIX_APP_PATH)/priv` becomes `priv/NAME.ARCH.so`.
+
+The limits:
+
+- Windows has no `sh`, `mkdir` and `cp`, so `beam.com` runs no Makefile
+  there. A program that you make on another system has the libraries and
+  runs on Windows.
+- The compiler makes libraries, not programs. A package that also makes a
+  program for a port gets its NIF, with a warning.
+- In a dep, `beam.com DIR` does not run the aliases of `mix.exs`. A
+  project with `elixir_make` in its own `mix.exs`, and each project of
+  `beam.com mix`, uses Mix itself.
+- For a package of `elixir_make` with a precompiled library, that library
+  comes first.
+
+When the Makefile does not work with these tools, `beam.com mix` runs the
+`make` of the system, as Mix does. Its library is for this computer only.
 
 ## Native NIF objects
 

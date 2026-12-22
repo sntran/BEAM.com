@@ -128,6 +128,17 @@ beam.com contains it; a custom build with TINYCC=0 does not have it)
   program: libtcc1.c and atomic.S have the GNU GPL with an exception for
   the link, and lib-arm64.c has a permission for each use.
 
+GNU Make 4.4.1 with the changes of Cosmopolitan (the make of the C code
+of NIFs, lib/beam_com/priv/cc/make; only beam.com contains it; a custom
+build with TINYCC=0 does not have it)
+  Copyright 1988-2023 Free Software Foundation, Inc.
+  GNU General Public License 3.0 or later (licenses/gpl-3.0.txt).
+  The program is bin/make of cosmocc 4.0.2-patched.9, without changes. Its
+  source is the folder third_party/make of sntran/cosmopolitan at the tag
+  4.0.2-patched.9: the source code of that release has it.
+  https://github.com/sntran/cosmopolitan/releases/tag/4.0.2-patched.9
+  https://www.gnu.org/software/make/
+
 The WebAssembly runtime (beam.wasm and beam.mjs in the zip, for
 --target wasm32)
   Erlang/OTP 29.2 and OpenSSL 4.0.4, as above, compiled with

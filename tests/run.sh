@@ -845,6 +845,19 @@ if [ -d examples ]; then
         net_check beam.com "$c_src_want" tests/programs/c_src_check --main c_src_check
         [ ! -f "$dir/c_src_check.com" ] || check c_src_check.com "$c_src_want"
     fi
+    # The same for C code with a Makefile: the project uses elixir_make,
+    # and its packages use elixir_make or a hook of rebar3. The make and
+    # the compiler come from beam.com, and sh, mkdir and cp from the system.
+    c_make_want='^c_make_check: the Makefile of the project: ok$@@^c_make_check: brotli: ok$@@^c_make_check: lz4: ok$@@^c_make_check: cmark: ok$@@^c_make_check: sha3: ok$@@^c_make_check: ok$'
+    if [ -n "$nif_deps" ]; then
+        limit_saved=$limit
+        limit=600
+        net_check beam.com "beam.com: compiled the C code of c_make_check: greet_nif\\.@@$c_make_want" \
+            tests/programs/c_make_check
+        limit=$limit_saved
+        rm -rf tests/programs/c_make_check/_build tests/programs/c_make_check/deps
+        [ ! -f "$dir/c_make_check.com" ] || check c_make_check.com "$c_make_want"
+    fi
     # A Mix project that Mix itself builds (config/runtime.exs), with
     # tiktoken (which needs the package rustler), ex_ratatui and esqlite
     # (tests/programs/nif_release_check). The run also makes the release.

@@ -611,6 +611,15 @@ defmodule BeamComMixTest do
       assert without_pc == :beam_com_mix.rebar_config(:esqlite, config)
       # beam.com compiles the C code of port_specs itself (beam_com_cc).
       assert without_pc == :beam_com_mix.rebar_config(:other, config)
+      # The same for a hook that runs make.
+      hooks = [
+        pre_hooks: [{~c"linux", :compile, ~c"make -C c_src"}, {:compile, ~c"echo"}],
+        post_hooks: [{:clean, ~c"make clean"}, {:eunit, ~c"make test"}]
+      ]
+
+      assert [pre_hooks: [{:compile, ~c"echo"}], post_hooks: [{:eunit, ~c"make test"}]] ==
+               :beam_com_mix.rebar_config(:other, hooks)
+
       # C++ code stays the work of pc.
       cpp = Keyword.put(config, :port_specs, [{~c"priv/x.so", [~c"c_src/x.cc"]}])
       assert cpp == :beam_com_mix.rebar_config(:other, cpp)

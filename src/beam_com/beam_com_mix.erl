@@ -435,7 +435,7 @@ start_hook(Priv) ->
     persistent_term:put({?MODULE, priv}, Priv),
     persistent_term:put({?MODULE, linked}, linked_apps()),
     [{module, M} = code:ensure_loaded(M)
-     || M <- [?MODULE, beam_com, beam_com_cc, beam_com_make, beam_com_rustler]],
+     || M <- [?MODULE, beam_com, beam_com_cc, beam_com_cc_make, beam_com_make, beam_com_rustler]],
     ok.
 
 %% The packages whose NIF is linked into beam.com.
@@ -473,13 +473,11 @@ compiled() ->
 %% The C code of the deps and of the project (beam_com_cc): the libraries
 %% go into the priv directory of each application in the build path, where
 %% the plugin pc of rebar3 puts them too. Mix compiles a dep of rebar3 in
-%% rebar_config/2, so the project can call its NIF when it compiles. That
-%% dep needs no second look after the same compile.
+%% rebar_config/2, so the project can call its NIF when it compiles.
 c_code(Build) ->
     App = proplists:get_value(app, 'Elixir.Mix.Project':config()),
     {ok, Cwd} = file:get_cwd(),
-    [c_dep(A, #{dep => true})
-     || {A, _Vsn} <- build_apps(Build), A =/= App, not persistent_term:erase({?MODULE, c_dep, A})],
+    [c_dep(A, #{dep => true, again => true}) || {A, _Vsn} <- build_apps(Build), A =/= App],
     is_atom(App) andalso App =/= undefined andalso App =/= nil andalso
         beam_com_cc:write(App, Cwd, c_priv(App), #{}),
     ok.
@@ -510,16 +508,21 @@ compiled(Env, ProjectFile, DepsPath, Write) ->
 %% such a package, the config has no pc. The same for C code that
 %% beam.com compiles itself (beam_com_cc:can_build/1, c_code/1).
 rebar_config(App, Config) ->
-    Build = beam_com_cc:can_build(Config),
-    case lists:member(App, persistent_term:get({?MODULE, linked}, [])) of
-        false when Build ->
-            c_dep(App, #{dep => true, config => Config}),
-            persistent_term:put({?MODULE, c_dep, App}, true),
-            no_pc_config(Config);
+    Linked = lists:member(App, persistent_term:get({?MODULE, linked}, [])),
+    case Linked orelse beam_com_cc:can_build(Config) of
         true ->
             no_pc_config(Config);
         false ->
-            Config
+            Config;
+        How ->
+            Status = c_dep(App, #{dep => true, config => Config}),
+            %% The Makefile did not work with the tools of beam.com: the
+            %% make of the computer runs, when there is one.
+            case How =:= make andalso Status =:= error
+                andalso os:find_executable("make") =/= false of
+                true -> Config;
+                false -> no_pc_config(Config)
+            end
     end.
 
 no_pc_config(Config) -> lists:append([no_pc(Entry) || Entry <- Config]).
@@ -528,6 +531,8 @@ no_pc({plugins, Plugins}) when is_list(Plugins) ->
     [{plugins, [P || P <- Plugins, P =/= pc, not (is_tuple(P) andalso element(1, P) =:= pc)]}];
 no_pc({provider_hooks, Hooks}) when is_list(Hooks) ->
     [{provider_hooks, [{When, [H || H <- L, not is_pc_hook(H)]} || {When, L} <- Hooks]}];
+no_pc({Key, Hooks}) when (Key =:= pre_hooks orelse Key =:= post_hooks), is_list(Hooks) ->
+    [{Key, [H || H <- Hooks, not is_make_hook(H)]}];
 no_pc({port_specs, _}) ->
     [];
 no_pc({port_env, _}) ->
@@ -541,6 +546,13 @@ no_pc(Entry) ->
 
 is_nif_file("priv/" ++ File) -> lists:member(filename:extension(File), [".so", ".dll"]);
 is_nif_file(_) -> false.
+
+%% A hook that compiles or cleans the C code (beam_com_cc:make_hook/1).
+is_make_hook(Hook) ->
+    case beam_com_cc:make_hook(Hook) of
+        {Provider, _} -> Provider =:= compile orelse Provider =:= clean;
+        none -> false
+    end.
 
 is_pc_hook({_Provider, {pc, _}}) -> true;
 is_pc_hook(_) -> false.

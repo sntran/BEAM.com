@@ -91,8 +91,8 @@
 #                    16.2.0-8ubuntu1cross1, GCC 16.2). For another
 #                    version, give LIBSTDCXX_AMD64_SHA256 and
 #                    LIBSTDCXX_ARM64_SHA256 too.
-#   TINYCC           0: leave out the C compiler of the C code of NIFs
-#                    (lib/beam_com/priv/cc/ in the zip, about 1.5 MB;
+#   TINYCC           0: leave out the C compiler and the make of the C code
+#                    of NIFs (lib/beam_com/priv/cc/ in the zip, about 2.4 MB;
 #                    docs/NIFS.md, "C code of a project"; default 1).
 #   WASM             1: link WebAssembly (WAMR) into beam.com, and put the
 #                    wasm application in the zip (default 1)
@@ -682,7 +682,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_nif_libc.h "$ROOT"/c_src/cosmo/beam_com_nif_cxx.h \
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
-       "$ROOT"/c_src/cosmo/beam_com_sock.h \
+       "$ROOT"/c_src/cosmo/beam_com_sock.h "$ROOT"/c_src/cosmo/beam_com_cc.c \
        "$ERL_TOP/erts/emulator/sys/unix/"
     # beam_com_nif_so.c includes the shims of the Rust objects of the
     # store as "../rust/cosmo_rust.c".
@@ -1950,7 +1950,7 @@ step_multicall() {
     objs="$objs $objdir/beam_com_watch.o $objdir/beam_com_agent.o $objdir/beam_com_net.o"
     objs="$objs $objdir/beam_com_fs.o $objdir/beam_com_pipe.o $objdir/beam_com_sha1dc.o"
     objs="$objs $objdir/beam_com_seatbelt.o $objdir/beam_com_nif.o $objdir/beam_com_nif_syms.o"
-    objs="$objs $objdir/beam_com_zipexec.o $objdir/beam_com_sock.o"
+    objs="$objs $objdir/beam_com_zipexec.o $objdir/beam_com_sock.o $objdir/beam_com_cc.o"
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR $objs
     rm -f "$ERL_TOP/bin/$t/beam.$FLAVOR"
     # The table of static NIFs depends on STATIC_NIFS, and make does not
@@ -2089,8 +2089,9 @@ stage_libstdcxx() {
 }
 
 # The C compiler for the C code of NIFs, TinyCC (scripts/tcc.sh): one
-# program for each CPU, in lib/beam_com/priv/cc of the stage. The program
-# builds again only when its inputs change (the stamp).
+# program for each CPU, in lib/beam_com/priv/cc of the stage, with the make
+# of cosmocc. The compiler builds again only when its inputs change (the
+# stamp).
 stage_tcc() {
     [ "$TINYCC" = 1 ] || return 0
     d=$BUILD/tcc
@@ -2107,7 +2108,7 @@ stage_tcc() {
         echo "$key $COSMOCC_VERSION" > "$d/stamp"
     fi
     mkdir -p "$STAGE/lib/beam_com/priv/cc"
-    cp -p "$d"/out/tcc-* "$STAGE/lib/beam_com/priv/cc/"
+    cp -p "$d"/out/tcc-* "$COSMOCC/bin/make" "$STAGE/lib/beam_com/priv/cc/"
 }
 
 # The helper dylib of macOS for the NIF dylibs that dyld loads on Apple
@@ -2510,6 +2511,7 @@ step_test() {
     if [ "$TINYCC" = 1 ]; then
         unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/tcc-x86_64$'
         unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/tcc-aarch64$'
+        unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/make$'
         unzip -l "$OUT" | grep -q ' licenses/lgpl-2.1.txt$'
     fi
     if unzip -l "$BUILD/hashsum.com" | grep -q ' nif/\| lib/beam_com/priv/cc/'; then

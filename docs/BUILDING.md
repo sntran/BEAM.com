@@ -126,8 +126,8 @@ or rebar3. A custom build can have more, or less:
   Ash), `vix` (libvips, for the `image` package), `rusty_csv` (CSV, a
   NIF of Rust) and `ex_pdfium` (PDF documents with PDFium, a NIF of
   Rust). Only with `ELIXIR=1`.
-- `TINYCC=0`: leave out the C compiler of the C code of NIFs (about 1.5
-  MB; see "C code of a project" in [`NIFS.md`](NIFS.md)).
+- `TINYCC=0`: leave out the C compiler and the make for the C code of
+  NIFs (about 2.4 MB; see "C code of a project" in [`NIFS.md`](NIFS.md)).
 - `HEX_FILE_NIFS="picosat_elixir"` (the default): the NIFs of hex.pm
   packages as NIF files, not linked: native NIF objects for both CPUs in
   `lib/beam_com/priv/nifs/APP-VSN/` of the zip (`scripts/nif_object.sh`).

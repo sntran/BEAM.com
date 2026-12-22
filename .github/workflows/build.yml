@@ -307,32 +307,49 @@ jobs:
           build/nif_deps_check.com | tee build/nif_deps_check.out
           grep -q '^nif_deps_check: 8 of 8 work$' build/nif_deps_check.out
 
-      # The program of -o of a project with C code (docs/NIFS.md, "C code of
-      # a project"): the compiler in beam.com makes the libraries of both
-      # CPUs. The jobs test and test-bsd run it on each system.
-      - name: Build the program of the C code
+      # The programs of -o of two projects with C code (docs/NIFS.md, "C
+      # code of a project"), one with port_specs and plain C files, and one
+      # with Makefiles: the compiler in beam.com makes the libraries of
+      # both CPUs. The jobs test and test-bsd run them on each system. PATH
+      # has no compiler and no make.
+      - name: Build the programs of the C code
         if: matrix.out == 'beam.com'
         run: |
-          for try in 1 2 3; do
-            timeout 300 build/beam.com tests/programs/c_src_check --main c_src_check -o build/c_src_check.com \
-              > build/c_src_check.out 2>&1 && break
-            cat build/c_src_check.out
-            echo "Try $try to build the program failed."
-            [ "$try" = 3 ] && exit 1
-            sleep $((try * 20))
+          tools=$RUNNER_TEMP/tools
+          mkdir -p "$tools"
+          for t in awk basename cat chmod cp cut dirname env expr find grep head id ln ls mkdir mv \
+              pwd rm sed sh sort tail touch tr uname wc; do
+            ln -s "$(type -P "$t")" "$tools/$t"
           done
-          cat build/c_src_check.out
-          if grep 'is not compiled' build/c_src_check.out; then
-            exit 1
-          fi
-          unzip -l build/c_src_check.com > build/c_src_check.out
-          for lib in point_nif jiffy b64fast; do
-            for cpu in x86_64 aarch64; do
-              grep -q "priv/$lib\.$cpu\.so$" build/c_src_check.out
+          for name in c_src_check c_make_check; do
+            main=
+            [ "$name" != c_src_check ] || main="--main c_src_check"
+            for try in 1 2 3; do
+              # shellcheck disable=SC2086 # main: no word, or two
+              timeout 600 env PATH="$tools" build/beam.com "tests/programs/$name" $main \
+                -o "build/$name.com" > build/c_code.out 2>&1 && break
+              cat build/c_code.out
+              echo "Try $try to build $name.com failed."
+              [ "$try" = 3 ] && exit 1
+              sleep $((try * 20))
             done
+            cat build/c_code.out
+            if grep 'is not compiled' build/c_code.out; then
+              exit 1
+            fi
+            unzip -l "build/$name.com" > build/c_code.out
+            case $name in
+              c_src_check) libs="point_nif jiffy b64fast" ;;
+              *) libs="greet_nif brotli lz4 cmark sha3" ;;
+            esac
+            for lib in $libs; do
+              for cpu in x86_64 aarch64; do
+                grep -q "priv/$lib\.$cpu\.so$" build/c_code.out
+              done
+            done
+            "build/$name.com" | tee build/c_code.out
+            grep -q "^$name: ok$" build/c_code.out
           done
-          build/c_src_check.com | tee build/c_src_check.out
-          grep -q '^c_src_check: ok$' build/c_src_check.out
 
       # The program of -o of a Mix project with 17 popular packages that
       # have a precompiled NIF (tests/programs/nif_top_check). It has the
@@ -370,6 +387,7 @@ jobs:
           path: |
             build/nif_deps_check.com
             build/c_src_check.com
+            build/c_make_check.com
             build/pipe_check.com
             build/agent_check.com
             build/sock_check.com
