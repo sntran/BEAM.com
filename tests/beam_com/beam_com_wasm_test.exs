@@ -798,16 +798,23 @@ defmodule BeamComWasmTest do
   describe "with_nifs/2" do
     @lazy ~c"lib/lazy_html-0.1.16"
 
-    test "the package gets its file, and the other files stay" do
-      files = [
-        {@lazy ++ ~c"/ebin/lazy_html.app", "app"},
-        {@lazy ++ ~c"/priv/liblazy_html.so", "elf"},
-        {~c"lib/other-1.0.0/ebin/other.app", "app"}
-      ]
+    for vsn <- ["0.1.16", "0.1.17"] do
+      test "lazy_html #{vsn} gets its file, and the other files stay" do
+        dir = ~c"lib/lazy_html-#{unquote(vsn)}"
 
-      assert [{name, data} | []] = :beam_com_wasm.with_nifs(files, false) -- files
-      assert name == @lazy ++ ~c"/priv/liblazy_html.wasm"
-      assert is_binary(:beam_com_wasm.nif_module(data))
+        files = [
+          {dir ++ ~c"/ebin/lazy_html.app", "app"},
+          {dir ++ ~c"/priv/liblazy_html.so", "elf"},
+          {~c"lib/other-1.0.0/ebin/other.app", "app"}
+        ]
+
+        assert [{name, data}] = :beam_com_wasm.with_nifs(files, false) -- files
+        assert name == dir ++ ~c"/priv/liblazy_html.wasm"
+        assert is_binary(:beam_com_wasm.nif_module(data))
+
+        path = "priv/edge/nifs/lazy_html-#{unquote(vsn)}/liblazy_html.wasm"
+        assert data == File.read!(Path.join([__DIR__, "..", "..", path]))
+      end
     end
 
     test "a program with no such package, and a package with its own .wasm file" do
@@ -823,14 +830,15 @@ defmodule BeamComWasmTest do
     end
 
     test "another version gives a warning and no file" do
-      files = [{~c"lib/lazy_html-0.1.17/ebin/lazy_html.app", "app"}]
+      files = [{~c"lib/lazy_html-0.1.15/ebin/lazy_html.app", "app"}]
 
       warning =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->
           assert files == :beam_com_wasm.with_nifs(files, false)
         end)
 
-      assert warning =~ "lazy_html 0.1.17 has no NIF at the edge: beam.com has the one of 0.1.16"
+      assert warning =~
+               "lazy_html 0.1.15 has no NIF at the edge: use version 0.1.16 or 0.1.17"
 
       assert "" ==
                ExUnit.CaptureIO.capture_io(:stderr, fn ->

@@ -4858,7 +4858,7 @@ macOS and Windows).
 
 ### F1. A C++ NIF with exceptions does not build for wasm32-wasi
 
-**Status:** fine 0.2.0 and lazy_html 0.1.16, Zig 0.17.1. (fine 0.1.6
+**Status:** fine 0.2.0 and lazy_html 0.1.17, Zig 0.17.1. (fine 0.1.6
 and lazy_html 0.1.13 with Zig 0.17 and wasi-sdk 27 before.)
 
 **Symptom.** The link of a NIF library that throws (fine throws for
@@ -4868,7 +4868,7 @@ only in its classic interpreter, not in the fast interpreter or the AOT
 code that BEAM.com uses.
 
 **Workaround in BEAM.com.** [`patches/fine/0001-no-exceptions.patch`](../patches/fine/0001-no-exceptions.patch)
-and [`patches/lazy_html/0001-no-exceptions.patch`](../patches/lazy_html/0001-no-exceptions.patch):
+and [`patches/lazy_html/0.1.17/0001-no-exceptions.patch`](../patches/lazy_html/0.1.17/0001-no-exceptions.patch):
 with `-fno-exceptions -DFINE_NO_EXCEPTIONS`, an error is pending, the
 NIF function returns, and the wrapper of fine raises it
 ([`NIFS.md`](NIFS.md), "C++").

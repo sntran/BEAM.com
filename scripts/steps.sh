@@ -2470,7 +2470,9 @@ step_test() {
     for f in $(file_nif_entries); do
         unzip -l "$OUT" | grep -q " lib/beam_com/priv/nifs/$f\$"
     done
-    unzip -l "$OUT" | grep -q ' lib/beam_com/priv/edge/nifs/lazy_html-[0-9.]*/liblazy_html.wasm$'
+    for f in "$ROOT"/priv/edge/nifs/*/*.wasm; do
+        unzip -l "$OUT" | grep -q " lib/beam_com/${f#"$ROOT/"}\$"
+    done
     if [ "$LIBSTDCXX" = 1 ]; then
         unzip -l "$OUT" | grep -q ' nif/x86_64/libstdc++.so.6$'
         unzip -l "$OUT" | grep -q ' nif/aarch64/libstdc++.so.6$'

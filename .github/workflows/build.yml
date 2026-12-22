@@ -717,6 +717,14 @@ jobs:
           sh bin/beam.com --nif-modules edge_deps_check.com "$RUNNER_TEMP/edge_nifs" < /dev/null | grep -q '(1 NIF libraries'
           sh bin/beam.com tests/programs/edge_deps_check -o "$RUNNER_TEMP/edge_deps" --target wasm32 > /dev/null
           node tests/host/boot_app_com.mjs "$RUNNER_TEMP/edge_deps" edge_deps_check.com --sql --expect 'edge_deps_check: ok'
+          # The other version of lazy_html that beam.com has for the edge.
+          cp -r tests/programs/edge_deps_check "$RUNNER_TEMP/edge_deps_16"
+          rm -rf "$RUNNER_TEMP/edge_deps_16/mix.lock" "$RUNNER_TEMP/edge_deps_16/_build" "$RUNNER_TEMP/edge_deps_16/deps"
+          sed -i 's/{:lazy_html, "0.1.17"}/{:lazy_html, "0.1.16"}/' "$RUNNER_TEMP/edge_deps_16/mix.exs"
+          sh bin/beam.com "$RUNNER_TEMP/edge_deps_16" -o edge_deps_16.com
+          sh bin/beam.com "$RUNNER_TEMP/edge_deps_16" -o "$RUNNER_TEMP/edge_deps_16_wasm" --target wasm32 > /dev/null
+          grep -q '"lazy_html": {:hex, :lazy_html, "0.1.16"' "$RUNNER_TEMP/edge_deps_16/mix.lock"
+          node tests/host/boot_app_com.mjs "$RUNNER_TEMP/edge_deps_16_wasm" edge_deps_16.com --sql --expect 'edge_deps_check: ok'
 
       # The npm package of this beam.com (package.json, and runtime/ of
       # scripts/npm.sh), as a user installs it: npx beam.com with a download

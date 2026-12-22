@@ -222,9 +222,9 @@ notes of its release.
 - A project with lazy_html (the HTML parser of LiveViewTest) uses its
   precompiled NIF library of C++ natively, with the libstdc++ of beam.com,
   or dyld on Apple silicon. The edge part of a program with lazy_html
-  0.1.16 gets the NIF library in WebAssembly of beam.com, as before.
-  beam.com has no AOT files of lazy_html, and is 0.8 MB smaller. See "C++
-  (lazy_html)" in `docs/NIFS.md`.
+  0.1.16 or 0.1.17 gets the NIF library in WebAssembly of beam.com
+  (before: only 0.1.16). beam.com has no AOT files of lazy_html, and is
+  0.7 MB smaller. See "C++ (lazy_html)" in `docs/NIFS.md`.
 - On Workers, with Ecto SQLite on D1 or on the storage of a Durable
   Object, a text parameter that is not UTF-8 no longer stops the
   connection of the database. The same bytes come back, as in the native

@@ -431,8 +431,8 @@ edge_nif(Files, {App, Vsn, Dir}, Nifs, Quiet, Priv) ->
                 true ->
                     [{To ++ N, D} || {N, D} <- beam_com_make:nif_files(App, Vsn, Priv)];
                 false ->
-                    warn(Quiet, "warning: ~ts ~ts has no NIF at the edge: beam.com has the one of ~ts "
-                         "(docs/NIFS.md, \"C++\")", [App, Vsn, lists:join(", ", Vsns)]),
+                    warn(Quiet, "warning: ~ts ~ts has no NIF at the edge: use version ~ts "
+                         "(docs/NIFS.md, \"C++\")", [App, Vsn, lists:join(" or ", Vsns)]),
                     []
             end;
         _ ->

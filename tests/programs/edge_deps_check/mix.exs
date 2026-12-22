@@ -9,9 +9,10 @@ defmodule EdgeDepsCheck.MixProject do
     [mod: {EdgeDepsCheck, []}, extra_applications: [:logger]]
   end
 
-  # beam.com has the NIF library in WebAssembly of lazy_html 0.1.16 for
-  # the edge, and links the NIF of exqlite 0.43.0. Keep these versions.
+  # beam.com has the NIF libraries in WebAssembly of lazy_html 0.1.16 and
+  # 0.1.17 for the edge, and links the NIF of exqlite 0.43.0. Keep these
+  # versions. CI also runs this project with lazy_html 0.1.16.
   defp deps do
-    [{:lazy_html, "0.1.16"}, {:exqlite, "0.43.0"}]
+    [{:lazy_html, "0.1.17"}, {:exqlite, "0.43.0"}]
   end
 end

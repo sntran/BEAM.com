@@ -1376,23 +1376,24 @@ mix` gets the build of the computer, as elixir_make does. CI runs the
 tests of `examples/phoenix_demo` (LiveViewTest) with lazy_html 0.1.16.
 
 The runtime of the edge runs only a NIF library in WebAssembly ("At the
-edge", below). `beam.com` has this library for lazy_html 0.1.16 (633 KB,
-148 KB compressed), and puts it into the edge part of a program with this
-version (`beam_com_wasm:with_nifs/2`). A project that uses lazy_html in
-its code, not only in its tests, needs `{:lazy_html, "0.1.16"}`. Another
-version gets a warning in the build, and its NIF does not load at the
-edge: the functions of two versions can be different (0.1.17 changed
-`nodes`). A package with its own `.wasm` file in priv keeps that file.
+edge", below). `beam.com` has this library for lazy_html 0.1.16 and
+0.1.17 (each 150 KB compressed), and puts the one of the version into the
+edge part of a program (`beam_com_wasm:with_nifs/2`). So a project can use
+one of these versions in its code, not only in its tests. Another version
+gets a warning in the build, and its NIF does not load at the edge: the
+functions of two versions can be different (0.1.17 changed `nodes`). A
+package with its own `.wasm` file in priv keeps that file.
 `tests/programs/edge_deps_check` is the test.
 
-[`scripts/lazy_html.sh`](../scripts/lazy_html.sh) builds the library
-(`priv/edge/nifs/lazy_html-0.1.16/`), as follows.
+[`scripts/lazy_html.sh`](../scripts/lazy_html.sh) builds the libraries
+(`priv/edge/nifs/lazy_html-VERSION/`), as follows. A new version needs its
+checksums in this script, and its patch in `patches/lazy_html/VERSION/`.
 
 wasm32-wasi links no C++ exceptions, so fine and lazy_html need a small
 change, which a flag turns on:
 [`patches/fine/0001-no-exceptions.patch`](../patches/fine/0001-no-exceptions.patch)
 (in `deps/fine`) and
-[`patches/lazy_html/0001-no-exceptions.patch`](../patches/lazy_html/0001-no-exceptions.patch)
+[`patches/lazy_html/0.1.17/0001-no-exceptions.patch`](../patches/lazy_html/0.1.17/0001-no-exceptions.patch)
 (in the package). fine 0.2.0 makes the text of a decode error only when
 the error leaves the decoder, so `from_tree` of a deep tree needs no
 other patch (`docs/UPSTREAM.md`, F2). Then, with
