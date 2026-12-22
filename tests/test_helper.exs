@@ -2,6 +2,19 @@
 # Elixir on the PATH (in CI: the ones of the build, see the step unit of scripts/steps.sh).
 # The tag :node needs Node.js 22 or later. The tag :wasm_diff also needs
 # BEAM_COM_WASM_RUNTIME and Node.js 25 or later (tests/wasm_diff_test.exs).
+
+# beam.com loads some modules of beam_com from its zip for the hooks of Mix
+# (beam_com_mix:start_hook/1), before Mix adds the path of this build. A
+# compile in the same VM replaces them, and this does the same when there
+# is nothing to compile: the tests call functions of the TEST build. The
+# modules that cover compiled have no path here.
+for module <- [:beam_com, :beam_com_cc, :beam_com_make, :beam_com_mix, :beam_com_rustler],
+    {:file, [_ | _] = file} <- [:code.is_loaded(module)],
+    not String.starts_with?(to_string(file), to_string(Mix.Project.build_path())) do
+  :code.purge(module)
+  {:module, ^module} = :code.load_file(module)
+end
+
 exclude = if System.find_executable("node"), do: [], else: [:node]
 
 # A test with the git-upload-pack program needs git.
