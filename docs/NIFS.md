@@ -200,6 +200,15 @@ Mix itself builds a project with `config/runtime.exs`, and a project of
 `tests/programs/nif_release_check` is such a project, with tiktoken,
 rustler, ex_ratatui and esqlite.
 
+The linked NIF of esqlite is of the version 0.10.1, and a project can
+have esqlite 0.8.8 to 0.10.1. The NIF of 0.10 has two functions that the
+older versions do not have (`finalize_query_statement/1` and
+`load_extension/2`), and the other 28 functions are the same.
+`load_nif/2` of OTP refuses a library with a function that the module does
+not have. In `beam.com`, it leaves these two functions out for an older
+module (`patches/otp/0011-nif-older-module.patch`). `load_extension/2`
+gives an error: `beam.com` loads no extension of SQLite.
+
 Three packages need more than the functions of a C library:
 
 - wasmex starts a runtime of Tokio, whose I/O driver needs `epoll` and
@@ -222,9 +231,6 @@ Three packages need more than the functions of a C library:
 
 The limits:
 
-- The linked NIF of esqlite is of the version 0.8.9. esqlite 0.10 has one
-  more function in its NIF (`finalize_query_statement/1`), so its queries
-  fail with `nif_library_not_loaded`.
 - A package of Rustler with no rustler_precompiled, or of elixir_make
   with no precompiler, needs a compiler of the system. `beam.com` does
   not compile its code: the compilation of a crate of Rustler stops with

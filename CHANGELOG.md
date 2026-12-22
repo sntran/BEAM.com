@@ -174,6 +174,9 @@ notes of its release.
 - beam.com has `Rustler.Compiler.compile_crate/3`, for a package that
   calls it itself and not through `use Rustler` (ex_ratatui). It gives the
   precompiled NIF. Before, the compile of the package stopped.
+- The linked NIF of esqlite is of the version 0.10.1 (before: 0.8.9), and
+  projects with esqlite 0.8.8 to 0.10.1 work with it. `load_nif/2` leaves
+  out the two functions of 0.10 for an older version.
 - A project that Mix itself builds (`config/runtime.exs`, or
   `beam.com mix`) can have tiktoken, which needs the package `rustler`,
   and esqlite. Before, the build stopped: rustler looked for cargo, and
