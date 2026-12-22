@@ -1471,7 +1471,9 @@ rebar_dir(Dir, Options) ->
                                           {modules, [M || {M, _} <- Beams]}),
                            {vsn, Vsn}),
     PrivDir = filename:join(Dir, "priv"),
-    {Priv, PrivExec} = priv_files(PrivDir),
+    {Priv0, PrivExec} = priv_files(PrivDir),
+    Priv = lists:ukeymerge(1, lists:ukeysort(1, beam_com_cc:nifs(Name, Dir, Options)),
+                           lists:ukeysort(1, Priv0)),
     Config = [{File, Data}
               || File <- ["sys.config", "vm.args"],
                  {ok, Data} <- [file:read_file(
@@ -1536,7 +1538,10 @@ mix_dir(Dir, Options) ->
     copy_priv(filename:join(Dir, "priv"), filename:join(AppTop, "priv")),
     %% The NIF files of the package in beam.com (beam_com_make), in its
     %% priv directory before its code compiles: vix loads its NIF then.
-    NifFiles = beam_com_make:nif_files(Name, Vsn),
+    NifFiles = case beam_com_make:nif_files(Name, Vsn) of
+                   [] -> beam_com_cc:nifs(Name, Dir, Options);
+                   Found -> Found
+               end,
     [begin
          P = filename:join([AppTop, "priv", F]),
          ok = filelib:ensure_dir(P),

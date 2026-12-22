@@ -835,6 +835,16 @@ if [ -d examples ]; then
         net_check beam.com "$nif_deps" tests/programs/nif_deps_check
         limit=$limit_saved
     fi
+    # C code that the compiler in beam.com compiles (docs/NIFS.md, "C code
+    # of a project"): c_src/ of the project, and two packages of Hex with
+    # port_specs. Then the program of -o of the same project, made once on
+    # Linux for x86_64 in the job build (build.yml), with the libraries of
+    # both CPUs.
+    c_src_want='^c_src_check: a resource: ok$@@^c_src_check: the C library on [a-z0-9_]*: ok$@@^c_src_check: badarg: ok$@@^c_src_check: 50 processes: ok$@@^c_src_check: jiffy: .*: ok$@@^c_src_check: b64fast: ok$@@^c_src_check: ok$'
+    if [ -n "$nif_deps" ]; then
+        net_check beam.com "$c_src_want" tests/programs/c_src_check --main c_src_check
+        [ ! -f "$dir/c_src_check.com" ] || check c_src_check.com "$c_src_want"
+    fi
     # A Mix project that Mix itself builds (config/runtime.exs), with
     # tiktoken (which needs the package rustler), ex_ratatui and esqlite
     # (tests/programs/nif_release_check). The run also makes the release.
@@ -1765,6 +1775,14 @@ if [ -f "$dir/beam.com" ]; then
         mv mix.exs.new mix.exs
         net_check mix 'jason@@telemetry' deps.get
         check mix '^{"a":1}$@@^telemetry$' run -e 'IO.puts(Jason.encode!(%{a: 1})); IO.puts(:telemetry.module_info(:module))'
+        # The NIF of jiffy is C code with port_specs: beam.com compiles it
+        # in place of the plugin pc of rebar3. The project calls it when it
+        # compiles.
+        sed 's/{:jason, "~> 1.4"},/{:jason, "~> 1.4"}, {:jiffy, "2.1.0"},/' mix.exs > mix.exs.new
+        mv mix.exs.new mix.exs
+        printf 'defmodule Hello.Early do\n  @json :jiffy.encode([1, 2])\n  def json, do: @json\nend\n' > lib/early.ex
+        net_check mix 'jiffy' deps.get
+        check mix 'beam.com: compiled the C code of jiffy: jiffy\.[a-z0-9_]*\.so$@@^jiffy: \[1,2\]$' run -e 'IO.puts("jiffy: #{Hello.Early.json()}")'
         # The NIFs of exqlite, bcrypt_elixir and argon2_elixir are in beam.com: the
         # packages (of the versions in "beam.com --version") compile without
         # make and a C compiler (MAKE is the program make in the cache,

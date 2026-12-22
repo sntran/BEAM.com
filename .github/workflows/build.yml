@@ -307,6 +307,33 @@ jobs:
           build/nif_deps_check.com | tee build/nif_deps_check.out
           grep -q '^nif_deps_check: 8 of 8 work$' build/nif_deps_check.out
 
+      # The program of -o of a project with C code (docs/NIFS.md, "C code of
+      # a project"): the compiler in beam.com makes the libraries of both
+      # CPUs. The jobs test and test-bsd run it on each system.
+      - name: Build the program of the C code
+        if: matrix.out == 'beam.com'
+        run: |
+          for try in 1 2 3; do
+            timeout 300 build/beam.com tests/programs/c_src_check --main c_src_check -o build/c_src_check.com \
+              > build/c_src_check.out 2>&1 && break
+            cat build/c_src_check.out
+            echo "Try $try to build the program failed."
+            [ "$try" = 3 ] && exit 1
+            sleep $((try * 20))
+          done
+          cat build/c_src_check.out
+          if grep 'is not compiled' build/c_src_check.out; then
+            exit 1
+          fi
+          unzip -l build/c_src_check.com > build/c_src_check.out
+          for lib in point_nif jiffy b64fast; do
+            for cpu in x86_64 aarch64; do
+              grep -q "priv/$lib\.$cpu\.so$" build/c_src_check.out
+            done
+          done
+          build/c_src_check.com | tee build/c_src_check.out
+          grep -q '^c_src_check: ok$' build/c_src_check.out
+
       # The program of -o of a Mix project with 17 popular packages that
       # have a precompiled NIF (tests/programs/nif_top_check). It has the
       # builds of three platforms, about 530 MB, so it is an artifact of
@@ -342,6 +369,7 @@ jobs:
           name: pipe_check.com
           path: |
             build/nif_deps_check.com
+            build/c_src_check.com
             build/pipe_check.com
             build/agent_check.com
             build/sock_check.com
@@ -1592,6 +1620,16 @@ jobs:
           sh scripts/libstdcxx_source.sh "$RUNNER_TEMP/libstdcxx-source" \
             > "$RUNNER_TEMP/libstdcxx-source.txt"
 
+      # The source of the C compiler in beam.com, TinyCC (the LGPL 2.1; see
+      # NOTICE), as one more asset. git checks the content of the commit.
+      - name: Get the source of TinyCC
+        run: |
+          . scripts/tcc_pins.sh
+          name=tinycc-$TINYCC_COMMIT
+          sh scripts/tcc_source.sh "$RUNNER_TEMP/$name"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/libstdcxx-source/$name.tar.gz" "$name"
+          echo "$name.tar.gz" >> "$RUNNER_TEMP/libstdcxx-source.txt"
+
       # A token gives the files of another run (the tested run of reuse);
       # with no token, the files of this run.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -1737,7 +1775,7 @@ jobs:
               *-*) pre=--prerelease ;;
               *) pre= ;;
           esac
-          # The files of the source of libstdc++ (no space in their paths).
+          # The source of libstdc++ and of TinyCC (no space in the paths).
           src=$(sed "s|^|$RUNNER_TEMP/libstdcxx-source/|" "$RUNNER_TEMP/libstdcxx-source.txt")
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             # A re-run: the release is there. Its notes stay.

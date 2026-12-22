@@ -589,23 +589,31 @@ defmodule BeamComMixTest do
         provider_hooks: [
           pre: [{:compile, {:other, :compile}}],
           post: [{:compile, {:pc, :compile}}, {:clean, {:pc, :clean}}, {:compile, :other}]
-        ]
+        ],
+        artifacts: [~c"priv/x.so", ~c"priv/x.dll", ~c"priv/data.bin"]
       ]
 
       key = {:beam_com_mix, :linked}
       old = :persistent_term.get(key, [])
       on_exit(fn -> :persistent_term.put(key, old) end)
       :persistent_term.put(key, [:esqlite])
-      assert config == :beam_com_mix.rebar_config(:other, config)
 
-      assert [
-               erl_opts: [:debug_info],
-               plugins: [:other],
-               provider_hooks: [
-                 pre: [{:compile, {:other, :compile}}],
-                 post: [{:compile, :other}]
-               ]
-             ] == :beam_com_mix.rebar_config(:esqlite, config)
+      without_pc = [
+        erl_opts: [:debug_info],
+        plugins: [:other],
+        provider_hooks: [
+          pre: [{:compile, {:other, :compile}}],
+          post: [{:compile, :other}]
+        ],
+        artifacts: [~c"priv/data.bin"]
+      ]
+
+      assert without_pc == :beam_com_mix.rebar_config(:esqlite, config)
+      # beam.com compiles the C code of port_specs itself (beam_com_cc).
+      assert without_pc == :beam_com_mix.rebar_config(:other, config)
+      # C++ code stays the work of pc.
+      cpp = Keyword.put(config, :port_specs, [{~c"priv/x.so", [~c"c_src/x.cc"]}])
+      assert cpp == :beam_com_mix.rebar_config(:other, cpp)
     end
 
     test "dependency/2: a project file in the directory of the deps" do

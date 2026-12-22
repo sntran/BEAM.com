@@ -1,0 +1,33 @@
+%% C code that beam.com compiles itself (docs/NIFS.md, "C code of a
+%% project"): c_src/ of this project, with no build file, and two packages
+%% of Hex with port_specs (rebar.config).
+%%
+%%   beam.com tests/programs/c_src_check --main c_src_check
+%%   beam.com tests/programs/c_src_check --main c_src_check -o c_src_check.com
+%%
+%% Each line ends with "ok", and the last line is "c_src_check: ok".
+-module(c_src_check).
+-export([main/1]).
+
+main(_) ->
+    P = point_nif:new(3.0, 4.0),
+    check("a resource", 5.0 =:= point_nif:length(P)),
+    [Cpu | Info] = string:split(point_nif:info(), " "),
+    check("the C library on " ++ Cpu,
+          Info =:= ["1 1.414 No such file or directory"]
+          andalso lists:prefix(Cpu, erlang:system_info(system_architecture))),
+    check("badarg", try point_nif:length(1) catch error:badarg -> true end),
+    Me = self(),
+    [spawn_link(fun() -> [5.0 = point_nif:length(point_nif:new(3.0, 4.0)) || _ <- lists:seq(1, 2000)],
+                         Me ! done end) || _ <- lists:seq(1, 50)],
+    [receive done -> ok end || _ <- lists:seq(1, 50)],
+    check("50 processes", true),
+    Json = {[{<<"a">>, [1, 2.5, true, null, <<"S", 16#C6, 16#A1, "n">>]}, {<<"b">>, {[]}}]},
+    Text = iolist_to_binary(jiffy:encode(Json)),
+    check("jiffy: " ++ unicode:characters_to_list(Text), Json =:= jiffy:decode(Text)),
+    Bytes = crypto:strong_rand_bytes(100000),
+    check("b64fast", base64:encode(Bytes) =:= b64fast:encode64(Bytes)),
+    io:format("c_src_check: ok~n").
+
+check(Name, true) -> io:format("c_src_check: ~ts: ok~n", [Name]);
+check(Name, _) -> io:format("c_src_check: ~ts: failed~n", [Name]), erlang:halt(1).

@@ -444,6 +444,15 @@ if (Test-Path "examples") {
     if ((Test-Path (Join-Path $Dir "nif_deps_check.com")) -or (Skip "nif_deps_check.com: not in $Dir")) {
         Check "nif_deps_check.com" '(?m)^nif_deps_check: esqlite: ok@@(?m)^nif_deps_check: exqlite: ok@@(?m)^nif_deps_check: bcrypt_elixir: ok@@(?m)^nif_deps_check: argon2_elixir: ok@@(?m)^nif_deps_check: picosat_elixir: ok@@(?m)^nif_deps_check: vix: ok@@(?m)^nif_deps_check: rusty_csv: ok@@(?m)^nif_deps_check: ex_pdfium: ok@@(?m)^nif_deps_check: 8 of 8 work' @()
     }
+    # C code that the compiler in beam.com compiles (docs/NIFS.md, "C code
+    # of a project"): c_src/ of the project, and two packages of Hex with
+    # port_specs. Then the program of -o of the same project from the job
+    # build, with the libraries of both CPUs.
+    $csrc = '(?m)^c_src_check: a resource: ok@@(?m)^c_src_check: the C library on [a-z0-9_]+: ok@@(?m)^c_src_check: badarg: ok@@(?m)^c_src_check: 50 processes: ok@@(?m)^c_src_check: jiffy: .*: ok@@(?m)^c_src_check: b64fast: ok@@(?m)^c_src_check: ok'
+    Check "beam.com" $csrc @("tests/programs/c_src_check", "--main", "c_src_check") -Net
+    if ((Test-Path (Join-Path $Dir "c_src_check.com")) -or (Skip "c_src_check.com: not in $Dir")) {
+        Check "c_src_check.com" $csrc @()
+    }
     # A Mix project that Mix itself builds (config/runtime.exs), with
     # tiktoken (which needs the package rustler), ex_ratatui and esqlite.
     # No pattern for the line "Mix gets the deps" (see tests/run.sh).

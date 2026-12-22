@@ -19,6 +19,8 @@ of NIF itself:
   name `.so`. `beam.com` loads it on macOS. On Apple silicon, dyld loads
   a dylib that needs the frameworks of macOS. See "Precompiled NIF
   libraries of macOS" below.
+- The C code of a project or a package: `beam.com` compiles it, with the
+  compiler in its zip. See "C code of a project" below.
 - A NIF library that is compiled to WebAssembly. One `.wasm` file then
   works on all the systems and CPUs of `beam.com`.
 
@@ -27,20 +29,22 @@ it looks for these files, in this order:
 
 1. `PATH.x86_64.o` or `PATH.aarch64.o` (the CPU of the computer): a
    native NIF object.
-2. `PATH.so`, when it is a shared object of Linux for the CPU (on
+2. `PATH.x86_64.so` or `PATH.aarch64.so`: the C code of a project,
+   compiled by `beam.com` ("C code of a project", below).
+3. `PATH.so`, when it is a shared object of Linux for the CPU (on
    aarch64: only on Linux and Windows), or, on macOS, a dylib of macOS for the CPU. A
    `PATH.so` of another kind goes to the next step.
-3. `PATH.x86_64.aot` or `PATH.aarch64.aot`: an AOT file, a WebAssembly
+4. `PATH.x86_64.aot` or `PATH.aarch64.aot`: an AOT file, a WebAssembly
    module compiled to machine code. It runs at almost the speed of a
    native NIF.
-4. `PATH.wasm`: the WebAssembly module. The interpreter of WAMR runs it.
+5. `PATH.wasm`: the WebAssembly module. The interpreter of WAMR runs it.
 
 The C code of the NIF does not change: the same `ERL_NIF_INIT`, the
 same `enif_*` functions. `beam.com INPUT -o OUTPUT` copies the files in
 `priv/` into the zip of OUTPUT, as for any `priv` file, and `load_nif`
 reads them from the zip: nothing goes onto the disk.
 
-How you make the `.wasm` file is your choice: any C compiler for
+How you make a `.wasm` file is your choice: any C compiler for
 `wasm32-wasip1` works. This page shows Zig and wasi-sdk. A custom build
 of `beam.com` can also link the NIF as a static NIF (see "Custom builds"
 in [`BUILDING.md`](BUILDING.md)).
@@ -80,6 +84,9 @@ gets its NIF in one of these ways, with no custom build of `beam.com`:
   `TARGET_ARCH`, `TARGET_OS=linux` and `TARGET_ABI=gnu`, and the
   packages get the shared object of Linux for x86_64. A value that you
   give to one of these variables stays.
+- The C code of the package, when its `rebar.config` has `port_specs`
+  (jiffy, b64fast): `beam.com` compiles it ("C code of a project",
+  below).
 
 `tests/programs/nif_deps_check` is a Mix project with eight such
 packages. CI runs it on each system:
@@ -232,10 +239,86 @@ Three packages need more than the functions of a C library:
 The limits:
 
 - A package of Rustler with no rustler_precompiled, or of elixir_make
-  with no precompiler, needs a compiler of the system. `beam.com` does
-  not compile its code: the compilation of a crate of Rustler stops with
+  with no precompiler, needs a compiler of the system. The compiler in
+  `beam.com` takes C code with `port_specs` or with no build file, and
+  not a `Makefile` or a crate of Rust ("C code of a project", below): the compilation of a crate of Rustler stops with
   an error (`BEAM_COM_UNLINKED_NIFS=stub` compiles the module with no
   NIF).
+
+## C code of a project
+
+A project with C code needs no compiler on the computer. `beam.com` has
+one in its zip, TinyCC, with the headers of C and `erl_nif.h`. There is
+no command for it: `beam.com DIR`, `beam.com DIR -o OUTPUT` and
+`beam.com mix compile` compile the C code of the project and of its deps
+(`src/beam_com/beam_com_cc.erl`).
+
+The C code is one of these:
+
+1. `port_specs` of `rebar.config`, the option of the plugin `pc` of
+   rebar3. It names the files of each library, and `port_env` gives the
+   flags. `beam.com` uses the entries for Linux.
+2. The folder `c_src/`, when the project has no `port_specs` and no build
+   file (`Makefile`, `CMakeLists.txt`, `configure` and others). Each file
+   `c_src/NAME.c` with `ERL_NIF_INIT` makes the library `priv/NAME`. Each
+   other `.c` file of the folder is a part of each library.
+
+For example, this project needs nothing else:
+
+```
+mix.exs               or rebar.config
+lib/point.ex          :erlang.load_nif(:filename.join(:code.priv_dir(:app), ~c"point"), 0)
+c_src/point.c         ERL_NIF_INIT(Elixir.Point, funcs, NULL, NULL, NULL, NULL)
+c_src/helper.c
+```
+
+The compiler makes shared objects of Linux: `priv/NAME.x86_64.so` and
+`priv/NAME.aarch64.so`. The loader of `beam.com` runs them on each
+system, as it runs the precompiled NIF libraries of Linux (below). A
+program of `-o` has the files of both CPUs, so it runs on all the systems
+of `beam.com`, wherever you make it. `beam.com DIR` and `beam.com mix`
+compile only for the CPU of the computer. On Apple silicon, the aarch64
+file of this compiler also loads: its code does not use `x18`, and the
+library says so with the symbol `beam_com_no_x18`.
+
+`beam.com mix` puts the files into the priv directory of the build path,
+and compiles a library again when one of its files is newer. When the
+project has a `priv/` directory, Mix makes a link to it in the build
+path, so the files are in the `priv/` of the project, as with
+`elixir_make`. Put `/priv/*.so` in `.gitignore`. The same is true for a
+dep with a `priv/` directory: the files are in `deps/APP/priv`, where
+the plugin `pc` puts them too.
+
+The limits:
+
+- C only, not C++. The compiler knows C11 and most extensions of GCC. It
+  does not have `__int128`, and it does not have the vector types of SSE,
+  AVX and NEON. `arm_neon.h` has only the few functions that jiffy needs.
+- The C library, `libm` and the `enif_*` functions, and no other library:
+  a flag `-lNAME` of `port_env` for another library gives an error, as
+  does `ei.h`.
+- The code is slower than the code of GCC, because TinyCC does not
+  optimize. Measured on x86_64: 1.5 times the time for a hash of bcrypt,
+  2 times for SQLite, and 5.6 times for Argon2.
+- `beam.com` does not run a `Makefile`. A package with a `Makefile` needs
+  a precompiled library, or `make` and a compiler of the system.
+- `rebar.config.script` counts only with `beam.com mix`: the builder of
+  `beam.com DIR` does not run it.
+
+An error in the C code of the project stops the build. For a dep, or when
+`priv/` has the library of another build, it is a warning that names the
+package, the CPU and the first error, and the NIF then does not load.
+`BEAM_COM_CC=0` turns the compiler off, for example when you compile the
+C code yourself.
+
+`tests/programs/c_src_check` is a project with C code, jiffy and b64fast.
+CI runs it on each system. CI also makes the program of `-o` one time, on
+Linux for x86_64, and runs it on each system.
+
+The compiler is the commit of `scripts/tcc_pins.sh` with the patches of
+`patches/tinycc`, built by `scripts/tcc.sh` with `cosmocc`. It adds about
+1.5 MB to `beam.com`. A program of `-o` does not have it. A build of
+`beam.com` with `TINYCC=0` leaves it out.
 
 ## Native NIF objects
 

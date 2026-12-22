@@ -20,6 +20,9 @@ With `beam.com` you can:
 - **Use Elixir and its tools** from one file: `mix.com`, `iex.com`,
   `elixir.com`. A Phoenix app with SQLite and `phx.gen.auth` runs from
   its source, with no C compiler.
+- **Use NIFs** with no compiler: precompiled NIF libraries of Hex
+  packages load on each system, and `beam.com` compiles the C code of
+  your project itself ([`docs/NIFS.md`](docs/NIFS.md)).
 - **Run the same file on Cloudflare Workers, Deno Deploy or a web page**:
   the `app.com` of `beam.com INPUT -o app.com` also runs there, with a
   second runtime: ERTS compiled to WebAssembly, in the npm package
