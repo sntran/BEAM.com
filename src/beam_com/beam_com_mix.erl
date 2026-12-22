@@ -558,7 +558,10 @@ no_pc(Entry) ->
 is_nif_file("priv/" ++ File) -> lists:member(filename:extension(File), [".so", ".dll"]);
 is_nif_file(_) -> false.
 
-%% A hook that compiles or cleans the C code (beam_com_cc:make_hook/1).
+%% A hook that compiles or cleans the C code (beam_com_cc:make_hook/1), for
+%% each system: brotli has one with gmake for FreeBSD.
+is_make_hook({_Regex, Provider, Command}) ->
+    is_make_hook({Provider, Command});
 is_make_hook(Hook) ->
     case beam_com_cc:make_hook(Hook) of
         {Provider, _} -> Provider =:= compile orelse Provider =:= clean;

@@ -620,7 +620,11 @@ defmodule BeamComMixTest do
       # The same for a hook that runs make. The Makefile does not work, and
       # the make of the computer runs only when there is one.
       hooks = [
-        pre_hooks: [{~c"linux", :compile, ~c"make -C c_src"}, {:compile, ~c"echo"}],
+        pre_hooks: [
+          {~c"linux", :compile, ~c"make -C c_src"},
+          {~c"freebsd", :compile, ~c"gmake -C c_src"},
+          {:compile, ~c"echo"}
+        ],
         post_hooks: [{:clean, ~c"make clean"}, {:eunit, ~c"make test"}]
       ]
 
