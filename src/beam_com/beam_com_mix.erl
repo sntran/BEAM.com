@@ -19,8 +19,8 @@
 -module(beam_com_mix).
 
 -export([reasons/1, release/2, child/0]).
-%% The hooks of Mix in the tools of Elixir (patches/elixir/0004 and 0005).
--export([start_hook/1, compiled/0, started/0]).
+%% The hooks of Mix in the tools of Elixir (patches/elixir/0004 to 0006).
+-export([start_hook/1, compiled/0, started/0, rebar_config/2]).
 
 -define(NPM, "https://registry.npmjs.org").
 %% The metadata of one version of a package on npm has some KB.
@@ -429,8 +429,13 @@ lock_source(_) ->
 %% module stays loaded, also when Mix removes the code path of beam_com
 %% before a compile, and the priv directory of beam_com is kept for
 %% compiled/0. Thus the call of patches/elixir/0004 finds compiled/0.
+%% rebar_config/2 needs the packages with a linked NIF: esqlite has its
+%% application in beam.com.
 start_hook(Priv) ->
     persistent_term:put({?MODULE, priv}, Priv),
+    persistent_term:put({?MODULE, linked},
+                        [esqlite || is_list(code:lib_dir(esqlite))]
+                        ++ [App || {App, _Vsn} <- beam_com_make:linked_nifs()]),
     {module, ?MODULE} = code:ensure_loaded(?MODULE),
     ok.
 
@@ -439,10 +444,11 @@ start_hook(Priv) ->
 %% patches/elixir/0004: the NIF files of beam.com go into the priv
 %% directories of the deps of the project, as in the Mix build
 %% (nif_files/1). Thus dev, the tests and a release of Mix get the files
-%% of the beam.com that runs Mix. Nothing for the compile of a dep (Mix
-%% compiles each dep as a project), and nothing with
-%% BEAM_COM_NIF_FILES=0. The files go into the build path only: mix.exs,
-%% mix.lock and deps/ do not change.
+%% of the beam.com that runs Mix. Nothing with BEAM_COM_NIF_FILES=0. The
+%% files go into the build path only: mix.exs, mix.lock and deps/ do not
+%% change. No files for the compile of a dep (Mix compiles each dep as a
+%% project). After it, the module Rustler is again the one of beam.com:
+%% the dep can be the package rustler (beam_com_rustler:own_rustler/0).
 compiled() ->
     compiled(os:getenv("BEAM_COM_NIF_FILES"),
              text('Elixir.Mix.Project':project_file()),
@@ -453,16 +459,40 @@ compiled() ->
                      write_nif_files(Priv, deps(Build, 'Elixir.Mix.Dep.Lock':read()), Build)
              end).
 
-compiled("0", _ProjectFile, _DepsPath, _Write) ->
-    ok;
-compiled(_Env, ProjectFile, DepsPath, Write) ->
+compiled(Env, ProjectFile, DepsPath, Write) ->
     case dependency(ProjectFile, DepsPath) of
         true ->
+            beam_com_rustler:own_rustler();
+        false when Env =:= "0" ->
             ok;
         false ->
             _ = Write(),
             ok
     end.
+
+%% The config of the dep App that Mix gives to rebar3, the call of
+%% patches/elixir/0006. The NIF of a package such as esqlite is linked
+%% into beam.com, and the plugin pc compiles it with a compiler of C. For
+%% such a package, the config has no pc.
+rebar_config(App, Config) ->
+    case lists:member(App, persistent_term:get({?MODULE, linked}, [])) of
+        true -> lists:append([no_pc(Entry) || Entry <- Config]);
+        false -> Config
+    end.
+
+no_pc({plugins, Plugins}) when is_list(Plugins) ->
+    [{plugins, [P || P <- Plugins, P =/= pc, not (is_tuple(P) andalso element(1, P) =:= pc)]}];
+no_pc({provider_hooks, Hooks}) when is_list(Hooks) ->
+    [{provider_hooks, [{When, [H || H <- L, not is_pc_hook(H)]} || {When, L} <- Hooks]}];
+no_pc({port_specs, _}) ->
+    [];
+no_pc({port_env, _}) ->
+    [];
+no_pc(Entry) ->
+    [Entry].
+
+is_pc_hook({_Provider, {pc, _}}) -> true;
+is_pc_hook(_) -> false.
 
 text(Bin) when is_binary(Bin) -> unicode:characters_to_list(Bin);
 text(_) -> undefined.

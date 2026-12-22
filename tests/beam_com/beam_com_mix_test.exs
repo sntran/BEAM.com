@@ -580,6 +580,34 @@ defmodule BeamComMixTest do
       refute_received :write
     end
 
+    test "rebar_config/2: no plugin pc for a package with a linked NIF" do
+      config = [
+        erl_opts: [:debug_info],
+        plugins: [{:pc, ~c"~> 1.15"}, :pc, :other],
+        port_env: [{~c"CFLAGS", ~c"-Os"}],
+        port_specs: [{~c"priv/x.so", [~c"c_src/x.c"]}],
+        provider_hooks: [
+          pre: [{:compile, {:other, :compile}}],
+          post: [{:compile, {:pc, :compile}}, {:clean, {:pc, :clean}}, {:compile, :other}]
+        ]
+      ]
+
+      key = {:beam_com_mix, :linked}
+      old = :persistent_term.get(key, [])
+      on_exit(fn -> :persistent_term.put(key, old) end)
+      :persistent_term.put(key, [:esqlite])
+      assert config == :beam_com_mix.rebar_config(:other, config)
+
+      assert [
+               erl_opts: [:debug_info],
+               plugins: [:other],
+               provider_hooks: [
+                 pre: [{:compile, {:other, :compile}}],
+                 post: [{:compile, :other}]
+               ]
+             ] == :beam_com_mix.rebar_config(:esqlite, config)
+    end
+
     test "dependency/2: a project file in the directory of the deps" do
       assert :beam_com_mix.dependency(~c"/p/deps/tailwind/mix.exs", ~c"/p/deps")
       assert :beam_com_mix.dependency(~c"/p/deps/a/b/mix.exs", ~c"/p/deps/")

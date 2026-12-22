@@ -19,7 +19,8 @@
 %%     ('Elixir.Rustler') gives the module of the NIF an on_load function
 %%     that loads the linked NIF (using/1 and config/3). This function
 %%     calls no module of beam.com: a program or a release of Mix has
-%%     none.
+%%     none. Its module Rustler.Compiler ('Elixir.Rustler.Compiler') is
+%%     for a package that calls compile_crate/3 itself.
 %%   - A crate of rustler_precompiled that is not linked and has no
 %%     native NIF objects in beam.com: config/2 gets the precompiled NIF
 %%     as rustler_precompiled does with no force_build. The options of
@@ -48,12 +49,12 @@
 %%     too: config :APP, MODULE, skip_compilation?: true.
 -module(beam_com_rustler).
 
--export([force_build/1, config/2, using/1, linux_target/0, platforms/1, all_platforms/0,
+-export([force_build/1, config/2, compile_crate/3, using/1, linux_target/0, platforms/1, all_platforms/0,
          own_rustler/0,
          target_platform/1, other_targets/2, platform_dir/1, no_build/3]).
 
 -ifdef(TEST).
--export([linked/1, check/3, unlinked/0, linux_target/2, metadata/1, precompiled/2,
+-export([linked/1, nif_module/2, check/3, unlinked/0, linux_target/2, metadata/1, precompiled/2,
          other_builds/3]).
 -endif.
 
@@ -85,7 +86,7 @@
 %% config/2 gets Nifs from a persistent term.
 force_build(Nifs) ->
     [{module, M} = code:ensure_loaded(M)
-     || M <- ['Elixir.Rustler', ?MODULE, beam_com_make, beam_com]],
+     || M <- ['Elixir.Rustler', 'Elixir.Rustler.Compiler', ?MODULE, beam_com_make, beam_com]],
     persistent_term:put(?MODULE, Nifs),
     persistent_term:put({?MODULE, priv}, beam_com_make:priv()),
     os:putenv(?FORCE_BUILD_ALL, "true"),
@@ -133,26 +134,33 @@ linux_target(Arch, [false, false, false]) ->
 linux_target(_Arch, _Values) ->
     [].
 
-%% The module Rustler of beam.com, loaded again after the compile of the
-%% package rustler (a dependency of tiktoken, for example) loaded the
-%% module Rustler of the package. That module compiles a crate with
-%% cargo, which beam.com does not have. The module of beam.com gets the
+%% The modules Rustler and Rustler.Compiler of beam.com, loaded again after
+%% the compile of the package rustler (a dependency of tiktoken, for
+%% example) loaded the modules of the package. They compile a crate with
+%% cargo, which beam.com does not have. The modules of beam.com get the
 %% precompiled NIF (config/2). The builder of a plain Mix project calls
-%% this function after the compile of each package (beam_com_build).
+%% this function after the compile of each package (beam_com_build), and
+%% Mix after the compile of each dep (beam_com_mix:compiled/0). Mix
+%% removes beam_com from the code path: the directory of its modules
+%% then comes from the start (force_build/1).
 own_rustler() ->
-    case code:lib_dir(beam_com) of
-        Lib when is_list(Lib) ->
-            Path = filename:join([Lib, "ebin", "Elixir.Rustler"]),
-            Own = Path ++ ".beam",
-            case code:which('Elixir.Rustler') of
-                Own -> ok;
-                non_existing -> ok;
-                _ ->
-                    _ = code:purge('Elixir.Rustler'),
-                    {module, _} = code:load_abs(Path),
-                    ok
-            end;
-        {error, _} ->
+    Lib = case code:lib_dir(beam_com) of
+              Dir when is_list(Dir) -> Dir;
+              {error, _} -> filename:dirname(persistent_term:get({?MODULE, priv},
+                                                                 beam_com_make:priv()))
+          end,
+    Ebin = filename:join(Lib, "ebin"),
+    lists:foreach(fun(M) -> own_module(M, filename:join(Ebin, M)) end,
+                  ['Elixir.Rustler', 'Elixir.Rustler.Compiler']).
+
+own_module(Module, Path) ->
+    Own = Path ++ ".beam",
+    case code:which(Module) =:= Own orelse not filelib:is_regular(Own) of
+        true ->
+            ok;
+        false ->
+            _ = code:purge(Module),
+            {module, _} = code:load_abs(Path),
             ok
     end.
 
@@ -257,6 +265,35 @@ config(Module, Opts) when is_list(Opts) ->
             config(Module, Opts, App, Crate, Linked, Objects, Priv, Version)
     end.
 
+%% Rustler.Compiler:compile_crate/3, for a package that calls it itself:
+%% the keys of the config of Rustler that such a package reads. The caller
+%% does not give the module of the NIF, so it comes from the metadata file
+%% that rustler_precompiled writes just before (nif_module/2).
+compile_crate(App, Env, Opts0) ->
+    Opts = [{otp_app, App} | proplists:delete(otp_app, Env ++ Opts0)],
+    Crate = name(proplists:get_value(crate, Opts, App)),
+    Native = case config(nif_module(App, Crate), Opts) of
+                 {{_, _, [_PrivDir, N]}, _LoadData} -> N; % :filename.join(PrivDir, N)
+                 _ -> ["native/lib", Crate]
+             end,
+    #{external_resources => [],
+      load_from => {App, unicode:characters_to_binary(["priv/", Native])},
+      load_data => proplists:get_value(load_data, Opts, 0),
+      load_data_fun => proplists:get_value(load_data_fun, Opts, nil)}.
+
+%% The module of the NIF of Crate in App: the newest metadata file of
+%% rustler_precompiled for them, else App.
+nif_module(App, Crate) ->
+    Found = [{filelib:last_modified(File), Module}
+             || File <- filelib:wildcard(filename:join(metadata_dir(), "metadata-*.exs")),
+                #{otp_app := A, crate := C} <- [read_map(File)],
+                A =:= App, name(C) =:= Crate,
+                "metadata-" ++ Module <- [filename:basename(File, ".exs")]],
+    case lists:sort(Found) of
+        [] -> App;
+        L -> list_to_atom(element(2, lists:last(L)))
+    end.
+
 config(Module, Opts, App, Crate, Linked, Objects, Priv, Version) ->
     case check(Crate, Linked ++ Objects, Version) of
         ok ->
@@ -319,16 +356,18 @@ precompiled(Module, Opts) ->
 %% metadata_file/1): metadata-MODULE.exs in the user cache of
 %% rustler_precompiled, or in RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH.
 metadata(Module) ->
-    Dir = case os:getenv("RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH") of
-              Global when is_list(Global) -> Global;
-              false ->
-                  Os = case os:getenv("MIX_XDG") of
-                           false -> #{};
-                           _ -> #{os => linux}
-                       end,
-                  filename:basedir(user_cache, "rustler_precompiled/metadata", Os)
-          end,
-    read_map(filename:join(Dir, "metadata-" ++ atom_to_list(Module) ++ ".exs")).
+    read_map(filename:join(metadata_dir(), "metadata-" ++ atom_to_list(Module) ++ ".exs")).
+
+metadata_dir() ->
+    case os:getenv("RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH") of
+        Global when is_list(Global) -> Global;
+        false ->
+            Os = case os:getenv("MIX_XDG") of
+                     false -> #{};
+                     _ -> #{os => linux}
+                 end,
+            filename:basedir(user_cache, "rustler_precompiled/metadata", Os)
+    end.
 
 %% A map of Elixir in File (a metadata file or a checksum file of
 %% rustler_precompiled), or none.

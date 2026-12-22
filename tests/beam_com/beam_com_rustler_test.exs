@@ -170,6 +170,11 @@ defmodule BeamComRustlerTest do
     :ok = :beam_com_rustler.own_rustler()
     assert own == :code.which(Rustler)
     refute function_exported?(Rustler, :package, 0)
+    # The same for Rustler.Compiler.
+    compiler =
+      :filename.join([:code.lib_dir(:beam_com), ~c"ebin", ~c"Elixir.Rustler.Compiler.beam"])
+
+    assert compiler == :code.which(Rustler.Compiler)
   end
 
   # A program of -o has the precompiled NIFs of three platforms.
@@ -281,6 +286,74 @@ defmodule BeamComRustlerTest do
       # The test project has no rustler_precompiled.
       refute Code.ensure_loaded?(RustlerPrecompiled)
       assert :none == :beam_com_rustler.precompiled(Meta.Native, otp_app: :meta, crate: "meta")
+    end
+  end
+
+  # ex_ratatui calls Rustler.Compiler.compile_crate/3 itself, and reads
+  # these keys of its result.
+  describe "compile_crate/3" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      System.put_env("RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH", tmp_dir)
+      :persistent_term.put(:beam_com_rustler, @linked)
+      %{dir: tmp_dir}
+    end
+
+    test "the path of the NIF and the load data of the options" do
+      assert %{
+               external_resources: [],
+               load_from: {:rusty_csv, "priv/native/librustycsv"},
+               load_data: 0,
+               load_data_fun: nil
+             } == Rustler.Compiler.compile_crate(:rusty_csv, [], crate: "rustycsv")
+
+      assert %{load_data: 7, load_data_fun: {M, :f}} =
+               Rustler.Compiler.compile_crate(:rusty_csv, [load_data: 7],
+                 otp_app: :rusty_csv,
+                 crate: :rustycsv,
+                 load_data: 1,
+                 load_data_fun: {M, :f}
+               )
+    end
+
+    test "nif_module/2: the module of the newest metadata file", %{dir: dir} do
+      assert :meta == :beam_com_rustler.nif_module(:meta, "meta")
+
+      for {module, app, crate, time} <- [
+            {"Meta.Old", :meta, "meta", 1},
+            {"Meta.Native", :meta, "meta", 3},
+            {"Meta.Other", :meta, "other", 4},
+            {"Other.Native", :other, "meta", 5}
+          ] do
+        file = Path.join(dir, "metadata-Elixir.#{module}.exs")
+        File.write!(file, inspect(%{otp_app: app, crate: crate}))
+        File.touch!(file, 1_700_000_000 + time)
+      end
+
+      File.write!(Path.join(dir, "metadata-Elixir.Bad.exs"), "%{")
+      assert Meta.Native == :beam_com_rustler.nif_module(:meta, "meta")
+    end
+
+    test "a crate that is not linked and has no metadata: the error names it" do
+      assert_raise RuntimeError, ~r/^:meta: the Rust crate meta is not in/, fn ->
+        Rustler.Compiler.compile_crate(:meta, [], otp_app: :meta, crate: "meta")
+      end
+    end
+
+    test "Rustler.Compiler has only compile_crate/3" do
+      assert [compile_crate: 3] == Rustler.Compiler.__info__(:functions)
+      assert Rustler.Compiler == Rustler.Compiler.__info__(:module)
+
+      for key <- [:macros, :attributes, :compile, :deprecated] do
+        assert [] == Rustler.Compiler.__info__(key)
+      end
+
+      for key <- [:md5, :exports_md5] do
+        assert :undefined == Rustler.Compiler.__info__(key)
+      end
+
+      assert nil == Rustler.Compiler.__info__(:struct)
     end
   end
 
