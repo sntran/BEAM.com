@@ -128,12 +128,12 @@ give the rule the file of your app, build a native file with `--target`
   control message, and `socket:sendmsg/2` with one fails (C79 of
   [`UPSTREAM.md`](UPSTREAM.md)). `gen_tcp` and `gen_udp` use
   `inet_drv` by default, as in plain OTP.
-- No NIFs or drivers in shared objects
-  (Cosmopolitan cannot make them). The native NIFs are the static NIFs
-  in `beam.com` (`crypto`, `asn1`, `wasm`, `esqlite`, and the Elixir
-  packages `exqlite`, `bcrypt_elixir` and `argon2_elixir`). Other NIF
-  libraries work as WebAssembly files, or as the precompiled NIF
-  libraries of Linux and macOS of a package ([`NIFS.md`](NIFS.md)).
+- Cosmopolitan makes no shared objects, so a driver of a package does not
+  load. NIF libraries work in these forms ([`NIFS.md`](NIFS.md)): the
+  static NIFs in `beam.com` (`crypto`, `asn1`, `wasm`, `esqlite`, and the
+  Elixir packages `exqlite`, `bcrypt_elixir` and `argon2_elixir`), the
+  precompiled NIF libraries of Linux and macOS of a package, native NIF
+  objects, and WebAssembly files.
 - WebAssembly: the interpreter, and AOT files of WAMR (no JIT), WASI
   preview 1 only, no SIMD, no threads, and no component model yet.
 - Distributed Erlang is tested on Linux, macOS and the BSDs, not on

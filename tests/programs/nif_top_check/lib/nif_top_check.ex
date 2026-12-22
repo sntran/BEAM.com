@@ -6,10 +6,15 @@ defmodule NifTopCheck do
   error. A package that is not in the project gives
   "nif_top_check: NAME: skip". The last line gives the count of the
   packages that work, of the packages in the project.
+
+  The line "nif_top_check: explorer over HTTPS" is the result of an HTTPS
+  request that the NIF library of explorer makes itself. It needs the
+  internet, and it does not count.
   """
 
   def main(_args) do
     results = for {name, module, fun} <- checks(), do: check(name, module, fun)
+    https()
     present = Enum.reject(results, &(&1 == :skip))
     IO.puts("nif_top_check: #{Enum.count(present, & &1)} of #{length(present)} work")
   end
@@ -103,6 +108,35 @@ defmodule NifTopCheck do
          {:ok, [42]} = m.call_function(pid, "f", [21], 60_000)
        end}
     ]
+  end
+
+  # The library of explorer reads a file of S3 with its own HTTP client
+  # (Tokio and rustls), not with OTP: the names of DNS, TCP and the root
+  # certificates of the system. The access key does not exist, so the
+  # answer 403 of the server shows that the request came to it.
+  defp https do
+    if present?(:explorer) do
+      config = [
+        access_key_id: "AKIAIOSFODNN7EXAMPLE",
+        secret_access_key: "none",
+        region: "us-east-1"
+      ]
+
+      frame = module("Explorer.DataFrame")
+
+      text =
+        try do
+          case frame.from_parquet("s3://nyc-tlc/none.parquet", config: config, lazy: true) do
+            {:ok, lazy} -> inspect(frame.collect(lazy))
+            error -> inspect(error, printable_limit: 1000)
+          end
+        rescue
+          e -> Exception.message(e)
+        end
+
+      result = if text =~ "403", do: "ok", else: "failed: #{String.slice(text, 0, 400)}"
+      IO.puts("nif_top_check: explorer over HTTPS: #{result}")
+    end
   end
 
   defp ok({:ok, value}), do: value

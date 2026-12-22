@@ -120,6 +120,7 @@ typedef struct {
 #include <fcntl.h>
 #include <sched.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/random.h>
 #include <sys/uio.h>
 #include <termios.h>
@@ -1012,7 +1013,10 @@ enum {
     SO_RAW_GETEGID, SO_RAW_XATTR, SO_RAW_SCHED_YIELD, SO_RAW_GETCWD, SO_RAW_EPOLL_CREATE,
     SO_RAW_EPOLL_CREATE1, SO_RAW_EPOLL_CTL, SO_RAW_EPOLL_WAIT, SO_RAW_EPOLL_PWAIT,
     SO_RAW_EVENTFD, SO_RAW_EVENTFD2, SO_RAW_MMAP, SO_RAW_MUNMAP, SO_RAW_MPROTECT, SO_RAW_MADVISE,
-    SO_RAW_MREMAP, SO_RAW_SYSCALL,
+    SO_RAW_MREMAP, SO_RAW_SYSCALL, SO_RAW_SOCKET, SO_RAW_CONNECT, SO_RAW_ACCEPT, SO_RAW_ACCEPT4,
+    SO_RAW_SENDTO, SO_RAW_RECVFROM, SO_RAW_SENDMSG, SO_RAW_RECVMSG, SO_RAW_SHUTDOWN, SO_RAW_BIND,
+    SO_RAW_LISTEN, SO_RAW_GETSOCKNAME, SO_RAW_GETPEERNAME, SO_RAW_SOCKETPAIR, SO_RAW_SETSOCKOPT,
+    SO_RAW_GETSOCKOPT, SO_RAW_POLL, SO_RAW_PPOLL,
 };
 
 /* The number of the call of the system call NR of Linux. */
@@ -1067,6 +1071,24 @@ static int so_raw_op(long nr)
     case 290: return SO_RAW_EVENTFD2;
     case 202: return SO_RAW_SYSCALL; /* futex */
     case 324: return SO_RAW_SYSCALL; /* membarrier */
+    case 41: return SO_RAW_SOCKET;
+    case 42: return SO_RAW_CONNECT;
+    case 43: return SO_RAW_ACCEPT;
+    case 288: return SO_RAW_ACCEPT4;
+    case 44: return SO_RAW_SENDTO;
+    case 45: return SO_RAW_RECVFROM;
+    case 46: return SO_RAW_SENDMSG;
+    case 47: return SO_RAW_RECVMSG;
+    case 48: return SO_RAW_SHUTDOWN;
+    case 49: return SO_RAW_BIND;
+    case 50: return SO_RAW_LISTEN;
+    case 51: return SO_RAW_GETSOCKNAME;
+    case 52: return SO_RAW_GETPEERNAME;
+    case 53: return SO_RAW_SOCKETPAIR;
+    case 54: return SO_RAW_SETSOCKOPT;
+    case 55: return SO_RAW_GETSOCKOPT;
+    case 7: return SO_RAW_POLL;
+    case 271: return SO_RAW_PPOLL;
     case 291: return SO_RAW_EPOLL_CREATE1;
     case 257: return SO_RAW_OPENAT;
     case 258: return SO_RAW_MKDIRAT;
@@ -1089,6 +1111,23 @@ static int so_raw_op(long nr)
     case 19: return SO_RAW_EVENTFD2;
     case 98: return SO_RAW_SYSCALL; /* futex */
     case 283: return SO_RAW_SYSCALL; /* membarrier */
+    case 198: return SO_RAW_SOCKET;
+    case 199: return SO_RAW_SOCKETPAIR;
+    case 200: return SO_RAW_BIND;
+    case 201: return SO_RAW_LISTEN;
+    case 202: return SO_RAW_ACCEPT;
+    case 203: return SO_RAW_CONNECT;
+    case 204: return SO_RAW_GETSOCKNAME;
+    case 205: return SO_RAW_GETPEERNAME;
+    case 206: return SO_RAW_SENDTO;
+    case 207: return SO_RAW_RECVFROM;
+    case 208: return SO_RAW_SETSOCKOPT;
+    case 209: return SO_RAW_GETSOCKOPT;
+    case 210: return SO_RAW_SHUTDOWN;
+    case 211: return SO_RAW_SENDMSG;
+    case 212: return SO_RAW_RECVMSG;
+    case 242: return SO_RAW_ACCEPT4;
+    case 73: return SO_RAW_PPOLL;
     case 20: return SO_RAW_EPOLL_CREATE1;
     case 21: return SO_RAW_EPOLL_CTL;
     case 22: return SO_RAW_EPOLL_PWAIT;
@@ -1167,6 +1206,24 @@ static ssize_t bcn_ep_writev(int fd, const struct iovec *v, int n);
 static int bcn_ep_close(int fd);
 static int bcn_ep_dup(int fd);
 static int bcn_ep_dup3(int fd, int to, int f);
+static int bcn_ep_connect(int fd, const struct sockaddr *a, socklen_t al);
+static int bcn_ep_accept(int fd, struct sockaddr *a, socklen_t *al);
+static int bcn_ep_accept4(int fd, struct sockaddr *a, socklen_t *al, int f);
+static ssize_t bcn_ep_send(int fd, const void *b, size_t n, int f);
+static ssize_t bcn_ep_recv(int fd, void *b, size_t n, int f);
+static ssize_t bcn_ep_sendto(int fd, const void *b, size_t n, int f, const struct sockaddr *a,
+                             socklen_t al);
+static ssize_t bcn_ep_recvfrom(int fd, void *b, size_t n, int f, struct sockaddr *a, socklen_t *al);
+static ssize_t bcn_ep_sendmsg(int fd, const struct msghdr *m, int f);
+static ssize_t bcn_ep_recvmsg(int fd, struct msghdr *m, int f);
+static int bcn_net_socket(int family, int type, int protocol);
+static int bcn_net_bind(int fd, const struct sockaddr *a, socklen_t n);
+static int bcn_net_getsockname(int fd, struct sockaddr *a, socklen_t *n);
+static int bcn_net_getpeername(int fd, struct sockaddr *a, socklen_t *n);
+static int bcn_net_setsockopt(int fd, int level, int opt, const void *v, socklen_t n);
+static int bcn_net_getsockopt(int fd, int level, int opt, void *v, socklen_t *n);
+static int bcn_net_ppoll(struct pollfd *fds, nfds_t n, const struct timespec *ts, const void *mask);
+static int bcn_glibc_socketpair(int d, int type, int p, int sv[2]);
 static int bcn_glibc_madvise(void *a, size_t n, int advice);
 static int bcn_glibc_mprotect(void *a, size_t n, int prot);
 static int bcn_glibc_munmap(void *a, size_t n);
@@ -1353,6 +1410,42 @@ static long so_raw_run(long nr, const long *a)
             return -(long)*beam_rs___errno_location();
         return (long)p;
     }
+    case SO_RAW_SOCKET: r = bcn_net_socket((int)a[0], (int)a[1], (int)a[2]); break;
+    case SO_RAW_SOCKETPAIR:
+        r = bcn_glibc_socketpair((int)a[0], (int)a[1], (int)a[2], (int *)a[3]);
+        break;
+    case SO_RAW_BIND: r = bcn_net_bind((int)a[0], (void *)a[1], (socklen_t)a[2]); break;
+    case SO_RAW_LISTEN: r = listen((int)a[0], (int)a[1]); break;
+    case SO_RAW_SHUTDOWN: r = shutdown((int)a[0], (int)a[1]); break;
+    case SO_RAW_CONNECT: r = bcn_ep_connect((int)a[0], (void *)a[1], (socklen_t)a[2]); break;
+    case SO_RAW_ACCEPT: r = bcn_ep_accept((int)a[0], (void *)a[1], (void *)a[2]); break;
+    case SO_RAW_ACCEPT4:
+        r = bcn_ep_accept4((int)a[0], (void *)a[1], (void *)a[2], (int)a[3]);
+        break;
+    case SO_RAW_GETSOCKNAME: r = bcn_net_getsockname((int)a[0], (void *)a[1], (void *)a[2]); break;
+    case SO_RAW_GETPEERNAME: r = bcn_net_getpeername((int)a[0], (void *)a[1], (void *)a[2]); break;
+    case SO_RAW_SENDTO:
+        r = a[4] ? bcn_ep_sendto((int)a[0], (void *)a[1], (size_t)a[2], (int)a[3], (void *)a[4],
+                                 (socklen_t)a[5])
+                 : bcn_ep_send((int)a[0], (void *)a[1], (size_t)a[2], (int)a[3]);
+        break;
+    case SO_RAW_RECVFROM:
+        r = a[4] ? bcn_ep_recvfrom((int)a[0], (void *)a[1], (size_t)a[2], (int)a[3], (void *)a[4],
+                                   (void *)a[5])
+                 : bcn_ep_recv((int)a[0], (void *)a[1], (size_t)a[2], (int)a[3]);
+        break;
+    case SO_RAW_SENDMSG: r = bcn_ep_sendmsg((int)a[0], (void *)a[1], (int)a[2]); break;
+    case SO_RAW_RECVMSG: r = bcn_ep_recvmsg((int)a[0], (void *)a[1], (int)a[2]); break;
+    case SO_RAW_SETSOCKOPT:
+        r = bcn_net_setsockopt((int)a[0], (int)a[1], (int)a[2], (void *)a[3], (socklen_t)a[4]);
+        break;
+    case SO_RAW_GETSOCKOPT:
+        r = bcn_net_getsockopt((int)a[0], (int)a[1], (int)a[2], (void *)a[3], (void *)a[4]);
+        break;
+    case SO_RAW_POLL: r = bcn_so_poll((void *)a[0], (nfds_t)a[1], (int)a[2]); break;
+    case SO_RAW_PPOLL:
+        r = bcn_net_ppoll((void *)a[0], (nfds_t)a[1], (void *)a[2], (void *)a[3]);
+        break;
     case SO_RAW_SYSCALL: r = bcn_glibc_syscall(nr, a[0], a[1], a[2], a[3], a[4], a[5]); break;
     default: return -38; /* ENOSYS */
     }
@@ -1938,6 +2031,9 @@ typedef struct {
     uintptr_t *raw;        /* the changed instructions of raw system calls (so_raw_scan()) */
     size_t nraw, raw_cap;
     size_t raw_slots;      /* aarch64: the stubs in use */
+    int fs_wanted;         /* x86_64: so_fs_code() */
+    uint8_t *fs_stubs;
+    size_t fs_stub_cap, fs_nstubs, fs_nsites;
     int raw_published;
     uint8_t *raw_stubs;    /* aarch64: a stub for each svc #0, after the image */
     size_t raw_stub_cap;
@@ -3536,8 +3632,8 @@ static int so_tpoff(bcn_so_t *s, size_t i, int64_t addend, uint64_t *out)
  *     gives each new thread the TIB in %fs (tls_base). The main thread
  *     has the %fs 0: the loader gives it the TIB (sysarch()).
  *
- * On Windows and macOS, a program cannot set %fs, so the model does not
- * load there. */
+ * On Windows and macOS, a program cannot set %fs, and the loader changes
+ * the instructions of the library (so_fs_code()). */
 static long so_arch_prctl(long code, long arg)
 {
     long r;
@@ -3578,7 +3674,7 @@ static int so_ie_ok(bcn_so_t *s)
         return fail(&s->l, SO_IE_TEXT ", and %%fs is not the thread pointer");
     }
     if (!IsLinux())
-        return fail(&s->l, SO_IE_TEXT ", which loads only on Linux, FreeBSD, NetBSD and OpenBSD");
+        return fail(&s->l, SO_IE_TEXT ", which the loader does not support here");
     if (so_arch_prctl(0x1003 /* ARCH_GET_FS */, (long)(uintptr_t)&fs))
         return fail(&s->l, SO_IE_TEXT ", and %%fs cannot be read");
     if (fs == tib || (!fs && !so_arch_prctl(0x1002 /* ARCH_SET_FS */, (long)tib)))
@@ -3634,7 +3730,7 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     if ((a = so_a64_shim(name)))
         return so_import(s, i, (uintptr_t)a, out);
 #endif
-    if ((a = bcn_ep_shim(name)))
+    if ((a = bcn_ep_shim(name)) || (a = bcn_net_shim(name)))
         return so_import(s, i, (uintptr_t)a, out);
     /* strerror_r() of glibc gives the text (GNU), and the one of musl
      * gives 0 or an error number (POSIX, as __xpg_strerror_r() of glibc). */
@@ -3779,7 +3875,7 @@ static int so_relocate(bcn_so_t *s, uint64_t v, uint64_t bytes)
             break;
         case R_X86_64_TPOFF64: {
             uint64_t off;
-            if (!so_ie_ok(s) || !so_tpoff(s, si, r[i].r_addend, &off))
+            if ((!s->fs_wanted && !so_ie_ok(s)) || !so_tpoff(s, si, r[i].r_addend, &off))
                 return 0;
             put64(p, off);
             break;
@@ -4551,6 +4647,396 @@ static int so_raw_code(bcn_so_t *s, uint8_t *p, uint8_t *end)
     return 1;
 }
 
+#if defined(__x86_64__)
+/*
+ * so_fs_code(): the initial exec model of thread-local data where a
+ * program cannot set %fs (Windows and macOS). The library reads its
+ * thread pointer at %fs:0, and a variable at %fs:(REG), where REG has the
+ * offset of the variable from the thread pointer (R_X86_64_TPOFF64). The
+ * thread pointer of Cosmopolitan is at %gs:so_fs_slot() there.
+ *
+ *   - %fs:0: the same instruction with %gs and the address of the slot.
+ *     It has the same size.
+ *   - %fs:(REG): a jump to a stub near the library. The jump has 5 bytes.
+ *     When the instruction is shorter, the instruction after it (or
+ *     before it) also goes into the stub.
+ *
+ * An instruction moves only when no branch of the function goes to it: a
+ * branch to the first byte of the jump is correct, and a branch into the
+ * jump is not. In a function with an indirect jump (a jump table) or with
+ * landing pads of exceptions, the targets are not known, so no
+ * instruction moves. When a jump has no room, the library does not load.
+ *
+ * The stub of "mov %fs:DISP(BASE),REG", with another register for REG:
+ *
+ *   mov %gs:SLOT, REG
+ *   mov DISP(REG,BASE), REG
+ *
+ * Another instruction runs as it is, with the prefix %ds (which does
+ * nothing) in place of %fs, while BASE has the address of the variable:
+ *
+ *   lea -128(%rsp), %rsp       (the red zone)
+ *   push BASE
+ *   push TMP
+ *   mov %gs:SLOT, TMP
+ *   lea (BASE,TMP), BASE
+ *   pop TMP
+ *   the instruction
+ *   pop BASE                   (not when the instruction writes BASE)
+ *   lea 128(%rsp), %rsp
+ *
+ * No instruction of a stub changes the flags. BEAM_COM_NIF_FS=stub does
+ * it also on Linux, for the tests.
+ */
+#define SO_FS_STUB 128
+#define SO_FS_STUBS 4096
+
+struct so_ins {
+    uint32_t off;
+    uint8_t len, target, moved, fs;
+};
+
+static int so_fs_wanted(void)
+{
+    const char *e = getenv("BEAM_COM_NIF_FS");
+    return IsWindows() || IsXnu() || (e && !strcmp(e, "stub"));
+}
+
+static uint32_t so_fs_slot(void)
+{
+    return IsWindows() ? 0x1480 + __tls_index * 8 : 0x30;
+}
+
+static uint8_t *so_put(uint8_t *q, const void *b, size_t n)
+{
+    memcpy(q, b, n);
+    return q + n;
+}
+
+/* mov %gs:SLOT, R */
+static uint8_t *so_fs_load(uint8_t *q, int r)
+{
+    uint8_t b[5] = { 0x65, (uint8_t)(0x48 | (r >> 3) << 2), 0x8b, (uint8_t)((r & 7) << 3 | 4), 0x25 };
+    uint32_t slot = so_fs_slot();
+    return so_put(so_put(q, b, 5), &slot, 4);
+}
+
+static uint8_t *so_fs_pushpop(uint8_t *q, int op, int r)
+{
+    if (r >> 3)
+        *q++ = 0x41;
+    *q++ = (uint8_t)(op | (r & 7));
+    return q;
+}
+
+/* The instruction X at P, which reads or writes %fs:DISP(BASE...), for a
+ * stub at Q: the end of the code, or NULL when the loader does not
+ * support it. */
+static uint8_t *so_fs_emit(uint8_t *q, const uint8_t *p, const struct XedDecodedInst *x)
+{
+    const struct XedOperands *o = &x->op;
+    int reg = o->reg | o->rexr << 3, base, tmp, writes = 0, i;
+    int vex = o->vexvalid != 0;
+    uint8_t *start = q;
+    if (!o->has_modrm || o->mod == 3 || o->asz)
+        return NULL;
+    base = o->rm;
+    if (o->rm == 4) {
+        if (!o->has_sib || (o->base == 5 && o->mod == 0))
+            return NULL;
+        base = o->base;
+    } else if (o->rm == 5 && o->mod == 0) {
+        return NULL; /* %rip */
+    }
+    if (vex)
+        return NULL;
+    base |= o->rexb << 3;
+    if (base == 4) /* %rsp */
+        return NULL;
+    if (o->rm == 4 && o->index != 4 && (o->index | o->rexx << 3) == base)
+        return NULL;
+    if (o->map == 0 && !(o->opcode & 1) && !o->rex && reg >= 4)
+        reg -= 4; /* %ah, %ch, %dh and %bh are parts of these registers */
+    /* mov %fs:DISP(BASE), REG */
+    if (o->map == 0 && o->opcode == 0x8b && o->rexw && o->rm != 4 && reg != base && reg != 4) {
+        uint8_t b[4] = { (uint8_t)(0x48 | (reg >> 3) << 2 | (base >> 3) << 1 | reg >> 3), 0x8b,
+                         (uint8_t)(0x84 | (reg & 7) << 3), (uint8_t)((base & 7) << 3 | (reg & 7)) };
+        int32_t d = (int32_t)(o->mod ? o->disp : 0);
+        return so_put(so_put(so_fs_load(q, reg), b, 4), &d, 4);
+    }
+    /* The registers that the instruction uses with no name in it. */
+    if (o->map == 0) {
+        int op = o->opcode;
+        if (op == 0xff && o->reg >= 2) /* call, jmp and push */
+            return NULL;
+        if (op == 0x8f) /* pop */
+            return NULL;
+        if ((op == 0xf6 || op == 0xf7) && o->reg >= 4 && (base == 0 || base == 2))
+            return NULL;
+        if ((op == 0xd2 || op == 0xd3) && base == 1)
+            return NULL;
+        /* The register of the instruction is BASE: only a load of 4 or 8
+         * bytes is supported. A group has no register there. */
+        if (reg == base && op != 0x80 && op != 0x81 && op != 0x83 && op != 0xc6 && op != 0xc7 &&
+            op != 0xf6 && op != 0xf7 && op != 0xff && op != 0xc0 && op != 0xc1 &&
+            !(op >= 0xd0 && op <= 0xdf)) {
+            if ((op != 0x8b && op != 0x63) || o->osz)
+                return NULL;
+            writes = 1;
+        }
+        if (reg == 4 && o->rexw && (op == 0x89 || op == 0x8b)) /* %rsp */
+            return NULL;
+    } else if (o->map == 1) {
+        int op = o->opcode;
+        if ((op == 0xb0 || op == 0xb1) && base == 0) /* cmpxchg */
+            return NULL;
+        if (op == 0xc7) /* cmpxchg8b */
+            return NULL;
+        if (reg == base) {
+            if (op == 0xb6 || op == 0xb7 || op == 0xbe || op == 0xbf) {
+                if (o->osz)
+                    return NULL;
+                writes = 1;
+            } else if (!((op >= 0x10 && op <= 0x17) || op == 0x28 || op == 0x29 || op == 0x2e ||
+                         op == 0x2f || (op >= 0x51 && op <= 0x6f && op != 0x6e) || op == 0x7f ||
+                         op == 0xd6 || op == 0xe7 || op == 0xef || op == 0x1f)) {
+                return NULL; /* not a register of SSE */
+            }
+        }
+    } else {
+        return NULL;
+    }
+    tmp = base == 0 ? 1 : 0;
+    q = so_put(q, "\x48\x8d\x64\x24\x80", 5); /* lea -128(%rsp), %rsp */
+    q = so_fs_pushpop(q, 0x50, base);
+    q = so_fs_pushpop(q, 0x50, tmp);
+    q = so_fs_load(q, tmp);
+    /* lea 0(BASE,TMP), BASE: mod 1, because the base %rbp needs a DISP. */
+    *q++ = (uint8_t)(0x48 | (base >> 3) << 2 | base >> 3);
+    *q++ = 0x8d;
+    *q++ = (uint8_t)(0x44 | (base & 7) << 3);
+    *q++ = (uint8_t)(tmp << 3 | (base & 7));
+    *q++ = 0;
+    q = so_fs_pushpop(q, 0x58, tmp);
+    start = q;
+    q = so_put(q, p, x->length);
+    for (i = 0; i < x->length && start[i] != 0x64; i++)
+        ;
+    start[i] = 0x3e; /* %ds */
+    if (writes) {
+        q = so_put(q, "\x48\x8d\xa4\x24\x88\x00\x00\x00", 8); /* lea 136(%rsp), %rsp */
+    } else {
+        q = so_fs_pushpop(q, 0x58, base);
+        q = so_put(q, "\x48\x8d\xa4\x24\x80\x00\x00\x00", 8); /* lea 128(%rsp), %rsp */
+    }
+    return q;
+}
+
+static int so_fs_decode(struct XedDecodedInst *x, const uint8_t *p, const uint8_t *end)
+{
+    size_t n = (size_t)(end - p);
+    xed_decoded_inst_zero_set_mode(x, XED_MACHINE_MODE_LONG_64);
+    return !xed_instruction_length_decode(x, p, n < 15 ? n : 15) && x->length;
+}
+
+/* The kind of a branch: 0 none, 1 with the offset *REL, 2 indirect. */
+static int so_fs_branch(const struct XedDecodedInst *x, int64_t *rel)
+{
+    const struct XedOperands *o = &x->op;
+    int op = o->opcode;
+    *rel = o->disp;
+    if (o->map == 0 && ((op >= 0x70 && op <= 0x7f) || (op >= 0xe0 && op <= 0xe3) || op == 0xe8 ||
+                        op == 0xe9 || op == 0xeb))
+        return 1;
+    if (o->map == 1 && op >= 0x80 && op <= 0x8f)
+        return 1;
+    if (o->map == 0 && op == 0xff && (o->reg == 4 || o->reg == 5))
+        return 2;
+    return 0;
+}
+
+/* Whether X is a jmp or a jcc to an offset. */
+static int so_fs_jump(const struct XedDecodedInst *x)
+{
+    int op = x->op.opcode;
+    return (x->op.map == 0 && ((op >= 0x70 && op <= 0x7f) || op == 0xe9 || op == 0xeb)) ||
+           (x->op.map == 1 && op >= 0x80 && op <= 0x8f);
+}
+
+/* Whether an instruction can move to a stub: no call (its return address
+ * is a part of the unwind table), no loop, and no trap of a raw system
+ * call. */
+static int so_fs_can_move(const struct XedDecodedInst *x)
+{
+    int64_t rel;
+    if (so_fs_branch(x, &rel) && !so_fs_jump(x))
+        return 0;
+    if (x->op.map == 0 && x->op.opcode == 0xff && (x->op.reg == 2 || x->op.reg == 3))
+        return 0;
+    if (x->op.map == 0 && (x->op.opcode == 0xc3 || x->op.opcode == 0xc2 || x->op.opcode == 0xcc))
+        return 0;
+    return !(x->op.map == 1 && x->op.opcode == 0x0b); /* ud2 */
+}
+
+/* The changes in the function [P, END). PADS: it has landing pads. */
+static int so_fs_code(bcn_so_t *s, uint8_t *p, uint8_t *end, int pads)
+{
+    struct XedDecodedInst x;
+    struct so_ins *v = NULL;
+    size_t n = 0, cap = 0, i, k;
+    int unknown = pads, ok = 0, need = 0;
+    uint8_t *q;
+    int64_t rel;
+
+    for (q = p; (q = memchr(q, 0x64, (size_t)(end - q))); q++)
+        if (q + 3 < end)
+            break;
+    if (!q)
+        return 1;
+    for (q = p; q < end; q += x.length) {
+        if (!so_fs_decode(&x, q, end))
+            break;
+        if (n == cap) {
+            struct so_ins *w = realloc(v, (cap = cap ? cap * 2 : 256) * sizeof(*v));
+            if (!w) {
+                fail(&s->l, "no memory");
+                goto out;
+            }
+            v = w;
+        }
+        memset(&v[n], 0, sizeof(*v));
+        v[n].off = (uint32_t)(q - p);
+        v[n].len = x.length;
+        if (so_fs_branch(&x, &rel) == 2)
+            unknown = 1;
+        if (x.op.nseg_prefixes && x.op.seg_ovd == XED_SEG_FS && x.op.has_modrm && x.op.mod != 3 &&
+            x.op.opcode != 0x8d) {
+            /* %fs:DISP32 with no register: rm 4, base 5, index 4 */
+            if (x.op.mod == 0 && x.op.rm == 4 && x.op.base == 5 && x.op.index == 4 && !x.op.rexx) {
+                if (x.op.disp == 0) {
+                    uint32_t slot = so_fs_slot();
+                    uint8_t *pre = q;
+                    while (*pre != 0x64)
+                        pre++;
+                    *pre = 0x65;
+                    memcpy(q + x.op.pos_disp, &slot, 4);
+                    s->fs_nsites++;
+                }
+            } else {
+                v[n].fs = 1;
+                need++;
+            }
+        }
+        n++;
+    }
+    if (!need) {
+        ok = 1;
+        goto out;
+    }
+    /* The targets of the branches: the instructions are in order. */
+    for (i = 0; i < n; i++) {
+        size_t lo = 0, hi = n;
+        int64_t t;
+        if (!so_fs_decode(&x, p + v[i].off, end) || so_fs_branch(&x, &rel) != 1)
+            continue;
+        t = (int64_t)v[i].off + v[i].len + rel;
+        while (lo < hi) {
+            size_t mid = (lo + hi) / 2;
+            if ((int64_t)v[mid].off < t)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        if (lo < n && (int64_t)v[lo].off == t)
+            v[lo].target = 1;
+        else if (t >= 0 && t < end - p)
+            unknown = 1; /* into an instruction */
+    }
+    for (i = 0; i < n; i++) {
+        size_t a = i, b = i + 1, size = v[i].len;
+        uint8_t *stub, *w, *from, *to;
+        int32_t d;
+        if (!v[i].fs || v[i].moved)
+            continue;
+        while (size < 5 && !unknown && b < n && !v[b].target &&
+               so_fs_decode(&x, p + v[b].off, end) && so_fs_can_move(&x))
+            size += v[b++].len;
+        while (size < 5 && !unknown && a > 0 && !v[a].target && !v[a - 1].moved &&
+               so_fs_decode(&x, p + v[a - 1].off, end) && so_fs_can_move(&x))
+            size += v[--a].len;
+        if (size < 5) {
+            fail(&s->l, SO_IE_TEXT ", and an instruction at 0x%llx has no room for a jump",
+                 (unsigned long long)(p + v[i].off - s->base));
+            goto out;
+        }
+        if (s->fs_nstubs >= s->fs_stub_cap) {
+            fail(&s->l, SO_IE_TEXT " in more than %d places", (int)s->fs_stub_cap);
+            goto out;
+        }
+        stub = w = s->fs_stubs + s->fs_nstubs * SO_FS_STUB;
+        from = p + v[a].off;
+        to = p + v[b - 1].off + v[b - 1].len;
+        for (k = a; k < b; k++) {
+            const uint8_t *ins = p + v[k].off;
+            v[k].moved = 1;
+            if (!so_fs_decode(&x, ins, end))
+                goto out;
+            /* The room of one instruction and of the jump back. */
+            if (w + 64 + 5 > stub + SO_FS_STUB && k > a && v[k].fs) {
+                fail(&s->l, SO_IE_TEXT ", and a stub at 0x%llx is too long",
+                     (unsigned long long)(ins - s->base));
+                goto out;
+            }
+            if (v[k].fs) {
+                uint8_t *e = so_fs_emit(w, ins, &x);
+                if (!e) {
+                    fail(&s->l, SO_IE_TEXT ", with an instruction at 0x%llx that the loader does "
+                                           "not support", (unsigned long long)(ins - s->base));
+                    goto out;
+                }
+                w = e;
+                s->fs_nsites++;
+            } else if (so_fs_jump(&x)) { /* the form with 4 bytes */
+                const uint8_t *t = ins + x.length + x.op.disp;
+                if (x.op.map == 0 && x.op.opcode >= 0xe0) {
+                    *w++ = 0xe9;
+                } else {
+                    *w++ = 0x0f;
+                    *w++ = (uint8_t)(0x80 | (x.op.opcode & 15));
+                }
+                d = (int32_t)(t - (w + 4));
+                memcpy(w, &d, 4);
+                w += 4;
+            } else {
+                memcpy(w, ins, x.length);
+                if (x.op.has_modrm && x.op.mod == 0 && x.op.rm == 5) { /* DISP(%rip) */
+                    int64_t t = x.op.disp + (int64_t)(ins - w);
+                    d = (int32_t)t;
+                    if (d != t) {
+                        fail(&s->l, SO_IE_TEXT ", and a stub is too far from its data");
+                        goto out;
+                    }
+                    memcpy(w + x.op.pos_disp, &d, 4);
+                }
+                w += x.length;
+            }
+        }
+        *w = 0xe9; /* jmp TO */
+        d = (int32_t)(to - (w + 5));
+        memcpy(w + 1, &d, 4);
+        memset(from, 0xcc, (size_t)(to - from));
+        *from = 0xe9; /* jmp STUB */
+        d = (int32_t)(stub - (from + 5));
+        memcpy(from + 1, &d, 4);
+        s->fs_nstubs++;
+    }
+    ok = 1;
+out:
+    free(v);
+    return ok;
+}
+#endif
+
 /* 1 when [A, A + N) is in the code (PF_X) of the library. */
 static int so_raw_exec(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, uint64_t a, uint64_t n)
 {
@@ -4595,9 +5081,25 @@ static int so_raw_scan(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, const bc
                 so_raw_cie(cie + 4, cie + 4 + clen, &enc, &z) &&
                 (q = so_raw_ptr(body + 4, next, enc, &start)) &&
                 so_raw_ptr(q, next, enc & 0x0f, &size) && size &&
-                so_raw_exec(s, ph, phnum, start, size) &&
-                !so_raw_code(s, (uint8_t *)(uintptr_t)start, (uint8_t *)(uintptr_t)(start + size)))
-                return 0;
+                so_raw_exec(s, ph, phnum, start, size)) {
+                uint8_t *f = (uint8_t *)(uintptr_t)start;
+                if (so_raw_wanted() && !so_raw_code(s, f, f + size))
+                    return 0;
+#if defined(__x86_64__)
+                if (s->fs_wanted) {
+                    /* The augmentation data of an FDE has the address of
+                     * the landing pads, or 0. */
+                    uint64_t aug = 0;
+                    int pads = 0;
+                    const uint8_t *d = so_raw_ptr(q, next, enc & 0x0f, &size);
+                    if (z && d && (d = so_raw_uleb(d, next, &aug)) && aug <= (uint64_t)(next - d))
+                        for (; aug; aug--)
+                            pads |= *d++ != 0;
+                    if (!so_fs_code(s, f, f + size, pads))
+                        return 0;
+                }
+#endif
+            }
         }
         p = next;
     }
@@ -4697,6 +5199,17 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     if (so_raw_wanted())
         s.raw_stub_cap = so_raw_svc_count(bytes, size, ph, eh->e_phnum);
     raw_size = (s.raw_stub_cap * BCN_RAW_STUB + page - 1) & ~(page - 1);
+#else
+    /* The stubs of so_fs_code(), for a library with the initial exec
+     * model (DF_STATIC_TLS). */
+    s.fs_wanted = so_fs_wanted();
+    if (s.fs_wanted && dynp->p_offset <= size && dynp->p_filesz <= size - dynp->p_offset) {
+        const bcn_dyn *d = (const bcn_dyn *)(bytes + dynp->p_offset);
+        for (j = 0; j < dynp->p_filesz / sizeof(*d) && d[j].d_tag != BCN_DT_NULL; j++)
+            if (d[j].d_tag == BCN_DT_FLAGS && (d[j].d_val & 0x10))
+                s.fs_stub_cap = SO_FS_STUBS;
+    }
+    raw_size = s.fs_stub_cap * SO_FS_STUB;
 #endif
     map = mmap(NULL, total + s.near_size + raw_size, PROT_READ | PROT_WRITE,
                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -4709,7 +5222,7 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     if (s.near_size)
         s.near = (uint8_t *)map + total;
     if (raw_size)
-        s.raw_stubs = (uint8_t *)map + total + s.near_size;
+        s.raw_stubs = s.fs_stubs = (uint8_t *)map + total + s.near_size;
     s.base = (uint8_t *)map - s.lo;
     for (i = 0; i < eh->e_phnum; i++)
         if (ph[i].p_type == BCN_PT_LOAD && ph[i].p_filesz)
@@ -4873,20 +5386,29 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
         goto out;
     /* The raw system calls of Linux, before any code of the library runs
      * (the resolvers of IRELATIVE and the constructors). */
-    if (so_raw_wanted()) {
+#if defined(__x86_64__)
+    for (i = 0; i < eh->e_phnum; i++)
+        if (ph[i].p_type == BCN_PT_LOAD && (ph[i].p_flags & BCN_PF_X) && ph[i].p_filesz)
+            so_morph_guard(s.base + ph[i].p_vaddr, (size_t)ph[i].p_filesz);
+#endif
+    if (so_raw_wanted() || s.fs_wanted) {
         int r;
         if (!so_raw_scan(&s, ph, eh->e_phnum, ehfp))
             goto out;
-#if defined(__aarch64__)
         /* The stubs: no signal. */
         if (raw_size) {
+#if defined(__aarch64__)
             __builtin___clear_cache((char *)s.raw_stubs, (char *)s.raw_stubs + raw_size);
+#endif
             if (mprotect(s.raw_stubs, raw_size, PROT_READ | PROT_EXEC)) {
-                fail(&s.l, "the stubs of the raw system calls cannot be executable: %s",
-                     strerror(errno));
+                fail(&s.l, "the stubs of the library cannot be executable: %s", strerror(errno));
                 goto out;
             }
         }
+        if (s.fs_nsites && nif_debug)
+            fprintf(stderr, "nif_tls: %zu instructions with %%fs and %zu stubs in %s\n",
+                    s.fs_nsites, s.fs_nstubs, file);
+#if defined(__aarch64__)
         if (s.nraw && nif_debug)
             fprintf(stderr, "nif_syscall: %zu raw system calls of Linux in %s\n", s.nraw, file);
         if (0) {
@@ -4917,11 +5439,7 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     }
 #endif
 
-#if defined(__x86_64__)
-    for (i = 0; i < eh->e_phnum; i++)
-        if (ph[i].p_type == BCN_PT_LOAD && (ph[i].p_flags & BCN_PF_X) && ph[i].p_filesz)
-            so_morph_guard(s.base + ph[i].p_vaddr, (size_t)ph[i].p_filesz);
-#else
+#if defined(__aarch64__)
     if (so_win() && !so_personality(&s, ehfp))
         goto out;
     if (s.near && mprotect(s.near, s.near_size, PROT_READ)) {

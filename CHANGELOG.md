@@ -86,9 +86,11 @@ notes of its release.
   (with mdex_native and typst) load on x86_64 and aarch64:
   - The loader runs the resolvers of `IRELATIVE` relocations (GCC
     `target_clones`, in libvips).
-  - On Linux x86_64, the initial exec model of thread-local data
-    (`R_X86_64_TPOFF64`) loads (explorer, mimalloc). On the other systems,
-    x86_64 code of this model does not load, and the error names it.
+  - The initial exec model of thread-local data of x86_64
+    (`R_X86_64_TPOFF64`) loads on each system (explorer, mimalloc). On
+    Windows and macOS, a program cannot set `%fs`, so the loader changes
+    the instructions of the library that use it. See "Thread-local data
+    on Windows and macOS" in `docs/NIFS.md`.
   - The static TLS area of the libraries is 64 KiB (it was 32 KiB), for
     DuckDB. Each thread of the VM has 32 KiB more memory.
   - About 90 more names of glibc: the semaphores of POSIX (the `sem_t`
@@ -119,9 +121,10 @@ notes of its release.
 - A Mix project with 16 popular packages that have a precompiled NIF
   (adbc, autumn, duckdbex, ex_keccak, ex_secp256k1, explorer, html5ever,
   lazy_html, mdex, mjml, resvg, tiktoken, tokenizers, typst, vix and
-  wasmex) runs 16 of 16 on Linux for x86_64 and for aarch64, with
-  `beam.com DIR` and as a program of `-o`
-  (`tests/programs/nif_top_check`). CI runs it on each system. For it:
+  wasmex) runs 16 of 16 on Linux, Windows and macOS on x86_64 and arm64,
+  and on FreeBSD, NetBSD and OpenBSD on x86_64, with `beam.com DIR` and as
+  a program of `-o` (`tests/programs/nif_top_check`). CI runs it on each
+  system. For it:
   - `strerror_r()` and `__xpg_strerror_r()` of a NIF library of Linux
     have the results of glibc and musl, and `strerror()` takes the error
     numbers of Linux. Before, Rust std panicked at the text of an error
@@ -139,15 +142,12 @@ notes of its release.
     resvg and wasmex).
   - The check counts a package whose NIF does not load as a failure,
     not as a package that the project does not have.
-- On FreeBSD, NetBSD and OpenBSD, a NIF library of Linux for x86_64 can
-  use the initial exec model of thread-local data (`R_X86_64_TPOFF64`):
-  explorer works there. Before, it loaded only on Linux.
 - Off Linux, a NIF library of Linux that makes the system calls of Linux
   itself (the `syscall` or `svc #0` instruction, as the backend
   `linux_raw` of rustix does) no longer runs other system calls of the
   host. The loader changes each such instruction to a trap and runs the
   call with the numbers and the structures of Linux: the calls of files,
-  folders, pipes, file locks, memory and epoll, `getrandom`,
+  folders, pipes, file locks, sockets, memory and epoll, `getrandom`,
   `clock_gettime` and others. On aarch64 (Windows on ARM64), each call
   goes through a stub of its own, with no signal.
   Each other call gives `-ENOSYS`. 13 of 68 popular packages make such
@@ -156,15 +156,18 @@ notes of its release.
   of Linux work: Cosmopolitan has other values of `R_OK`, `W_OK` and
   `X_OK` there (the generic rights of Windows), and refused the values of
   Linux with `EINVAL`.
-- On x86_64 on FreeBSD, NetBSD and macOS, `epoll` and `eventfd` of a NIF
-  library of Linux use kqueue, through glibc and with raw system calls:
-  the I/O driver of Tokio (mio) and async-io work there. wasmex runs on
-  FreeBSD, NetBSD and an Intel Mac. See "epoll and eventfd on kqueue" in
-  `docs/NIFS.md`.
-- On Windows, on x64 and arm64, a NIF library of Linux has `epoll` and
-  `eventfd`, through glibc and with raw system calls: the I/O driver of
-  Tokio (mio) works there. wasmex runs on both. For it, the loader also
-  gives a library on Windows:
+- Off Linux, a NIF library of Linux has `epoll` and `eventfd`, through
+  glibc and with raw system calls: the loader has its own on `poll()`. The
+  I/O driver of Tokio (mio) and async-io work with it. See "epoll and
+  eventfd" in `docs/NIFS.md`.
+- Off Linux, a NIF library of Linux can make its own network connections:
+  the loader changes the numbers of the address families, the options,
+  the flags and the errors of sockets, and `getaddrinfo()`. On Windows,
+  the library also gets the root certificates of Windows
+  (`SSL_CERT_FILE`). The HTTPS client of explorer reads files of S3. See
+  "The network functions" in `docs/NIFS.md`.
+- wasmex runs on each system. For it, the loader gives a NIF library of
+  Linux on Windows:
   - Memory that is reserved and not in use until `mprotect()`, and
     `munmap()` of a part of a mapping.
   - The address of the fault in the handler of a `SIGSEGV`, and on arm64
@@ -173,8 +176,9 @@ notes of its release.
     Windows does not permit in a program.
   - `membarrier()`, and `socketpair()` with `SOCK_NONBLOCK`.
 
-  See "epoll and eventfd on Windows" and "Libraries that write code, on
-  Windows" in `docs/NIFS.md`.
+  On OpenBSD, the stacks that a library makes itself are memory of
+  `MAP_STACK`: without it, the kernel ends the program. See "Libraries
+  that write code" in `docs/NIFS.md`.
 - On FreeBSD and macOS, a handler of `SIGSEGV` of a NIF library of Linux
   also gets the `SIGBUS` of an access to a page that does not permit it.
   Before, a load of a WebAssembly module outside its memory (wasmex) ended

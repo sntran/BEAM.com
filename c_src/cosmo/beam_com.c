@@ -2151,6 +2151,15 @@ static char *windows_write_cacerts(void)
     return path;
 }
 
+/* The file of windows_write_cacerts(), or NULL: SSL_CERT_FILE of the NIF
+ * libraries of Linux (bcn_glibc_getenv() of beam_com_nif_glibc.c). */
+const char *beam_com_windows_cacerts(void);
+
+const char *beam_com_windows_cacerts(void)
+{
+    return windows_tmp_files[1];
+}
+
 static int has_arg(const struct arglist *l, const char *arg)
 {
     int i;

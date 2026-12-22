@@ -769,11 +769,11 @@ static int bcn_glibc_rwlock_timedwrlock(pthread_rwlock_t *l, const struct timesp
 /*
  * The names that the std of Rust for glibc and other libraries need (the
  * builds of explorer, wasmex, ex_secp256k1, resvg and other packages of
- * Hex; tests/programs/keccak_check.erl). A library often only names them: a function that a NIF does
- * not call still must have an address for the load. The numbers of Linux
- * become the numbers of the system; a function of Linux that the system
- * does not have (waitid, mkfifo, and epoll and eventfd on another system
- * than Linux) fails with ENOSYS.
+ * Hex; tests/programs/keccak_check.erl). A library often only names them: a
+ * function that a NIF does not call still must have an address for the
+ * load. The numbers of Linux become the numbers of the system. A function
+ * of Linux that the system does not have (waitid, mkfifo) fails with
+ * ENOSYS.
  */
 static int bcn_glibc_dir(int dir)
 {
@@ -841,11 +841,7 @@ static int bcn_glibc_eaccess(const char *path, int mode)
  * driver of Tokio (mio) needs them: wasmex starts a runtime of Tokio with
  * each driver.
  *
- * On x86_64 on FreeBSD, NetBSD and macOS (an Intel Mac), the functions
- * use kqueue (bcn_kq_*, below). On Windows, they use poll()
- * (beam_com_nif_epoll.c). On OpenBSD (bcn_kq_ok()), they fail with
- * ENOSYS, and the panic of the library is an error of the call
- * (nif_panicked).
+ * On another system, the functions use poll() (beam_com_nif_epoll.c).
  */
 #if defined(__x86_64__)
 #define BCN_NR_EPOLL_CREATE1 291
@@ -874,362 +870,16 @@ static int bcn_glibc_eaccess(const char *path, int mode)
 #define BCN_LINUX_O_CLOEXEC 0x80000
 #define BCN_LINUX_O_NONBLOCK 0x800
 
-#if defined(__x86_64__)
-#include <fcntl.h>
+/* The network functions on another system than Linux. */
+#include "beam_com_nif_net.c"
 
-/*
- * epoll on kqueue. An epoll fd is a kqueue. EPOLLIN (and EPOLLPRI and
- * EPOLLRDHUP) is the filter EVFILT_READ, and EPOLLOUT is EVFILT_WRITE.
- * EPOLLET is EV_CLEAR and EPOLLONESHOT is EV_ONESHOT: mio uses EPOLLET,
- * as it uses EV_CLEAR on the BSD systems. The data of the event is the
- * udata of each filter, and epoll_wait() gives one event for each filter:
- * EV_EOF of EVFILT_READ is EPOLLRDHUP, EV_EOF of EVFILT_WRITE is
- * EPOLLHUP, and EV_EOF with an error is EPOLLERR.
- *
- * The system calls and the struct kevent of each system:
- *
- *   FreeBSD  kqueue 362, kevent 560: 64 bytes (ext[4]), filters -1, -2.
- *   OpenBSD  kqueue 269, kevent 72: 32 bytes, filters -1, -2.
- *   NetBSD   kqueue 344, __kevent100 501: 72 bytes (a filter and flags of
- *            32 bits, ext[4]), filters 0, 1. Before NetBSD 11,
- *            __kevent50 435: 40 bytes, with no ext.
- *   macOS    kqueue 362, kevent 363 (BSD class 0x2000000): 32 bytes,
- *            filters -1, -2.
- *
- * The flags have the same values on each system.
- */
-#define BCN_EV_ADD 0x1u
-#define BCN_EV_DELETE 0x2u
-#define BCN_EV_ONESHOT 0x10u
-#define BCN_EV_CLEAR 0x20u
-#define BCN_EV_ERROR 0x4000u
-#define BCN_EV_EOF 0x8000u
-#define BCN_KQ_READ 0
-#define BCN_KQ_WRITE 1
-#define BCN_KQ_MAX 64
-
-struct bcn_kev {
-    uint64_t ident;
-    int filter; /* BCN_KQ_READ or BCN_KQ_WRITE */
-    unsigned flags, fflags;
-    int64_t data;
-    uint64_t udata;
-};
-
-/* A system call of a BSD system: the value, or -1 with errno. The carry
- * flag tells an error. */
-static long bcn_bsd_call(long nr, long a, long b, long c, long d, long e, long f)
-{
-    register long r10 __asm__("r10") = d;
-    register long r8 __asm__("r8") = e;
-    register long r9 __asm__("r9") = f;
-    unsigned char cf;
-    __asm__ volatile("syscall\n\tsetc %1"
-                     : "+a"(nr), "=q"(cf), "+D"(a), "+S"(b), "+d"(c), "+r"(r10), "+r"(r8),
-                       "+r"(r9)
-                     :
-                     : "rcx", "r11", "memory", "cc");
-    if (cf) {
-        errno = (int)nr;
-        return -1;
-    }
-    return nr;
-}
-
-/* Not on OpenBSD: there, wasmex ended the VM (Illegal instruction, CI run
- * 50881433033). A possible cause, which no test shows: OpenBSD permits a
- * stack only in memory of MAP_STACK, and wasmtime runs its code on stacks
- * of its own mmap() with no MAP_STACK. With no epoll, the runtime of
- * Tokio does not start, and the call of wasmex gives an error. */
-static int bcn_kq_ok(void)
-{
-    return IsFreebsd() || IsNetbsd() || IsXnu();
-}
-
-/* NetBSD: 501 (NetBSD 11), else 435. */
-static int bcn_kq_netbsd_new = -1;
-
-/* The size of a struct kevent of the system. */
-static size_t bcn_kq_size(void)
-{
-    if (IsFreebsd())
-        return 64;
-    if (IsNetbsd())
-        return bcn_kq_netbsd_new == 0 ? 40 : 72;
-    return 32;
-}
-
-static void bcn_kq_put(unsigned char *p, const struct bcn_kev *k)
-{
-    size_t n = bcn_kq_size();
-    memset(p, 0, n);
-    memcpy(p, &k->ident, 8);
-    if (IsNetbsd()) {
-        uint32_t f = k->filter == BCN_KQ_WRITE ? 1 : 0, fl = k->flags;
-        memcpy(p + 8, &f, 4);
-        memcpy(p + 12, &fl, 4);
-        memcpy(p + 16, &k->fflags, 4);
-        memcpy(p + 24, &k->data, 8);
-        memcpy(p + 32, &k->udata, 8);
-    } else {
-        int16_t f = k->filter == BCN_KQ_WRITE ? -2 : -1;
-        uint16_t fl = (uint16_t)k->flags;
-        memcpy(p + 8, &f, 2);
-        memcpy(p + 10, &fl, 2);
-        memcpy(p + 12, &k->fflags, 4);
-        memcpy(p + 16, &k->data, 8);
-        memcpy(p + 24, &k->udata, 8);
-    }
-}
-
-static void bcn_kq_get(const unsigned char *p, struct bcn_kev *k)
-{
-    memcpy(&k->ident, p, 8);
-    if (IsNetbsd()) {
-        uint32_t f, fl;
-        memcpy(&f, p + 8, 4);
-        memcpy(&fl, p + 12, 4);
-        memcpy(&k->fflags, p + 16, 4);
-        memcpy(&k->data, p + 24, 8);
-        memcpy(&k->udata, p + 32, 8);
-        k->filter = f == 1 ? BCN_KQ_WRITE : BCN_KQ_READ;
-        k->flags = fl;
-    } else {
-        int16_t f;
-        uint16_t fl;
-        memcpy(&f, p + 8, 2);
-        memcpy(&fl, p + 10, 2);
-        memcpy(&k->fflags, p + 12, 4);
-        memcpy(&k->data, p + 16, 8);
-        memcpy(&k->udata, p + 24, 8);
-        k->filter = f == -2 ? BCN_KQ_WRITE : BCN_KQ_READ;
-        k->flags = fl;
-    }
-}
-
-static int bcn_kq_create(void)
-{
-    long nr = IsFreebsd() ? 362 : IsOpenbsd() ? 269 : IsNetbsd() ? 344 : 0x2000000 | 362;
-    return (int)bcn_bsd_call(nr, 0, 0, 0, 0, 0, 0);
-}
-
-/* kevent(): the number of events, or -1 with errno. */
-static int bcn_kq_kevent(int kq, const void *changes, int nchanges, void *events, int nevents,
-                         const struct timespec *ts)
-{
-    long r;
-    if (IsNetbsd()) {
-        if (bcn_kq_netbsd_new != 0) {
-            r = bcn_bsd_call(501, kq, (long)changes, nchanges, (long)events, nevents, (long)ts);
-            if (r >= 0 || errno != ENOSYS || bcn_kq_netbsd_new == 1) {
-                if (r >= 0)
-                    bcn_kq_netbsd_new = 1;
-                return (int)r;
-            }
-            /* No __kevent100: the structures of the caller have the size
-             * of NetBSD 11, so the caller gets EAGAIN once and builds
-             * them again. */
-            bcn_kq_netbsd_new = 0;
-            errno = EAGAIN;
-            return -1;
-        }
-        return (int)bcn_bsd_call(435, kq, (long)changes, nchanges, (long)events, nevents, (long)ts);
-    }
-    return (int)bcn_bsd_call(IsFreebsd() ? 560 : IsOpenbsd() ? 72 : 0x2000000 | 363, kq,
-                             (long)changes, nchanges, (long)events, nevents, (long)ts);
-}
-
-/* One change of a filter: 0, or -1 with errno. */
-static int bcn_kq_change(int kq, int fd, int filter, unsigned flags, uint64_t udata)
-{
-    unsigned char buf[72];
-    struct bcn_kev k = { (uint64_t)fd, filter, flags, 0, 0, udata };
-    int r, i;
-    for (i = 0; i < 2; i++) {
-        bcn_kq_put(buf, &k);
-        r = bcn_kq_kevent(kq, buf, 1, NULL, 0, NULL);
-        if (r >= 0)
-            return 0;
-        if (!(IsNetbsd() && errno == EAGAIN && bcn_kq_netbsd_new == 0))
-            return -1;
-    }
-    return -1;
-}
-
-static int bcn_kq_epoll_create(int flags)
-{
-    int kq;
-    if (flags & ~BCN_LINUX_O_CLOEXEC) {
-        errno = EINVAL;
-        return -1;
-    }
-    if ((kq = bcn_kq_create()) < 0)
-        return -1;
-    /* A kqueue does not go to a child of fork(). */
-    if (flags & BCN_LINUX_O_CLOEXEC)
-        fcntl(kq, F_SETFD, FD_CLOEXEC);
-    return kq;
-}
-
-static int bcn_kq_epoll_ctl(int kq, int op, int fd, const void *event)
-{
-    unsigned ev, flags;
-    uint64_t data;
-    int r, w, e;
-    if (op == BCN_EPOLL_CTL_DEL) {
-        r = bcn_kq_change(kq, fd, BCN_KQ_READ, BCN_EV_DELETE, 0);
-        e = errno;
-        w = bcn_kq_change(kq, fd, BCN_KQ_WRITE, BCN_EV_DELETE, 0);
-        if (!r || !w)
-            return 0;
-        errno = e;
-        return -1;
-    }
-    if (op != BCN_EPOLL_CTL_ADD && op != BCN_EPOLL_CTL_MOD) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (!event) {
-        errno = EFAULT;
-        return -1;
-    }
-    memcpy(&ev, event, 4);
-    memcpy(&data, (const char *)event + 4, 8);
-    flags = BCN_EV_ADD | (ev & BCN_EPOLLET ? BCN_EV_CLEAR : 0) |
-            (ev & BCN_EPOLLONESHOT ? BCN_EV_ONESHOT : 0);
-    if (ev & (BCN_EPOLLIN | BCN_EPOLLPRI | BCN_EPOLLRDHUP)) {
-        if (bcn_kq_change(kq, fd, BCN_KQ_READ, flags, data))
-            return -1;
-    } else if (op == BCN_EPOLL_CTL_MOD) {
-        bcn_kq_change(kq, fd, BCN_KQ_READ, BCN_EV_DELETE, 0);
-    }
-    if (ev & BCN_EPOLLOUT) {
-        if (bcn_kq_change(kq, fd, BCN_KQ_WRITE, flags, data))
-            return -1;
-    } else if (op == BCN_EPOLL_CTL_MOD) {
-        bcn_kq_change(kq, fd, BCN_KQ_WRITE, BCN_EV_DELETE, 0);
-    }
-    return 0;
-}
-
-/* EVENTS: the struct epoll_event of Linux for x86_64, packed (12 bytes). */
-static int bcn_kq_epoll_wait(int kq, void *events, int max, int timeout)
-{
-    unsigned char buf[BCN_KQ_MAX * 72];
-    struct timespec ts, *tp = NULL;
-    struct bcn_kev k;
-    int n = max > BCN_KQ_MAX ? BCN_KQ_MAX : max, r, i, tries;
-    size_t size;
-    if (max <= 0 || !events) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (timeout >= 0) {
-        ts.tv_sec = timeout / 1000;
-        ts.tv_nsec = (long)(timeout % 1000) * 1000000;
-        tp = &ts;
-    }
-    for (tries = 0;; tries++) {
-        size = bcn_kq_size();
-        r = bcn_kq_kevent(kq, NULL, 0, buf, n, tp);
-        if (r >= 0 || tries || !(IsNetbsd() && errno == EAGAIN && bcn_kq_netbsd_new == 0))
-            break;
-    }
-    if (r < 0)
-        return -1;
-    for (i = 0; i < r; i++) {
-        unsigned e;
-        bcn_kq_get(buf + (size_t)i * size, &k);
-        if (k.filter == BCN_KQ_WRITE) {
-            e = BCN_EPOLLOUT;
-            if (k.flags & BCN_EV_EOF)
-                e |= BCN_EPOLLHUP;
-        } else {
-            e = BCN_EPOLLIN;
-            if (k.flags & BCN_EV_EOF)
-                e |= BCN_EPOLLRDHUP;
-        }
-        if ((k.flags & BCN_EV_ERROR) || ((k.flags & BCN_EV_EOF) && k.fflags))
-            e |= BCN_EPOLLERR;
-        memcpy((char *)events + (size_t)i * 12, &e, 4);
-        memcpy((char *)events + (size_t)i * 12 + 4, &k.udata, 8);
-    }
-    return r;
-}
-
-/*
- * eventfd: a FIFO that is open for read and write, which the BSD systems
- * and macOS permit. A write of the 8 bytes of a value goes to the FIFO,
- * and a read gives the 8 bytes of one write: an event of EVFILT_READ for
- * each write. mio writes 1 to wake the driver, and reads only when a
- * write gives EAGAIN (a full FIFO), so the value that a read gives does
- * not matter to it. EFD_SEMAPHORE is not supported.
- */
-static int bcn_kq_eventfd(unsigned initval, int flags)
-{
-    char dir[512], path[600];
-    const char *tmp = getenv("TMPDIR");
-    long nr = IsXnu() ? 0x2000000 | 132 : 132; /* mkfifo */
-    int fd, e;
-    if (flags & ~(BCN_LINUX_O_CLOEXEC | BCN_LINUX_O_NONBLOCK)) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (!tmp || !*tmp)
-        tmp = "/tmp";
-    if (snprintf(dir, sizeof(dir), "%s/beam_com_efd.XXXXXX", tmp) >= (int)sizeof(dir)) {
-        errno = ENAMETOOLONG;
-        return -1;
-    }
-    if (!mkdtemp(dir))
-        return -1;
-    snprintf(path, sizeof(path), "%s/e", dir);
-    if (bcn_bsd_call(nr, (long)path, 0600, 0, 0, 0, 0) < 0) {
-        e = errno;
-        rmdir(dir);
-        errno = e;
-        return -1;
-    }
-    fd = open(path, O_RDWR | (flags & BCN_LINUX_O_NONBLOCK ? O_NONBLOCK : 0) |
-                        (flags & BCN_LINUX_O_CLOEXEC ? O_CLOEXEC : 0));
-    e = errno;
-    unlink(path);
-    rmdir(dir);
-    errno = e;
-    if (fd >= 0 && initval) {
-        uint64_t v = initval;
-        if (write(fd, &v, 8) != 8) {
-            e = errno;
-            close(fd);
-            errno = e;
-            return -1;
-        }
-    }
-    return fd;
-}
-#endif
-
-static int bcn_glibc_msg(int f);
-static ssize_t bcn_glibc_send(int fd, const void *b, size_t n, int f);
-static ssize_t bcn_glibc_recv(int fd, void *b, size_t n, int f);
-static ssize_t bcn_glibc_sendto(int fd, const void *b, size_t n, int f, const struct sockaddr *a,
-                                socklen_t al);
-static ssize_t bcn_glibc_recvfrom(int fd, void *b, size_t n, int f, struct sockaddr *a,
-                                  socklen_t *al);
-
-/* epoll and eventfd on poll(), for Windows. */
+/* epoll and eventfd on poll(), on another system than Linux. */
 #include "beam_com_nif_epoll.c"
 
 static int bcn_glibc_epoll_create1(int flags)
 {
     if (bcn_ep_on())
         return bcn_ep_create(flags);
-#if defined(__x86_64__)
-    if (bcn_kq_ok())
-        return bcn_kq_epoll_create(flags);
-#endif
-    if (!IsLinux())
-        return bcn_glibc_enosys();
     return (int)linux_syscall(BCN_NR_EPOLL_CREATE1, flags, 0, 0, 0, 0, 0);
 }
 
@@ -1246,17 +896,11 @@ static int bcn_glibc_epoll_ctl(int epfd, int op, int fd, void *event)
 {
     if (bcn_ep_on())
         return bcn_ep_ctl(epfd, op, fd, event);
-#if defined(__x86_64__)
-    if (bcn_kq_ok())
-        return bcn_kq_epoll_ctl(epfd, op, fd, event);
-#endif
-    if (!IsLinux())
-        return bcn_glibc_enosys();
     return (int)linux_syscall(BCN_NR_EPOLL_CTL, epfd, op, fd, (long)event, 0, 0);
 }
 
-/* The sigset_t of the kernel has 8 bytes. With kqueue and with poll(), a
- * mask of signals is not supported (ENOSYS): mio and Tokio give none. */
+/* The sigset_t of the kernel has 8 bytes. With poll(), a mask of signals
+ * is not supported (ENOSYS): mio and Tokio give none. */
 static int bcn_glibc_epoll_pwait(int epfd, void *events, int max, int timeout,
                                  const void *sigmask)
 {
@@ -1265,15 +909,6 @@ static int bcn_glibc_epoll_pwait(int epfd, void *events, int max, int timeout,
             return bcn_glibc_enosys();
         return bcn_ep_wait(epfd, events, max, timeout);
     }
-#if defined(__x86_64__)
-    if (bcn_kq_ok()) {
-        if (sigmask)
-            return bcn_glibc_enosys();
-        return bcn_kq_epoll_wait(epfd, events, max, timeout);
-    }
-#endif
-    if (!IsLinux())
-        return bcn_glibc_enosys();
     return (int)linux_syscall(BCN_NR_EPOLL_PWAIT, epfd, (long)events, max, timeout,
                                 (long)sigmask, 8);
 }
@@ -1288,12 +923,6 @@ static int bcn_glibc_eventfd(unsigned initval, int flags)
 {
     if (bcn_ep_on())
         return bcn_ep_eventfd(initval, flags);
-#if defined(__x86_64__)
-    if (bcn_kq_ok())
-        return bcn_kq_eventfd(initval, flags);
-#endif
-    if (!IsLinux())
-        return bcn_glibc_enosys();
     return (int)linux_syscall(BCN_NR_EVENTFD2, initval, flags, 0, 0, 0, 0);
 }
 
@@ -1454,14 +1083,110 @@ static void bcn_res_drop(char *a, size_t n, int keep)
     }
 }
 
+/*
+ * The stacks that a library makes on OpenBSD. The kernel of OpenBSD ends a
+ * process that runs on a stack which is not memory of MAP_STACK ("not
+ * MAP_STACK" in dmesg). wasmtime runs its code on stacks of its own: a
+ * mapping of PROT_NONE, whose pages above a guard become accessible with
+ * mprotect(). So each private anonymous mapping of a library up to 64 MB
+ * becomes memory of MAP_STACK: at mmap() with PROT_READ | PROT_WRITE, or
+ * at the first mprotect() to it. MAP_STACK needs a new mapping, which has
+ * zeros: the pages with PROT_NONE since mmap() have no other data. NEW has
+ * one byte for each page, which is 1 for such a page.
+ */
+#define BCN_OBS_MAX ((size_t)64 << 20)
+
+struct bcn_obs {
+    char *addr;
+    size_t size;
+    struct bcn_obs *next;
+    unsigned char new_[];
+};
+
+static struct bcn_obs *bcn_obs_all;
+
+/* Of Cosmopolitan: new pages of MAP_STACK at the address, with zeros. */
+_Bool TellOpenbsdThisIsStackMemory(void *, size_t);
+
+/* After mmap() of a library: P has N bytes with PROT. */
+static void bcn_obs_mapped(void *p, size_t n, int prot)
+{
+    struct bcn_obs *o;
+    size_t pages = (n + 4095) / 4096;
+    if (!IsOpenbsd() || p == MAP_FAILED || !n || n > BCN_OBS_MAX)
+        return;
+    if (prot == (PROT_READ | PROT_WRITE)) {
+        TellOpenbsdThisIsStackMemory(p, pages * 4096);
+        return;
+    }
+    if (prot || !(o = malloc(sizeof(*o) + pages)))
+        return;
+    o->addr = p;
+    o->size = pages * 4096;
+    memset(o->new_, 1, pages);
+    pthread_mutex_lock(&bcn_res_mu);
+    o->next = bcn_obs_all;
+    bcn_obs_all = o;
+    pthread_mutex_unlock(&bcn_res_mu);
+}
+
+/* munmap() of [A, A + N): the pages are not known after it. */
+static void bcn_obs_unmapped(const char *a, size_t n)
+{
+    struct bcn_obs **p, *o;
+    if (!IsOpenbsd())
+        return;
+    pthread_mutex_lock(&bcn_res_mu);
+    for (p = &bcn_obs_all; (o = *p);)
+        if (a < o->addr + o->size && o->addr < a + n) {
+            *p = o->next;
+            free(o);
+        } else {
+            p = &o->next;
+        }
+    pthread_mutex_unlock(&bcn_res_mu);
+}
+
+/* Before mprotect() of [A, A + N) to PROT. */
+static void bcn_obs_protect(char *a, size_t n, int prot)
+{
+    struct bcn_obs *o;
+    size_t i, k;
+    if (!IsOpenbsd() || !prot)
+        return;
+    pthread_mutex_lock(&bcn_res_mu);
+    for (o = bcn_obs_all; o; o = o->next) {
+        char *lo = a > o->addr ? a : o->addr;
+        char *hi = a + n < o->addr + o->size ? a + n : o->addr + o->size;
+        if (lo >= hi)
+            continue;
+        for (i = (size_t)(lo - o->addr) / 4096; o->addr + i * 4096 < hi; i = k) {
+            for (k = i + 1; o->addr + k * 4096 < hi && o->new_[k] == o->new_[i]; k++)
+                ;
+            if (o->new_[i]) {
+                if (prot == (PROT_READ | PROT_WRITE))
+                    TellOpenbsdThisIsStackMemory(o->addr + i * 4096, (k - i) * 4096);
+                memset(o->new_ + i, 0, k - i);
+            }
+        }
+    }
+    pthread_mutex_unlock(&bcn_res_mu);
+}
+
 /* mmap() with the flags of Linux: MAP_PRIVATE 2, MAP_FIXED 0x10 and
  * MAP_ANONYMOUS 0x20. */
 static void *bcn_glibc_mmap(void *a, size_t n, int prot, int flags, int fd, long off)
 {
     struct bcn_res *r;
     size_t page = 4096;
-    if (!IsWindows() || (flags & 0x22) != 0x22 || !n || n > SIZE_MAX / 2)
-        return beam_rs_mmap(a, n, prot, flags, fd, off);
+    if (!IsWindows() || (flags & 0x22) != 0x22 || !n || n > SIZE_MAX / 2) {
+        void *p = beam_rs_mmap(a, n, prot, flags, fd, off);
+        if (flags & 0x10)
+            bcn_obs_unmapped(a, n);
+        else if ((flags & 0x22) == 0x22)
+            bcn_obs_mapped(p, n, prot);
+        return p;
+    }
     if (flags & 0x10) {
         int in, ok = 0;
         n = (n + page - 1) & ~(page - 1);
@@ -1520,6 +1245,7 @@ static int bcn_glibc_munmap(void *a, size_t n)
         if (in)
             return 0;
     }
+    bcn_obs_unmapped(a, n);
     return munmap(a, n);
 }
 
@@ -1609,8 +1335,10 @@ static int bcn_glibc_mprotect(void *a, size_t n, int prot)
             r = bcn_res_mprotect(a, size, prot) ? 0 : -1;
         pthread_mutex_unlock(&bcn_res_mu);
     }
-    if (r > 0)
+    if (r > 0) {
+        bcn_obs_protect(a, n, prot);
         r = mprotect(a, n, prot);
+    }
 #if defined(__aarch64__)
     if (!r && (prot & PROT_EXEC) && (prot & PROT_READ) && !IsLinux())
         __builtin___clear_cache((char *)a, (char *)a + n);
@@ -1679,48 +1407,6 @@ static int bcn_glibc_setrlimit(int r, const struct rlimit *l)
 static int bcn_glibc_getrusage(int who, struct rusage *u)
 {
     return getrusage(who == 1 ? RUSAGE_THREAD : who, u);
-}
-
-/* The flags of the messages of Linux (MSG_PEEK, MSG_DONTWAIT,
- * MSG_WAITALL, MSG_NOSIGNAL): the address of a message keeps its form. */
-static int bcn_glibc_msg(int f)
-{
-    int h = 0;
-    if (f & 0x1)
-        h |= MSG_OOB;
-    if (f & 0x2)
-        h |= MSG_PEEK;
-    if (f & 0x4)
-        h |= MSG_DONTROUTE;
-    if (f & 0x40)
-        h |= MSG_DONTWAIT;
-    if (f & 0x100)
-        h |= MSG_WAITALL;
-    if (f & 0x4000)
-        h |= MSG_NOSIGNAL;
-    return h;
-}
-
-static ssize_t bcn_glibc_send(int fd, const void *b, size_t n, int f)
-{
-    return send(fd, b, n, bcn_glibc_msg(f));
-}
-
-static ssize_t bcn_glibc_recv(int fd, void *b, size_t n, int f)
-{
-    return recv(fd, b, n, bcn_glibc_msg(f));
-}
-
-static ssize_t bcn_glibc_sendto(int fd, const void *b, size_t n, int f, const struct sockaddr *a,
-                                socklen_t al)
-{
-    return sendto(fd, b, n, bcn_glibc_msg(f), a, al);
-}
-
-static ssize_t bcn_glibc_recvfrom(int fd, void *b, size_t n, int f, struct sockaddr *a,
-                                  socklen_t *al)
-{
-    return recvfrom(fd, b, n, bcn_glibc_msg(f), a, al);
 }
 
 /* socketpair(): SOCK_STREAM 1, SOCK_DGRAM 2, SOCK_SEQPACKET 5,
@@ -2205,6 +1891,24 @@ static char *bcn_glibc_nl_langinfo(int item)
     return bcn_glibc_nl_langinfo_l(item, NULL);
 }
 
+/* getenv(): on Windows, SSL_CERT_FILE is the file of the root
+ * certificates of Windows that beam.com makes at its start (beam_com.c),
+ * when the user did not set the variable. A library of Linux looks for
+ * the certificates in /etc/ssl and other folders, which Windows does not
+ * have, and OpenSSL and rustls-native-certs read this variable first. The
+ * environment of the program does not change: its child programs do not
+ * get the file, which beam.com removes at its exit. Weak: not each
+ * program with the loader has beam_com.o. */
+const char *beam_com_windows_cacerts(void) __attribute__((__weak__));
+
+static char *bcn_glibc_getenv(const char *name)
+{
+    char *v = getenv(name);
+    if (!v && IsWindows() && beam_com_windows_cacerts && !strcmp(name, "SSL_CERT_FILE"))
+        v = (char *)beam_com_windows_cacerts();
+    return v;
+}
+
 /* The names, by the name in the library. */
 static const struct {
     const char *name;
@@ -2286,6 +1990,7 @@ static const struct {
     { "futimens", (void *)bcn_glibc_futimens },
     { "get_nprocs", (void *)bcn_glibc_get_nprocs },
     { "get_nprocs_conf", (void *)bcn_glibc_get_nprocs },
+    { "getenv", (void *)bcn_glibc_getenv },
     { "getrlimit", (void *)bcn_glibc_getrlimit },
     { "getrlimit64", (void *)bcn_glibc_getrlimit },
     { "getrusage", (void *)bcn_glibc_getrusage },
@@ -2348,6 +2053,7 @@ static const struct {
     { "recvmmsg", (void *)bcn_glibc_enosys },
     { "removexattr", (void *)bcn_glibc_enotsup },
     { "renameat", (void *)bcn_glibc_renameat },
+    { "secure_getenv", (void *)bcn_glibc_getenv },
     { "sem_destroy", (void *)bcn_glibc_sem_destroy },
     { "sem_getvalue", (void *)bcn_glibc_sem_getvalue },
     { "sem_init", (void *)bcn_glibc_sem_init },

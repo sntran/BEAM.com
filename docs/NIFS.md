@@ -100,8 +100,7 @@ Apple silicon", below). On an Intel Mac, `beam.com` runs as a static
 program with no dyld, and the loader of dylibs gives a dylib only
 `libSystem` and `libiconv`. So on an Intel Mac, `beam.com` gets the
 builds of Linux for x86_64, and loads them as on the other systems on
-x86_64. A build of Linux that uses the initial exec model of
-thread-local data does not load on an Intel Mac (below).
+x86_64.
 
 ### One program for each platform
 
@@ -162,18 +161,14 @@ gives the line of each package. The results:
 - macOS on Apple silicon, with the builds for macOS: 16 of 16. dyld
   loads the six builds of Rust that need names of libSystem that the
   loader of beam.com does not have ("dyld on Apple silicon", below).
-- FreeBSD and NetBSD, with the builds of Linux for x86_64: 16 of 16.
-  wasmex runs with epoll on kqueue and the trap of its raw system calls
-  (below).
-- An Intel Mac, with the builds of Linux for x86_64: 15 of 16. explorer
-  does not load (below).
-- OpenBSD, with the builds of Linux for x86_64: 15 of 16. wasmex does
-  not run (below).
-- Windows on x64, with the builds of Linux for x86_64: 15 of 16.
-  explorer does not load (below).
+- An Intel Mac, FreeBSD, NetBSD and OpenBSD, with the builds of Linux
+  for x86_64: 16 of 16.
+- Windows on x64, with the builds of Linux for x86_64: 16 of 16.
 - Windows on arm64, with the builds of Linux for aarch64: 16 of 16.
-  wasmex runs with the epoll of the loader ("epoll and eventfd on
-  Windows", below).
+
+The program also makes an HTTPS request with the library of explorer: its
+own HTTP client (Tokio and rustls) reads a file of S3, with no part of
+OTP. It works on each of these systems ("The network functions", below).
 
 The step of CI needs approximately 3 GB of free disk space. With less,
 for example on a small disk of a VM, it does not run. It puts its cache
@@ -190,28 +185,18 @@ of `beam.com` while it compiles, and the builder loads the module of
 directory of the source of each package before it compiles, as Mix does:
 the mix task `rustler.new` of rustler reads its templates then.
 
-wasmex starts a runtime of Tokio, whose I/O driver needs `epoll` and
-`eventfd`, and wasmtime calls `membarrier` on aarch64. On Linux, the
-library gets these system calls of the kernel. On x86_64 on FreeBSD,
-NetBSD and macOS, the loader gives them through kqueue ("epoll and
-eventfd on kqueue", below), and on Windows with its own code on `poll()`
-("epoll and eventfd on Windows", below). On OpenBSD, they fail with
-`ENOSYS`, and the call of wasmex gives an error (`nif_panicked`).
+Two packages need more than the functions of a C library:
 
-wasmtime also makes the system calls of Linux itself, with the
-`syscall` instruction (the backend `linux_raw` of rustix): the build for
-x86_64 has 365 of them, for example `mmap`, `munmap`, `mprotect`,
-`fcntl`, `openat` and the calls of sockets. On another system, the same
-numbers are other system calls: `mmap` (9) is `link()` on FreeBSD. A
-test of epoll on kqueue with no trap of these calls ran the runtime of
-Tokio, and then the VM stopped with `SIGSEGV`: wasmtime used the error
-of `link()`, 14, as the address of its memory. The loader now stops
-each such call off Linux ("Raw system calls of Linux", below), and
-wasmex can run there when the loader runs the calls that it needs.
-
-explorer uses the initial exec model of thread-local data, so its build
-for Linux on x86_64 does not load on Windows and on an Intel Mac
-("Precompiled NIF libraries of Linux", below).
+- wasmex starts a runtime of Tokio, whose I/O driver needs `epoll` and
+  `eventfd`. wasmtime also makes the system calls of Linux itself, with
+  the `syscall` instruction (the backend `linux_raw` of rustix): the
+  build for x86_64 has 365 of them. It writes machine code, and runs it
+  on stacks of its own. Off Linux, the loader does all of this ("Raw
+  system calls of Linux" and the sections after it, below).
+- explorer uses the initial exec model of thread-local data, which needs
+  the register `%fs` of Linux. On Windows on x64 and on an Intel Mac, a
+  program cannot set `%fs`, and the loader changes the code of the
+  library ("Thread-local data on Windows and macOS", below).
 
 The limits:
 
@@ -680,8 +665,7 @@ of the library into the C library goes to `beam.com`.
   (through `syscall()`) are the system calls of the kernel, and other
   systems have them as the sections below tell. A function of Linux that
   the system does not have (for example `waitid()`, `mkfifo()` and
-  `inotify_*`) fails with `ENOSYS`. An address of IPv6 in the network functions works
-  only on Linux.
+  `inotify_*`) fails with `ENOSYS`.
 - The libraries of C and C++ name more of glibc (libvips and glib,
   DuckDB, typst). The shims give:
   - The semaphores of POSIX: the `sem_t` of glibc has 32 bytes, and the
@@ -804,8 +788,9 @@ The limits:
     load runs there (`arch_prctl()` on Linux, `sysarch()` on FreeBSD).
   - On OpenBSD and NetBSD, Cosmopolitan keeps the pointer in `%fs` of
     each thread.
-  - On Windows and macOS, a program cannot set `%fs`, so the model does
-    not load there.
+  - On Windows and macOS, a program cannot set `%fs`. The loader changes
+    the instructions of the library that use it ("Thread-local data on
+    Windows and macOS", below).
 - `rustler_precompiled` and `elixir_make` get the file of the system of
   the computer: they read `erlang:system_info(system_architecture)` (O28
   of [`UPSTREAM.md`](UPSTREAM.md)). On Linux and on Windows, that is the
@@ -911,8 +896,12 @@ any code of the library runs (`so_raw_scan()` of
     `futex` and `membarrier` (on Linux and Windows).
   - epoll and eventfd: `epoll_create1`, `epoll_ctl`, `epoll_wait`,
     `epoll_pwait` with no mask of signals, and `eventfd2`, as the
-    functions of glibc ("epoll and eventfd on kqueue" and "epoll and
-    eventfd on Windows", below).
+    functions of glibc ("epoll and eventfd", below).
+  - The network: `socket`, `socketpair`, `connect`, `accept4` (and
+    `accept`), `bind`, `listen`, `shutdown`, `getsockname`,
+    `getpeername`, `setsockopt`, `getsockopt`, `sendto`, `recvfrom`,
+    `sendmsg`, `recvmsg`, `poll` and `ppoll`, as the functions of glibc
+    ("The network functions", below).
   - Memory: `mmap` (the flags of Linux), `munmap`, `mprotect`, `madvise`
     and `mremap`.
   - `statx` gives `-ENOSYS` (rustix then uses `newfstatat`), the calls
@@ -920,7 +909,7 @@ any code of the library runs (`so_raw_scan()` of
     flag gives `-EINVAL`.
 - Each other call gives `-ENOSYS`: the library gets an error, and never
   a wrong system call of the host. The settings of a terminal (`TCGETS`)
-  and the sockets are not done yet. With `BEAM_COM_NIF_DEBUG`, the line
+  are not done yet. With `BEAM_COM_NIF_DEBUG`, the line
   `nif_syscall:` gives the number of each call that gets an error, for
   its first error.
 - On Linux with `BEAM_COM_NIF_SYSCALL=trap`, the project of 16 packages
@@ -939,43 +928,10 @@ kinds, `raw2()` makes 19 checks of files, folders and pipes, and
 `scripts/steps.sh` runs them on Linux as they are and with
 `BEAM_COM_NIF_SYSCALL=trap`, for x86_64 and aarch64.
 
-### epoll and eventfd on kqueue
+### epoll and eventfd
 
-On x86_64 on FreeBSD, NetBSD and macOS, `epoll_create1()`,
-`epoll_ctl()`, `epoll_wait()` and `eventfd()` of a library of Linux use
-kqueue (`bcn_kq_*` of `c_src/cosmo/beam_com_nif_glibc.c`), for the
-functions of glibc and for the raw system calls:
-
-- An epoll fd is a kqueue. `EPOLLIN` (and `EPOLLPRI` and `EPOLLRDHUP`)
-  is the filter `EVFILT_READ`, and `EPOLLOUT` is `EVFILT_WRITE`.
-  `EPOLLET` is `EV_CLEAR`, as mio uses it on the BSD systems, and
-  `EPOLLONESHOT` is `EV_ONESHOT`. The data of the event is the `udata`
-  of each filter. `EV_EOF` of `EVFILT_READ` is `EPOLLRDHUP`, `EV_EOF` of
-  `EVFILT_WRITE` is `EPOLLHUP`, and `EV_EOF` with an error is
-  `EPOLLERR`.
-- The loader writes the `struct kevent` of each system: FreeBSD (64
-  bytes), OpenBSD and macOS (32 bytes), and NetBSD 11 (`__kevent100`, 72
-  bytes, with `__kevent50` before NetBSD 11).
-- An eventfd is a FIFO that is open for read and write. mio writes 1 to
-  wake its driver, and reads only when a write gives `EAGAIN`, so the
-  value that a read gives does not matter to it. `EFD_SEMAPHORE` is not
-  supported.
-- `epoll_pwait()` with a mask of signals gives `ENOSYS`.
-- Not on OpenBSD. There, wasmex ended the VM ("Illegal instruction"). A
-  possible cause, which no test shows: OpenBSD permits a stack only in
-  memory of `MAP_STACK`, and wasmtime runs its code on stacks of its own
-  `mmap()` with no `MAP_STACK`. With no epoll, the runtime of Tokio does
-  not start, and the call of wasmex gives an error.
-
-`ep()` and `ep_raw()` of `tests/cosmo/so_probe.c` use epoll and eventfd
-as mio does, through glibc and with raw system calls: events that come
-once, a wake from another thread, a socket, the close of the peer, and
-`EPOLL_CTL_DEL`.
-
-### epoll and eventfd on Windows
-
-Cosmopolitan has no epoll for Windows. There, the loader gives a library
-of Linux its own epoll and eventfd on `poll()`
+Only Linux has epoll and eventfd. On each other system, the loader gives
+a library of Linux its own epoll and eventfd on `poll()`
 (`c_src/cosmo/beam_com_nif_epoll.c`), on x86_64 and aarch64, for the
 functions of glibc and for the raw system calls:
 
@@ -992,27 +948,85 @@ functions of glibc and for the raw system calls:
 - The value of an eventfd is in the loader, with `EFD_SEMAPHORE`. Its fd
   is a UDP socket of the same kind, so that `poll()` of the library works
   on it.
-- A write of Cosmopolitan to a socket with `O_NONBLOCK` can wait on
-  Windows. For an fd in an epoll, the loader asks `poll()` first, and
-  gives `EAGAIN` for a full socket.
+- `poll()` of the systems differs from Linux after a close. A TCP
+  socket gives `POLLHUP` on OpenBSD and macOS after the close of one
+  side only. For such a socket, the loader reads with `MSG_PEEK` and
+  asks `select()`, and gives `EPOLLRDHUP`, `EPOLLOUT` and `EPOLLHUP` as
+  Linux does.
 - A socket pair of Cosmopolitan is a pipe on Windows. The loader sets
   `O_NONBLOCK` on it with `fcntl()`, for the signal pipe of Tokio.
 - `epoll_pwait()` with a mask of signals gives `ENOSYS`, and an epoll fd
   in another epoll gives `EINVAL`.
-- The numbers of the socket options of a library are of Linux, and the
-  loader does not change them yet. So a NIF library of Linux that makes
-  its own network connections does not work on Windows.
 
-`BEAM_COM_NIF_EPOLL=poll` selects this epoll on each system, for the
-tests. `ep2()` of `tests/cosmo/so_probe.c` checks 12 more parts of epoll
-on TCP sockets, eventfds and a socket pair: the kernel of Linux and this epoll must give
-the same answers.
+`BEAM_COM_NIF_EPOLL=poll` selects this epoll also on Linux, for the
+tests. `ep()` and `ep_raw()` of `tests/cosmo/so_probe.c` use epoll and
+eventfd as mio does, through glibc and with raw system calls. `ep2()`
+checks 12 more parts on TCP sockets, eventfds and a socket pair. The
+kernel of Linux and this epoll must give the same answers.
 
-### Libraries that write code, on Windows
+### The network functions
 
-wasmtime (wasmex) writes machine code, reserves much memory, and uses the
-handlers of crash signals. On Windows, the loader gives a library of
-Linux these properties of Linux:
+Linux, the BSD systems, macOS and Windows have the same functions for
+sockets, with other numbers: `AF_INET6` is 10 on Linux, 23 on Windows and
+30 on macOS. Off Linux, the loader gives a library of Linux functions
+that change these numbers (`c_src/cosmo/beam_com_nif_net.c`), for the
+functions of glibc and for the raw system calls:
+
+- The families, `SOCK_NONBLOCK` and `SOCK_CLOEXEC`, the family in each
+  address, the flags of messages (`MSG_NOSIGNAL`, `MSG_PEEK`), and the
+  options of sockets, TCP, IPv4 and IPv6. An option that the system does
+  not have gives `ENOPROTOOPT`.
+- `SO_ERROR` gives an error number of Linux. The loader asks Windows
+  itself, because Cosmopolitan loses the error of a `connect()` that
+  failed. `SO_DOMAIN` and `SO_PROTOCOL` work on each system.
+- `getaddrinfo()`, `getnameinfo()`, `inet_ntop()` and `inet_pton()` with
+  the numbers and the errors of Linux. The names come from the resolver
+  of Cosmopolitan.
+- `sendmsg()` and `recvmsg()` with one or more buffers. Control data
+  (for example a file descriptor, `SCM_RIGHTS`) works only on Linux.
+  `sendmmsg()` and `recvmmsg()` give `ENOSYS`.
+- The root certificates. A library with OpenSSL or rustls looks for them
+  in files such as `/etc/ssl/cert.pem`, which Windows does not have.
+  `beam.com` makes a file of the root certificates of Windows at its
+  start, for `public_key:cacerts_get/0` ([`PLATFORMS.md`](PLATFORMS.md)).
+  A library on Windows gets the name of this file from
+  `getenv("SSL_CERT_FILE")`, when the user did not set the variable. The
+  environment of the program does not change.
+
+`BEAM_COM_NIF_NET=shim` selects these functions also on Linux, for the
+tests. `net()` of `tests/cosmo/so_probe.c` checks them in 12 parts, with
+TCP and UDP on IPv4 and IPv6, and `certs()` checks the certificates.
+
+### Thread-local data on Windows and macOS
+
+On Linux for x86_64, `%fs` has the thread pointer. A library with the
+initial exec model reads its thread-local data at `%fs` plus an offset. A
+program cannot set `%fs` on Windows and macOS: there, Cosmopolitan has
+its thread pointer in a slot at `%gs`. The loader finds each instruction
+of the library that uses `%fs`, with the decoder of the raw system calls
+(above), and changes it before the code runs (`so_fs_code()` of
+`c_src/cosmo/beam_com_nif_so.c`):
+
+- A read of the thread pointer (`%fs:0`) gets the slot at `%gs`, with an
+  instruction of the same size.
+- A read or a write of a variable at `%fs:(REG)` becomes a jump to a stub
+  after the image. The stub finds the address of the variable and does
+  the same operation. It changes no other register and no flags.
+- The jump has 5 bytes. For a shorter instruction, the instruction beside
+  it moves into the stub too. It moves only when no branch of the
+  function goes to it. When the jump has no room, the library does not
+  load, and the error says so.
+
+With `BEAM_COM_NIF_DEBUG`, the line `nif_tls:` gives the count of the
+instructions and of the stubs. `BEAM_COM_NIF_FS=stub` does this also on
+Linux, for the tests. `forms()` of `tests/cosmo/so_probe_ie.c` checks 12
+forms of instructions.
+
+### Libraries that write code
+
+wasmtime (wasmex) writes machine code, reserves much memory, runs the code
+on its own stacks, and uses the handlers of crash signals. On Windows, the
+loader gives a library of Linux these properties of Linux:
 
 - Memory: the private anonymous mappings of a library are memory of
   `VirtualAlloc()` that the loader manages (`bcn_glibc_mmap()` of
@@ -1045,6 +1059,14 @@ FreeBSD and macOS also differ from Linux for a crash signal: an access to
 a page that does not permit it gives `SIGBUS` there, and `SIGSEGV` on
 Linux. A handler of `SIGSEGV` of a library of Linux gets this `SIGBUS` as
 a `SIGSEGV` (`so_bus_install()`).
+
+OpenBSD permits a stack only in memory of `mmap()` with `MAP_STACK`. It
+ends a program that uses other memory as a stack ("not MAP_STACK" in the
+log of its kernel). wasmtime makes its stacks with no such flag. So on
+OpenBSD, each private mapping of a library with a size of 64 MB or less
+gets it, when the pages become readable and writable (`bcn_obs_*` of
+`c_src/cosmo/beam_com_nif_glibc.c`). A larger mapping cannot be a stack
+there.
 
 ## Precompiled NIF libraries of macOS
 

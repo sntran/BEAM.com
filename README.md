@@ -503,8 +503,8 @@ the Erlang shell in your browser is at
 
 CI runs the tests on each system. See
 [`docs/PLATFORMS.md`](docs/PLATFORMS.md) for the details and the known
-limits. The main limits: a native NIF works only when it is linked into
-`beam.com` (another NIF can be a `.wasm` file: see
+limits. The main limits: a package with a NIF needs a precompiled NIF
+library, because `beam.com` has no compiler of C or Rust (see
 [`docs/NIFS.md`](docs/NIFS.md)), and Hex packages are the only
 dependencies of a build (no git dependencies).
 

@@ -1,8 +1,7 @@
 /*
  * BEAM.com: epoll and eventfd of Linux on poll(), for the NIF libraries of
- * Linux on Windows, where Cosmopolitan has no epoll. beam_com_nif_glibc.c
- * includes this file. BEAM_COM_NIF_EPOLL=poll selects it on each system,
- * for the tests.
+ * Linux on another system. beam_com_nif_glibc.c includes this file.
+ * BEAM_COM_NIF_EPOLL=poll selects it also on Linux, for the tests.
  *
  * An epoll object (struct bcn_ep) keeps a list of fds, and epoll_wait()
  * calls poll() on them and on a wake socket of the object. The wake
@@ -29,6 +28,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 
 struct bcn_efd {
@@ -90,7 +90,7 @@ static int bcn_ep_on(void)
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("BEAM_COM_NIF_EPOLL");
-        on = IsWindows() || (e && !strcmp(e, "poll"));
+        on = !IsLinux() || (e && !strcmp(e, "poll"));
     }
     return on;
 }
@@ -388,20 +388,68 @@ static int bcn_ep_give_efds(struct bcn_ep *ep, char *out, int max)
     return n;
 }
 
-/* The bits of epoll for the result REV of poll(). WSAPoll() gives POLLHUP
- * when the peer closes its half of the connection, which is EPOLLRDHUP;
- * EPOLLHUP tells the end of both halves. A read or a write then does not
- * wait, so EPOLLIN (and EPOLLOUT) comes with them. */
-static uint32_t bcn_ep_bits(int rev)
+/* Whether the BSD system or macOS would take a write to the socket FD: with
+ * POLLHUP, poll() does not tell POLLOUT there. */
+static int bcn_ep_writable(int fd)
+{
+    struct timeval tv = { 0, 0 };
+    fd_set w;
+    if (fd < 0 || fd >= FD_SETSIZE)
+        return 1;
+    FD_ZERO(&w);
+    FD_SET(fd, &w);
+    return select(fd + 1, NULL, &w, NULL, &tv) > 0;
+}
+
+/* What a read of the socket FD would give: 1 the end of the data, 2 data,
+ * 0 nothing yet, and -1 an error or no socket. */
+static int bcn_ep_peek(int fd)
+{
+    int type = 0;
+    socklen_t n = sizeof(type);
+    char c;
+    ssize_t r;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &n))
+        return -1;
+    r = recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+    if (r < 0)
+        return errno == EAGAIN ? 0 : -1;
+    return r > 0 || type == SOCK_DGRAM ? 2 : 1;
+}
+
+/*
+ * The bits of epoll for the result REV of poll() for IT.
+ *
+ * On another system than Linux, POLLHUP has more than one meaning: the peer
+ * closed its half of the connection (WSAPoll(), macOS), which is
+ * EPOLLRDHUP, or this side closed its half (OpenBSD), which is no event at
+ * all. FreeBSD tells only POLLIN when the peer closed its half. So the
+ * socket itself tells: a read would give the end of the data. A wrong
+ * EPOLLRDHUP is not harmless: Tokio then reads again and again. EPOLLHUP
+ * tells the end of both halves, and comes only with an error.
+ */
+static uint32_t bcn_ep_bits(const struct bcn_ep_item *it, int rev)
 {
     uint32_t got = 0;
     if (rev & POLLIN)
         got |= BCN_EPOLLIN;
     if (rev & POLLOUT)
         got |= BCN_EPOLLOUT;
-    if (IsWindows()) {
-        if (rev & POLLHUP)
-            got |= BCN_EPOLLIN | BCN_EPOLLRDHUP;
+    if (!IsLinux()) {
+        if (!IsWindows() && (rev & POLLHUP) && !(rev & POLLOUT) && (it->events & BCN_EPOLLOUT) &&
+            !(it->done & BCN_EPOLLOUT) && bcn_ep_writable(it->fd))
+            got |= BCN_EPOLLOUT;
+        if (it->pipe) {
+            if (rev & POLLHUP)
+                got |= BCN_EPOLLIN | BCN_EPOLLRDHUP;
+        } else if ((rev & POLLHUP) || (!IsWindows() && (rev & POLLIN) &&
+                                       (it->events & BCN_EPOLLRDHUP))) {
+            switch (bcn_ep_peek(it->fd)) {
+            case 1: got |= BCN_EPOLLIN | BCN_EPOLLRDHUP; break;
+            case 2: got |= BCN_EPOLLIN; break;
+            case -1: got |= BCN_EPOLLIN | BCN_EPOLLRDHUP; break;
+            }
+        }
         if (rev & POLLERR)
             got |= BCN_EPOLLIN | BCN_EPOLLOUT | BCN_EPOLLERR | BCN_EPOLLHUP | BCN_EPOLLRDHUP;
         return got;
@@ -430,7 +478,7 @@ static int bcn_ep_want(const struct bcn_ep_item *it)
         h |= POLLIN;
     if (w & BCN_EPOLLOUT)
         h |= POLLOUT;
-    if (!IsWindows()) {
+    if (IsLinux()) {
         if (w & BCN_EPOLLPRI)
             h |= POLLPRI;
         if (w & BCN_EPOLLRDHUP)
@@ -564,7 +612,7 @@ static int bcn_ep_wait(int epfd, void *events, int max, int timeout)
             }
             if (pf[i].revents & (POLLHUP | POLLERR))
                 it->hup = 1;
-            n += bcn_ep_give(it, bcn_ep_bits(pf[i].revents), out + (size_t)n * BCN_EP_EVENT);
+            n += bcn_ep_give(it, bcn_ep_bits(it, pf[i].revents), out + (size_t)n * BCN_EP_EVENT);
         }
         if (n || !timeout || (timeout > 0 && !bcn_ep_left(&end)))
             break;
@@ -709,7 +757,7 @@ static ssize_t bcn_ep_did_out(int fd, ssize_t r, size_t n)
     return r;
 }
 
-/* On Windows, a write of Cosmopolitan to a socket waits also with
+/* On Windows, some writes of Cosmopolitan to a socket wait also with
  * O_NONBLOCK. Whether a write to FD must give EAGAIN: only for an fd in
  * an epoll. */
 static int bcn_ep_full(int fd)
@@ -743,7 +791,11 @@ static ssize_t bcn_ep_write(int fd, const void *b, size_t n)
     ssize_t r;
     if (bcn_ep_marked(fd) && (r = bcn_efd_io(fd, (void *)b, n, 1)) != -2)
         return r;
-    return bcn_ep_did_out(fd, bcn_ep_full(fd) ? -1 : write(fd, b, n), n);
+    /* send() of beam.com does not wait for a socket with O_NONBLOCK
+     * (beam_com_sock.c), and it is write() for a pipe. */
+    if (IsWindows() && bcn_ep_marked(fd))
+        return bcn_ep_did_out(fd, bcn_ep_full(fd) ? -1 : send(fd, b, n, 0), n);
+    return bcn_ep_did_out(fd, write(fd, b, n), n);
 }
 
 static ssize_t bcn_ep_readv(int fd, const struct iovec *v, int n)
@@ -766,14 +818,9 @@ static ssize_t bcn_ep_recv(int fd, void *b, size_t n, int f)
     return bcn_ep_did_in(fd, bcn_glibc_recv(fd, b, n, f));
 }
 
-/* On Windows, a socketpair() of Cosmopolitan is a pipe, and send() takes
- * no flag for it: write(), when MSG_NOSIGNAL (0x4000) is the only flag. */
 static ssize_t bcn_ep_send(int fd, const void *b, size_t n, int f)
 {
-    ssize_t r = bcn_ep_full(fd) ? -1 : bcn_glibc_send(fd, b, n, f);
-    if (r < 0 && IsWindows() && errno == EINVAL && f == 0x4000)
-        r = write(fd, b, n);
-    return bcn_ep_did_out(fd, r, n);
+    return bcn_ep_did_out(fd, bcn_ep_full(fd) ? -1 : bcn_glibc_send(fd, b, n, f), n);
 }
 
 static ssize_t bcn_ep_recvfrom(int fd, void *b, size_t n, int f, struct sockaddr *a, socklen_t *al)
@@ -789,42 +836,32 @@ static ssize_t bcn_ep_sendto(int fd, const void *b, size_t n, int f, const struc
 
 static ssize_t bcn_ep_recvmsg(int fd, struct msghdr *m, int f)
 {
-    return bcn_ep_did_in(fd, recvmsg(fd, m, bcn_glibc_msg(f)));
+    return bcn_ep_did_in(fd, bcn_net_recvmsg(fd, m, f));
 }
 
 static ssize_t bcn_ep_sendmsg(int fd, const struct msghdr *m, int f)
 {
-    return bcn_ep_did_out(fd, bcn_ep_full(fd) ? -1 : sendmsg(fd, m, bcn_glibc_msg(f)),
+    return bcn_ep_did_out(fd, bcn_ep_full(fd) ? -1 : bcn_net_sendmsg(fd, m, f),
                           bcn_ep_iovlen(m->msg_iov, (size_t)m->msg_iovlen));
 }
 
 static int bcn_ep_accept(int fd, struct sockaddr *a, socklen_t *al)
 {
-    int r = accept(fd, a, al);
+    int r = bcn_net_accept(fd, a, al);
     bcn_ep_did_in(fd, r < 0 ? -1 : 1);
     return r;
 }
 
-/* SOCK_NONBLOCK and SOCK_CLOEXEC of Linux. */
 static int bcn_ep_accept4(int fd, struct sockaddr *a, socklen_t *al, int f)
 {
-    int r, t = 0;
-    if (f & ~(BCN_LINUX_O_CLOEXEC | BCN_LINUX_O_NONBLOCK)) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (f & BCN_LINUX_O_NONBLOCK)
-        t |= SOCK_NONBLOCK;
-    if (f & BCN_LINUX_O_CLOEXEC)
-        t |= SOCK_CLOEXEC;
-    r = accept4(fd, a, al, t);
+    int r = bcn_net_accept4(fd, a, al, f);
     bcn_ep_did_in(fd, r < 0 ? -1 : 1);
     return r;
 }
 
 static int bcn_ep_connect(int fd, const struct sockaddr *a, socklen_t al)
 {
-    int r = connect(fd, a, al);
+    int r = bcn_net_connect(fd, a, al);
     if (bcn_ep_marked(fd))
         bcn_ep_arm(fd, ~0u);
     return r;

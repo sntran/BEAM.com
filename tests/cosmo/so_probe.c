@@ -84,6 +84,10 @@
  *   vm()            127 (7 bits): mappings of 4 GB with PROT_NONE, as
  *                   wasmtime makes them, and munmap() of a part of a
  *                   mapping (the comment of vm()).
+ *   net()           4095 (12 bits): the network functions with the numbers
+ *                   of Linux (the comment of net()).
+ *   certs()         1 when SSL_CERT_FILE names a file of certificates
+ *                   (the comment of certs()).
  *   fault()         7: handlers of SIGSEGV and SIGILL that return, the
  *                   address of the fault, and code that the library
  *                   writes (the comment of fault()).
@@ -1158,14 +1162,21 @@ static long ep_eventfd(int raw)
 
 /* 1 when the wait gives an event for DATA with one of the events WANT, 0
  * when it does not, and -1 for an error. */
+static int ep_out10; /* a wait gave an EPOLLOUT of the data 10 */
+static long ep_events; /* the count of the events of the last wait */
+
 static int ep_wait(int raw, int e, uint64_t data, unsigned want, int timeout)
 {
     struct lepoll_event ev[8];
     long n = ep_get(raw, e, ev, 8, timeout), i;
     int hit = 0;
-    for (i = 0; i < n; i++)
+    ep_events = n;
+    for (i = 0; i < n; i++) {
         if (ev[i].data == data && (ev[i].events & want))
             hit = 1;
+        if (ev[i].data == 10 && (ev[i].events & EP_OUT))
+            ep_out10 = 1;
+    }
     return n < 0 ? -1 : hit;
 }
 
@@ -1307,28 +1318,46 @@ static void ep_quiet(int e)
         ;
 }
 
-/* Writes to FD until EAGAIN: the count of the bytes, or -1. */
+/* Writes to FD until EAGAIN, and again after 30 ms until nothing goes in:
+ * macOS moves the data to the peer a short time later. The count of the
+ * bytes, or -1. */
 static long ep_fill(int fd)
 {
     static char b[65536];
-    long sum = 0, r;
-    while ((r = send(fd, b, sizeof(b), 0x4000)) > 0) /* MSG_NOSIGNAL */
-        if ((sum += r) > 256L * 1024 * 1024)
+    long sum = 0, r, before;
+    int full;
+    for (full = 0; full < 2; full = sum == before ? full + 1 : 0) {
+        before = sum;
+        while ((r = send(fd, b, sizeof(b), 0x4000)) > 0) /* MSG_NOSIGNAL */
+            if ((sum += r) > 256L * 1024 * 1024)
+                return -1;
+        if (*__errno_location() != EP_AGAIN)
             return -1;
-    return *__errno_location() == EP_AGAIN ? sum : -1;
+        usleep(30000);
+    }
+    return sum;
 }
 
 /* Reads SUM bytes of FD, with the wait of EV for each EAGAIN. */
 static int ep_take(int e, int fd, uint64_t data, long sum)
 {
     char b[8192];
+    int tries = 0;
     long r;
     while (sum > 0) {
         r = recv(fd, b, sizeof(b), 0);
         if (r > 0)
             sum -= r;
-        else if (r == 0 || *__errno_location() != EP_AGAIN || ep_wait(0, e, data, EP_IN, 5000) != 1)
+        else if (r == 0 || *__errno_location() != EP_AGAIN)
             return 0;
+        else
+            for (;;) { /* an event of the other socket can come first */
+                int hit = ep_wait(0, e, data, EP_IN, 5000);
+                if (hit == 1)
+                    break;
+                if (hit < 0 || !ep_events || ++tries > 1000)
+                    return 0;
+            }
     }
     return 1;
 }
@@ -1380,14 +1409,22 @@ static term ep2(env_t *env, int argc, const term *argv)
         *__errno_location() == EP_AGAIN)
         ok |= 2;
     /* 4: a full socket: EAGAIN, and EPOLLOUT when the peer reads. */
-    n = ep_fill(sv[0]);
-    if (n > 0 && ep_wait(0, e, 10, EP_OUT, 20) == 0) {
+    for (n = 0, i = 0; i < 20; i++) {
+        long more = ep_fill(sv[0]);
+        if (more < 0)
+            break;
+        n += more;
+        ep_out10 = 0;
+        if (ep_wait(0, e, 10, EP_OUT, 50) == 0 && !ep_out10)
+            break; /* it stays full */
+    }
+    if (n > 0 && !ep_out10) {
         /* 8: the peer closes its half: EPOLLRDHUP and the end of the data,
          * and the other half still sends. */
         if (!shutdown(sv[1], 1) && ep_wait(0, e, 10, EP_RDHUP, 5000) == 1 &&
             recv(sv[0], b, sizeof(b), 0) == 0 && ep_wait(0, e, 10, EP_OUT | EP_HUP, 50) == 0)
             ok |= 8;
-        if (ep_take(e, sv[1], 11, n) && ep_wait(0, e, 10, EP_OUT, 5000) == 1 &&
+        if (ep_take(e, sv[1], 11, n) && (ep_out10 || ep_wait(0, e, 10, EP_OUT, 5000) == 1) &&
             send(sv[0], b, 6, 0) == 6 && ep_take(e, sv[1], 11, 6))
             ok |= 4;
     }
@@ -1461,6 +1498,291 @@ static term ep2(env_t *env, int argc, const term *argv)
         close(p.e[i]);
         close(p.fd[i]);
     }
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
+/*
+ * net(): the network with the numbers of Linux (beam_com_nif_net.c), as an
+ * HTTP client in Rust or C uses it. Each bit is one part:
+ *
+ *   1   the options of a TCP socket, and SO_TYPE, SO_DOMAIN, SO_PROTOCOL
+ *   2   TCP on 127.0.0.1: getsockname(), getpeername() and accept4()
+ *   4   a connect that fails: ECONNREFUSED in errno or in SO_ERROR
+ *   8   IPv6 on ::1 (AF_INET6 10), or no IPv6 on the system
+ *   16  UDP: sendto() and recvfrom() with addresses
+ *   32  getaddrinfo() for an address of IPv4 and of IPv6, and getnameinfo()
+ *   64  ioctl(FIONBIO) of Linux, and EAGAIN after it
+ *   128 ENOPROTOOPT, EAFNOSUPPORT and ENOTCONN of Linux
+ *   256 raw system calls: socket, bind, getsockname, sendto, recvfrom,
+ *       setsockopt, getsockopt and ppoll
+ *   512 inet_pton() and inet_ntop() with AF_INET6 of Linux
+ *   1024 UDP: sendmsg() and recvmsg() with addresses
+ *   2048 MSG_TRUNC for a message that is longer than its buffer
+ */
+struct lin_sockaddr_in6 {
+    unsigned short family, port;
+    unsigned flow;
+    unsigned char addr[16];
+    unsigned scope;
+};
+struct lin_addrinfo {
+    int flags, family, socktype, protocol;
+    unsigned addrlen;
+    void *addr;
+    char *canonname;
+    struct lin_addrinfo *next;
+};
+struct lin_iovec {
+    void *base;
+    size_t len;
+};
+struct lin_msghdr {
+    void *name;
+    unsigned namelen;
+    struct lin_iovec *iov;
+    size_t iovlen;
+    void *control;
+    size_t controllen;
+    int flags;
+};
+struct lin_pollfd {
+    int fd;
+    short events, revents;
+};
+int setsockopt(int, int, int, const void *, unsigned);
+int getsockopt(int, int, int, void *, unsigned *);
+int getpeername(int, void *, unsigned *);
+long sendto(int, const void *, size_t, int, const void *, unsigned);
+long recvfrom(int, void *, size_t, int, void *, unsigned *);
+long sendmsg(int, const void *, int);
+long recvmsg(int, void *, int);
+int getaddrinfo(const char *, const char *, const struct lin_addrinfo *, struct lin_addrinfo **);
+void freeaddrinfo(struct lin_addrinfo *);
+int getnameinfo(const void *, unsigned, char *, unsigned, char *, unsigned, int);
+int ioctl(int, unsigned long, ...);
+int inet_pton(int, const char *, void *);
+const char *inet_ntop(int, const void *, char *, unsigned);
+int poll(struct lin_pollfd *, unsigned long, int);
+
+#if defined(__x86_64__)
+#define NR_SOCKET 41
+#define NR_BIND 49
+#define NR_GETSOCKNAME 51
+#define NR_SENDTO 44
+#define NR_RECVFROM 45
+#define NR_SETSOCKOPT 54
+#define NR_GETSOCKOPT 55
+#define NR_PPOLL 271
+#else
+#define NR_SOCKET 198
+#define NR_BIND 200
+#define NR_GETSOCKNAME 204
+#define NR_SENDTO 206
+#define NR_RECVFROM 207
+#define NR_SETSOCKOPT 208
+#define NR_GETSOCKOPT 209
+#define NR_PPOLL 73
+#endif
+
+static int net_opt(int fd, int level, int opt, int v)
+{
+    int r = -1;
+    unsigned n = 4;
+    return !setsockopt(fd, level, opt, &v, 4) && !getsockopt(fd, level, opt, &r, &n) && n == 4 &&
+           (v ? r != 0 : r == 0);
+}
+
+static int net_get(int fd, int opt)
+{
+    int r = -1;
+    unsigned n = 4;
+    return getsockopt(fd, 1, opt, &r, &n) ? -1 : r;
+}
+
+/* A listener of FAMILY on the loopback address, with its address in A. */
+static int net_listen(int family, void *a, unsigned size)
+{
+    int l = socket(family, 1 | EP_CLOEXEC, 0);
+    unsigned n = size;
+    if (l >= 0 && !bind(l, a, size) && !listen(l, 4) && !getsockname(l, a, &n) && n == size)
+        return l;
+    if (l >= 0)
+        close(l);
+    return -1;
+}
+
+/* A connection to the listener L at A: 1 when the bytes go both ways and
+ * the addresses have the family of Linux. */
+static int net_pair(int l, void *a, unsigned size)
+{
+    char peer[128], b[8];
+    unsigned n = sizeof(peer), m;
+    int ok = 0, s = -1, c = socket(*(unsigned short *)a, 1 | EP_CLOEXEC, 0);
+    if (c >= 0 && !connect(c, a, size) && (s = accept4(l, peer, &n, EP_CLOEXEC)) >= 0 &&
+        n == size && *(unsigned short *)peer == *(unsigned short *)a) {
+        char mine[128], other[128];
+        m = sizeof(mine);
+        ok = !getsockname(c, mine, &m) && m == size;
+        for (m = 0; m < 8; m++) /* the family and the port, and the start of the address */
+            ok &= mine[m] == peer[m];
+        m = sizeof(other);
+        ok &= !getpeername(c, other, &m) && m == size;
+        for (m = 0; m < 4; m++)
+            ok &= other[m] == ((char *)a)[m];
+        ok &= send(c, "hello", 5, 0x4000) == 5 && recv(s, b, 8, 0) == 5 && b[4] == 'o' &&
+              send(s, "abc", 3, 0x4000) == 3 && recv(c, b, 8, 0x100 & 0) == 3;
+    }
+    if (s >= 0)
+        close(s);
+    if (c >= 0)
+        close(c);
+    return ok;
+}
+
+static term net(env_t *env, int argc, const term *argv)
+{
+    struct lin_sockaddr_in a = { 2, 0, 0x0100007f, { 0 } }, from;
+    struct lin_sockaddr_in6 a6 = { 10, 0, 0, { 0 }, 0 };
+    struct lin_addrinfo hints = { 0, 0, 1, 0, 0, NULL, NULL, NULL }, *ai;
+    struct lin_iovec iov;
+    struct lin_msghdr m;
+    struct lin_pollfd p;
+    struct { long sec, nsec; } ts = { 5, 0 };
+    char b[64];
+    int ok = 0, l, c, d, i, v, linger[2] = { 1, 3 }, back[2] = { 0, 0 };
+    unsigned n;
+    long tv[2] = { 3, 0 }, r;
+    (void)argc, (void)argv;
+    a6.addr[15] = 1;
+
+    c = socket(2, 1 | EP_SOCK, 6);
+    n = sizeof(back);
+    if (c >= 0 && net_opt(c, 1, 9, 1) && net_opt(c, 6, 1, 1) && net_opt(c, 1, 7, 65536) &&
+        net_opt(c, 1, 8, 65536) && !setsockopt(c, 1, 20, tv, sizeof(tv)) &&
+        !setsockopt(c, 1, 13, linger, sizeof(linger)) && !getsockopt(c, 1, 13, back, &n) &&
+        back[0] && back[1] == 3 && net_get(c, 3) == 1 && net_get(c, 39) == 2 &&
+        net_get(c, 38) == 6 && net_get(c, 4) == 0)
+        ok |= 1;
+    if (c >= 0)
+        close(c);
+
+    l = net_listen(2, &a, sizeof(a));
+    if (l >= 0 && a.family == 2 && a.port && net_pair(l, &a, sizeof(a)))
+        ok |= 2;
+    /* The listener closes: nothing listens on its port. */
+    if (l >= 0)
+        close(l);
+    c = socket(2, 1 | EP_SOCK, 0);
+    r = connect(c, &a, sizeof(a));
+    v = r ? *__errno_location() : 0;
+    if (v == 115) { /* EINPROGRESS */
+        p.fd = c;
+        p.events = 4; /* POLLOUT */
+        p.revents = 0;
+        v = poll(&p, 1, 5000) == 1 ? net_get(c, 4) : -1;
+    }
+    if (v == 111) /* ECONNREFUSED */
+        ok |= 4;
+    close(c);
+
+    l = net_listen(10, &a6, sizeof(a6));
+    if (l < 0 ? *__errno_location() == 97 || *__errno_location() == 99
+              : a6.family == 10 && net_opt(l, 41, 26, 1) + 1 && net_pair(l, &a6, sizeof(a6)))
+        ok |= 8;
+    if (l >= 0)
+        close(l);
+
+    a.port = 0;
+    n = sizeof(a);
+    c = socket(2, 2 | EP_CLOEXEC, 17);
+    d = socket(2, 2 | EP_CLOEXEC, 17);
+    if (c >= 0 && d >= 0 && !bind(c, &a, sizeof(a)) && !getsockname(c, &a, &n)) {
+        n = sizeof(from);
+        i = sendto(d, "one", 3, 0, &a, sizeof(a)) == 3 && recvfrom(c, b, 8, 0, &from, &n) == 3 &&
+            n == sizeof(from) && from.family == 2 && from.addr == 0x0100007f && from.port;
+        iov.base = "three";
+        iov.len = 5;
+        m.name = &a;
+        m.namelen = sizeof(a);
+        m.iov = &iov;
+        m.iovlen = 1;
+        m.control = NULL;
+        m.controllen = 0;
+        m.flags = 0;
+        if (i)
+            ok |= 16;
+        for (v = 0; v < 2 && sendmsg(d, &m, 0) == 5; v++) {
+            struct lin_msghdr h = m;
+            iov.base = b;
+            iov.len = v ? 4 : 8; /* 4: MSG_TRUNC */
+            from.family = 0;
+            h.name = &from;
+            h.namelen = sizeof(from);
+            r = recvmsg(c, &h, 0);
+            if (r == (v ? 4 : 5) && from.family == 2 && (h.flags & 0x20) == (v ? 0x20 : 0))
+                ok |= v ? 2048 : 1024;
+            iov.base = "three";
+            iov.len = 5;
+        }
+    }
+    /* FIONBIO: the socket has no data. */
+    v = 1;
+    if (c >= 0 && !ioctl(c, 0x5421, &v) && recv(c, b, 8, 0) == -1 &&
+        *__errno_location() == EP_AGAIN)
+        ok |= 64;
+    close(c);
+    close(d);
+
+    i = 0;
+    if (!getaddrinfo("127.0.0.1", "80", &hints, &ai)) {
+        i = ai->family == 2 && ai->socktype == 1 && *(unsigned short *)ai->addr == 2 &&
+            ((struct lin_sockaddr_in *)ai->addr)->port == 0x5000;
+        freeaddrinfo(ai);
+    }
+    hints.family = 10;
+    hints.flags = 4; /* AI_NUMERICHOST */
+    if (i && !getaddrinfo("::1", "443", &hints, &ai)) {
+        i = ai->family == 10 && *(unsigned short *)ai->addr == 10 &&
+            ai->addrlen == sizeof(struct lin_sockaddr_in6) &&
+            !getnameinfo(ai->addr, ai->addrlen, b, 32, b + 32, 16, 3) && /* NI_NUMERIC* */
+            b[0] == ':' && b[1] == ':' && b[2] == '1' && b[32] == '4';
+        freeaddrinfo(ai);
+        if (i)
+            ok |= 32;
+    }
+
+    c = socket(2, 1 | EP_CLOEXEC, 0);
+    v = 1;
+    n = sizeof(from);
+    if (setsockopt(c, 6, 99, &v, 4) == -1 && *__errno_location() == 92 && /* ENOPROTOOPT */
+        socket(77, 1, 0) == -1 && *__errno_location() == 97 &&            /* EAFNOSUPPORT */
+        getpeername(c, &from, &n) == -1 && *__errno_location() == 107)    /* ENOTCONN */
+        ok |= 128;
+    close(c);
+
+    c = (int)raw6(NR_SOCKET, 2, 2 | EP_SOCK, 0, 0, 0, 0);
+    a.port = 0;
+    n = sizeof(a);
+    if (c >= 0 && !raw6(NR_BIND, c, (long)&a, sizeof(a), 0, 0, 0) &&
+        !raw6(NR_GETSOCKNAME, c, (long)&a, (long)&n, 0, 0, 0) && a.port &&
+        !raw6(NR_SETSOCKOPT, c, 1, 8, (long)&(int){ 65536 }, 4, 0) &&
+        raw6(NR_RECVFROM, c, (long)b, 8, 0, 0, 0) == -EP_AGAIN &&
+        raw6(NR_SENDTO, c, (long)"raw", 3, 0, (long)&a, sizeof(a)) == 3) {
+        p.fd = c;
+        p.events = 1; /* POLLIN */
+        p.revents = 0;
+        n = 4;
+        v = -1;
+        if (raw6(NR_PPOLL, (long)&p, 1, (long)&ts, 0, 8, 0) == 1 && (p.revents & 1) &&
+            raw6(NR_RECVFROM, c, (long)b, 8, 0, 0, 0) == 3 && b[2] == 'w' &&
+            !raw6(NR_GETSOCKOPT, c, 1, 3, (long)&v, (long)&n, 0) && v == 2)
+            ok |= 256;
+    }
+    close(c);
+
+    if (inet_pton(10, "fe80::1", b) == 1 && b[0] == (char)0xfe && b[15] == 1 &&
+        inet_ntop(10, b, b + 16, 48) && b[16] == 'f' && b[22] == '1')
+        ok |= 512;
     RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
@@ -1661,6 +1983,35 @@ static term raw(env_t *env, int argc, const term *argv)
     RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
+char *getenv(const char *);
+char *secure_getenv(const char *);
+int strcmp(const char *, const char *);
+int memcmp(const void *, const void *, size_t);
+int open(const char *, int, ...);
+
+/* certs(): the file of the root certificates that SSL_CERT_FILE names.
+ * 0: the variable is not set. 1: the file has a certificate. 2: it has
+ * none, or the library cannot read it. */
+static term certs(env_t *env, int argc, const term *argv)
+{
+    static const char pem[] = "-----BEGIN CERTIFICATE-----";
+    const char *file = getenv("SSL_CERT_FILE"), *same = secure_getenv("SSL_CERT_FILE");
+    int r = 0, fd;
+    char text[1024];
+    (void)argc, (void)argv;
+    if (file) {
+        r = 2;
+        if (same && !strcmp(file, same) && (fd = open(file, 0)) >= 0) {
+            long i, n = read(fd, text, sizeof text);
+            for (i = 0; r == 2 && i + (long)sizeof pem - 1 <= n; i++)
+                if (!memcmp(text + i, pem, sizeof pem - 1))
+                    r = 1;
+            close(fd);
+        }
+    }
+    RET(env ? enif_make_int(env, r) : (term)r);
+}
+
 static struct func funcs[] = {
     { "regs", 0, regs, 0 },         { "threads", 1, threads, 0 },
     { "sort", 1, sort, 0 },         { "resource", 0, resource, 0 },
@@ -1672,7 +2023,8 @@ static struct func funcs[] = {
     { "raw", 0, raw, 0 },           { "raw2", 0, raw2, 0 },
     { "ep", 0, ep, 0 },             { "ep_raw", 0, ep_raw, 0 },
     { "ep2", 0, ep2, 0 },           { "vm", 0, vm, 0 },
-    { "fault", 0, fault, 0 },
+    { "fault", 0, fault, 0 },       { "net", 0, net, 0 },
+    { "certs", 0, certs, 0 },
 };
 static struct {
     int major, minor;

@@ -18,7 +18,7 @@ out=$2
 src=$(dirname "$0")
 for cpu in aarch64 x86_64; do
     case $cpu in aarch64) sfx= ;; *) sfx=_x86_64 ;; esac
-    cc="$bin/$cpu-linux-cosmo-gcc -O2 -fPIC -shared -nostdlib -nostdinc"
+    cc="$bin/$cpu-linux-cosmo-gcc -O2 -fPIC -shared -nostdlib -nostdinc -Wall -Wno-unused-function -Wno-builtin-declaration-mismatch"
     $cc -DSO_PROBE_DEP2 -Wl,-soname,libso_probe_dep2$sfx.so \
         -o "$out/libso_probe_dep2$sfx.so" "$src/so_probe_dep.c"
     $cc -Wl,-soname,libso_probe_dep$sfx.so -o "$out/libso_probe_dep$sfx.so" \

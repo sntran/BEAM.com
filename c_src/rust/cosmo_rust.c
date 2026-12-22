@@ -40,6 +40,11 @@ static const struct { const errno_t *host; int linux; } errno_map[] = {
   {&ENOSYS, 38},  {&ENOTEMPTY, 39}, {&ELOOP, 40},   {&EOVERFLOW, 75},
   {&ENOTSUP, 95}, {&EADDRINUSE, 98}, {&ECONNREFUSED, 111},
   {&ETIMEDOUT, 110}, {&EINPROGRESS, 115},
+  {&ETXTBSY, 26},  {&EILSEQ, 84},  {&ENOTSOCK, 88}, {&EDESTADDRREQ, 89}, {&EMSGSIZE, 90},
+  {&EPROTOTYPE, 91}, {&ENOPROTOOPT, 92}, {&EPROTONOSUPPORT, 93}, {&EOPNOTSUPP, 95},
+  {&EAFNOSUPPORT, 97}, {&EADDRNOTAVAIL, 99}, {&ENETDOWN, 100}, {&ENETUNREACH, 101},
+  {&ECONNABORTED, 103}, {&ECONNRESET, 104}, {&ENOBUFS, 105}, {&EISCONN, 106},
+  {&ENOTCONN, 107}, {&EHOSTUNREACH, 113}, {&EALREADY, 114}, {&ESTALE, 116}, {&ECANCELED, 125},
 };
 
 /* errno: the value of Cosmopolitan for this system, as a number of Linux. */

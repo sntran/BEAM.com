@@ -670,6 +670,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_nif.h "$ROOT"/c_src/cosmo/beam_com_nif_syms.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_so.c "$ROOT"/c_src/cosmo/beam_com_nif_macho.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_glibc.c "$ROOT"/c_src/cosmo/beam_com_nif_epoll.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_net.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_libc.h "$ROOT"/c_src/cosmo/beam_com_nif_cxx.h \
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
@@ -2603,20 +2604,28 @@ step_test() {
             done
             # raw: the raw system calls of Linux, with the trap of the
             # other systems (BEAM_COM_NIF_SYSCALL=trap) also on Linux.
-            # ep: also with the epoll on poll() of the loader, which
-            # Windows uses (BEAM_COM_NIF_EPOLL=poll).
+            # ep and net: also with the epoll (BEAM_COM_NIF_EPOLL=poll) and
+            # the network functions (BEAM_COM_NIF_NET=shim) of the loader
+            # for the other systems.
             for mode in : trap: :poll trap:poll; do
-                for probe in raw:31 raw2:524287 ep:9 ep_raw:9 ep2:4095 vm:127 fault:7; do
+                net=; [ "$mode" = : ] || net=shim
+                for probe in raw:31 raw2:524287 ep:9 ep_raw:9 ep2:4095 vm:127 fault:7 net:4095; do
                     BEAM_COM_NIF_SYSCALL=${mode%:*} BEAM_COM_NIF_EPOLL=${mode#*:} \
+                        BEAM_COM_NIF_NET=$net \
                         "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
                     grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                     grep -q '^nif_so_check: ok$' "$BUILD/test.out"
                 done
             done
             # ie: the initial exec model of thread-local data (TPOFF64).
-            "$BUILD/nif_so_check.com" -c ie "$BUILD/so_probe_ie_x86_64.so" | tee "$BUILD/test.out"
-            grep -q ': ie: 5$' "$BUILD/test.out"
-            grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+            # Also with the stubs of Windows and macOS (BEAM_COM_NIF_FS=stub).
+            for mode in "" stub; do
+                for probe in ie:5 forms:4095; do
+                    BEAM_COM_NIF_FS=$mode "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_ie_x86_64.so" | tee "$BUILD/test.out"
+                    grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
+                    grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+                done
+            done
             if [ -f "$BUILD/cxx_probe-x86_64/cxx_probe.so" ]; then
                 "$BUILD/nif_so_check.com" -c cxx "$BUILD/cxx_probe-x86_64/cxx_probe.so" | tee "$BUILD/test.out"
                 grep -q ': cxx: 262143$' "$BUILD/test.out"
@@ -2644,11 +2653,13 @@ step_test() {
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
             done
             # raw: the raw system calls of Linux (svc #0), as they are and
-            # with the trap of the other systems. ep: also with the epoll
-            # on poll() of the loader, which Windows uses.
+            # with the trap of the other systems. ep and net: also with the
+            # functions of the loader for the other systems.
             for mode in : trap: :poll trap:poll; do
-                for probe in 'raw:\(31\|0x1f\)' 'raw2:\(524287\|0x7ffff\)' 'ep:\(9\|0x9\)' 'ep_raw:\(9\|0x9\)' 'ep2:\(4095\|0xfff\)' 'vm:\(127\|0x7f\)' 'fault:\(7\|0x7\)'; do
+                net=; [ "$mode" = : ] || net=shim
+                for probe in 'raw:\(31\|0x1f\)' 'raw2:\(524287\|0x7ffff\)' 'ep:\(9\|0x9\)' 'ep_raw:\(9\|0x9\)' 'ep2:\(4095\|0xfff\)' 'vm:\(127\|0x7f\)' 'fault:\(7\|0x7\)' 'net:\(4095\|0xfff\)'; do
                     BEAM_COM_NIF_SYSCALL=${mode%:*} BEAM_COM_NIF_EPOLL=${mode#*:} \
+                        BEAM_COM_NIF_NET=$net \
                         $probe_run -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
                     grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                     grep -q '^nif_so_check: ok$' "$BUILD/test.out"

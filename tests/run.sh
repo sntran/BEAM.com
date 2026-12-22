@@ -762,7 +762,7 @@ if [ -d examples ]; then
     if [ -f "$dir/so_probe.so" ]; then
         case $so_probe in
         ?*)
-            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok$@@^so_probe_check: 2 libraries in the folder of the NIF: ok$@@^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok$@@^so_probe_check: raw system calls of Linux (31): ok$@@^so_probe_check: raw system calls of Linux for files (524287): ok$@@^so_probe_check: epoll and eventfd of Linux ([0-9-]*): ok$@@^so_probe_check: raw system calls of epoll and eventfd ([0-9-]*): ok$@@^so_probe_check: more of epoll and eventfd ([0-9a-z]*): ok$@@^so_probe_check: 64 mappings of 4 GB with PROT_NONE ([0-9a-z]*): ok$@@^so_probe_check: handlers of SIGSEGV and SIGILL, and new code (7): ok$@@^so_probe_check: a library that is not in the folder: an error that names it: ok$@@^so_probe_check: the initial exec model of thread-local data: ok$@@^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
+            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok$@@^so_probe_check: 2 libraries in the folder of the NIF: ok$@@^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok$@@^so_probe_check: raw system calls of Linux (31): ok$@@^so_probe_check: raw system calls of Linux for files (524287): ok$@@^so_probe_check: epoll and eventfd of Linux ([0-9-]*): ok$@@^so_probe_check: raw system calls of epoll and eventfd ([0-9-]*): ok$@@^so_probe_check: more of epoll and eventfd ([0-9a-z]*): ok$@@^so_probe_check: 64 mappings of 4 GB with PROT_NONE ([0-9a-z]*): ok$@@^so_probe_check: the network functions of Linux (4095): ok$@@^so_probe_check: handlers of SIGSEGV and SIGILL, and new code (7): ok$@@^so_probe_check: a library that is not in the folder: an error that names it: ok$@@^so_probe_check: the initial exec model of thread-local data: ok$@@^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
                 tests/programs/so_probe_check.erl -- "$dir"
             ;;
         *)
@@ -831,22 +831,13 @@ if [ -d examples ]; then
     # once on Linux for x86_64 in the job build (build.yml). The program
     # shows the line of each package, and then the count.
     #
-    # The results of each system (docs/NIFS.md, "Popular packages"): on
-    # Linux, on Apple silicon, on FreeBSD and on NetBSD, the 16 packages
-    # work. On an Intel Mac, explorer (the initial exec model of
-    # thread-local data) does not load. The other systems show only the
-    # count.
+    # The 16 packages work on Linux, on macOS and on the BSD systems
+    # (docs/NIFS.md, "Popular packages"). Another system shows only the
+    # count. An HTTPS request of the NIF library of explorer also works:
+    # the test with the network has its line.
     case $os-$(uname -m) in
-    linux-*|darwin-arm64|freebsd-amd64|netbsd-amd64)
+    linux-*|darwin-*|*-amd64)
         top_want='^nif_top_check: 16 of 16 work$'
-        ;;
-    openbsd-amd64)
-        # No epoll there (bcn_kq_ok() of beam_com_nif_glibc.c): the
-        # runtime of Tokio of wasmex does not start.
-        top_want='^nif_top_check: wasmex: failed: Erlang error: :nif_panicked$@@^nif_top_check: 15 of 16 work$'
-        ;;
-    darwin-x86_64)
-        top_want='^nif_top_check: explorer: failed@@^nif_top_check: wasmex: ok$@@^nif_top_check: 15 of 16 work$'
         ;;
     *) top_want='^nif_top_check: [0-9]* of 16 work$' ;;
     esac
@@ -878,7 +869,8 @@ if [ -d examples ]; then
             export XDG_CACHE_HOME
             limit_saved=$limit
             limit=1200
-            net_check beam.com "$top_want" tests/programs/nif_top_check
+            net_check beam.com "$top_want@@^nif_top_check: explorer over HTTPS: ok\$" \
+                tests/programs/nif_top_check
             rm -rf "${top_cache:?}"
             if [ -f "$dir/nif_top_check.com" ]; then
                 check nif_top_check.com "$top_want"

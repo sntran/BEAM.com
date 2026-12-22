@@ -35,7 +35,7 @@ funcs() ->
     [{regs, 0}, {threads, 1}, {sort, 1}, {resource, 0}, {dtors, 0}, {schedule, 1},
      {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}, {deps, 0},
      {dl, 0}, {raw, 0}, {raw2, 0}, {ep, 0}, {ep_raw, 0}, {ep2, 0}, {vm, 0},
-     {fault, 0}].
+     {fault, 0}, {net, 0}, {certs, 0}].
 
 %% so_probe.so is the build for aarch64, so_probe_x86_64.so the build for
 %% x86_64. beam.com loads a library of Linux on x86_64 on each system,
@@ -77,8 +77,11 @@ run(Lib) ->
     check("raw system calls of Linux for files (~b)", [Raw2], Raw2 =:= 524287),
     epoll(ep, "epoll and eventfd of Linux"),
     epoll(ep_raw, "raw system calls of epoll and eventfd"),
-    linux_or_windows(ep2, "more of epoll and eventfd", 4095),
-    linux_or_windows(vm, "64 mappings of 4 GB with PROT_NONE", 127),
+    more(ep2, "more of epoll and eventfd", 4095, []),
+    more(vm, "64 mappings of 4 GB with PROT_NONE", 127, [darwin, freebsd, netbsd, openbsd]),
+    Net = ?M:net(),
+    check("the network functions of Linux (~b)", [Net], Net =:= 4095),
+    certs(),
     Fault = ?M:fault(),
     check("handlers of SIGSEGV and SIGILL, and new code (~b)", [Fault], Fault =:= 7),
     alone(Lib),
@@ -98,22 +101,32 @@ run(Lib) ->
     check("50 processes at a time", [], lists:usort(Rs) =:= [{[ok], [1, 2, 3], 100}]),
     io:format("so_probe_check: ok~n").
 
+%% On Windows, SSL_CERT_FILE of the library is the file of the root
+%% certificates of Windows that beam.com makes (docs/NIFS.md), and the
+%% environment of the program does not have the variable. A library of
+%% another system looks for the certificates in the folders of Linux.
+certs() ->
+    What = "the root certificates of Windows",
+    case {os:type(), os:getenv("SSL_CERT_FILE")} of
+        {{unix, windows}, false} -> check(What, [], ?M:certs() =:= 1);
+        _ -> io:format("so_probe_check: ~ts: skip~n", [What])
+    end.
+
 %% epoll and eventfd of Linux, as mio of Tokio uses them, with the
 %% functions of glibc (ep/0) and with raw system calls (ep_raw/0): each
-%% gives 9. On OpenBSD, the calls fail with ENOSYS (38 on Linux).
+%% gives 9.
 epoll(F, What) ->
     R = ?M:F(),
-    check(What ++ " (~b)", [R], R =:= 9 orelse (R =:= -38 andalso os:type() =:= {unix, openbsd})).
+    check(What ++ " (~b)", [R], R =:= 9).
 
 %% ep2/0: more of epoll and eventfd, on TCP sockets and between two
-%% threads. vm/0: the memory of wasmtime. The kernel gives each bit on
-%% Linux, and the loader on Windows (docs/NIFS.md). The other systems do
-%% not run them: the numbers of the socket functions of the library are
-%% those of Linux, and there is no mremap().
-linux_or_windows(F, What, Want) ->
-    R = case os:type() of
-            {unix, Os} when Os =:= linux; Os =:= windows -> ?M:F();
-            _ -> skip
+%% threads. vm/0: the memory of wasmtime, which needs
+%% mremap(): on Linux, and on Windows from the loader (docs/NIFS.md). SKIP
+%% has the systems that do not run it.
+more(F, What, Want, Skip) ->
+    R = case lists:member(element(2, os:type()), Skip) of
+            true -> skip;
+            false -> ?M:F()
         end,
     check(What ++ " (~p)", [R], R =:= skip orelse R =:= Want).
 
@@ -149,25 +162,20 @@ alone(Lib) ->
 initial_exec(Lib) ->
     Ie = filename:join(filename:dirname(Lib),
                        "so_probe_ie" ++ lists:nthtail(length("so_probe"), filename:basename(Lib))),
-    Src = ["-module(so_probe_ie).\n-export([ie/0]).\n-on_load(init/0).\n",
+    Src = ["-module(so_probe_ie).\n-export([ie/0, forms/0]).\n-on_load(init/0).\n",
            io_lib:format("init() -> persistent_term:put(so_probe_ie, erlang:load_nif(~p, 0)), ok.~n",
                          [Ie]),
-           "ie() -> erlang:nif_error(not_loaded).\n"],
+           "ie() -> erlang:nif_error(not_loaded).\nforms() -> erlang:nif_error(not_loaded).\n"],
     {ok, Toks, _} = erl_scan:string(lists:flatten(Src)),
     {ok, _, Bin} = compile:forms(forms(Toks, [], [])),
     {module, so_probe_ie} = code:load_binary(so_probe_ie, "so_probe_ie.erl", Bin),
-    Loads = lists:member(os:type(), [{unix, linux}, {unix, freebsd}, {unix, netbsd},
-                                     {unix, openbsd}])
-        orelse lists:prefix("aarch64", erlang:system_info(system_architecture)),
     Ok = case persistent_term:get(so_probe_ie) of
-             ok when Loads ->
+             ok ->
                  Self = self(),
-                 Pids = [spawn(fun() -> Self ! {ie, so_probe_ie:ie()} end)
+                 Pids = [spawn(fun() -> Self ! {ie, {so_probe_ie:ie(), so_probe_ie:forms()}} end)
                          || _ <- lists:seq(1, 20)],
                  lists:usort([receive {ie, V} -> V after 120000 -> timeout end
-                              || _ <- Pids]) =:= [5];
-             {error, {_, T}} when not Loads, is_list(T) ->
-                 string:find(T, "initial exec model") =/= nomatch;
+                              || _ <- Pids]) =:= [{5, 4095}];
              _ ->
                  false
          end,
