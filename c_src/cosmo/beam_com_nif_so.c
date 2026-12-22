@@ -5119,8 +5119,9 @@ static int bcn_is_so(const uint8_t *bytes, size_t size)
     const bcn_ehdr *eh = (const bcn_ehdr *)bytes;
 #if defined(__aarch64__)
     /* The code uses x18, which macOS reserves. On Windows, the stubs keep
-     * it (so_win()). */
-    if (!IsLinux() && !IsWindows())
+     * it (so_win()). A library of "beam.com cc" has the name
+     * beam_com_no_x18: TinyCC does not use x18. */
+    if (!IsLinux() && !IsWindows() && !memmem(bytes, size, "beam_com_no_x18", 15))
         return 0;
 #endif
     return size >= sizeof(*eh) && !memcmp(bytes, "\177ELF", 4) && bytes[4] == 2 && bytes[5] == 1 &&
