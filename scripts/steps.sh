@@ -91,6 +91,9 @@
 #                    16.2.0-8ubuntu1cross1, GCC 16.2). For another
 #                    version, give LIBSTDCXX_AMD64_SHA256 and
 #                    LIBSTDCXX_ARM64_SHA256 too.
+#   TINYCC           0: leave out the C compiler of the C code of NIFs
+#                    (lib/beam_com/priv/cc/ in the zip, about 1.5 MB;
+#                    docs/NIFS.md, "C code of a project"; default 1).
 #   WASM             1: link WebAssembly (WAMR) into beam.com, and put the
 #                    wasm application in the zip (default 1)
 #   WAMR_VERSION     WAMR git tag without "WAMR-" (default 2.4.5)
