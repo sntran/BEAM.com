@@ -94,6 +94,17 @@ lazy_html (`priv/edge/nifs/`, for the edge; [`docs/NIFS.md`](../docs/NIFS.md),
 | `fine/0001-no-exceptions.patch` | `c_include/fine.hpp` | With `FINE_NO_EXCEPTIONS`, fine raises a pending error when the NIF function returns, with no C++ exception. | F1 |
 | `lazy_html/VERSION/0001-no-exceptions.patch` (0.1.16, 0.1.17) | `c_src/lazy_html.cpp` | Each `throw` returns the pending error of fine. | F1 |
 
+## TinyCC (`patches/tinycc/`)
+
+`scripts/tcc.sh` applies them, with `patch -p1`, for the C compiler of
+the C code of NIFs ([`docs/NIFS.md`](../docs/NIFS.md), "C code of a
+project").
+
+| Patch | File | What it does | Items |
+|---|---|---|---|
+| `0001-wchar-arm64.patch` | `include/tccdefs.h` | `wchar_t` of Linux for arm64 is an unsigned int. | T1 |
+| `0002-prfm-arm64.patch` | `arm64-asm.c`, `arm64-tok.h` | The instruction `prfm` in `__asm__` is a hint and gives a `nop`. | T2 |
+
 ## WAMR (`patches/wamr/`)
 
 `step_wasm` of `scripts/steps.sh` applies them to the clone of WAMR, in

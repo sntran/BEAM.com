@@ -211,6 +211,8 @@ LIBSTDCXX=${LIBSTDCXX:-1}
 LIBSTDCXX_VERSION=${LIBSTDCXX_VERSION:-16.2.0-8ubuntu1cross1}
 LIBSTDCXX_AMD64_SHA256=${LIBSTDCXX_AMD64_SHA256:-c1700d8125ac402534ab1f88efa9258e98f3b4f8148e09b487523ca48e3cd41d}
 LIBSTDCXX_ARM64_SHA256=${LIBSTDCXX_ARM64_SHA256:-ff869a25039a2c2d53f6a4509dbdc9814f71a8441d000f59fde0adb5935ee5d2}
+# The C compiler for the C code of NIFs (stage_tcc, scripts/tcc_pins.sh).
+TINYCC=${TINYCC:-1}
 WASM=${WASM:-1}
 WAMR_VERSION=${WAMR_VERSION:-2.4.5}
 WAMR_COMMIT=${WAMR_COMMIT:-25bd7eb63e828e4bd242cc9b38d260b4b31c6605}
@@ -1588,7 +1590,8 @@ step_files() {
         multicall) echo "c_src/fd" ;;
         wasm_runtime) echo "wasm/erts c_src/erts_wasm c_src/wasm patches/otp patches/wamr" ;;
         bundle) echo "src priv licenses c_src/cosmo/*.inetrc c_src/wasm/include LICENSE NOTICE
-                      scripts/nif_object.sh scripts/enif_dylib.sh c_src/cosmo/beam_com_enif_dylib.c" ;;
+                      scripts/nif_object.sh scripts/enif_dylib.sh c_src/cosmo/beam_com_enif_dylib.c
+                      scripts/tcc.sh scripts/tcc_pins.sh scripts/tcc_source.sh patches/tinycc c_src/tcc" ;;
         *) echo "step_files: no step $1" >&2
            return 1 ;;
     esac
@@ -2082,6 +2085,28 @@ stage_libstdcxx() {
     done
 }
 
+# The C compiler for the C code of NIFs, TinyCC (scripts/tcc.sh): one
+# program for each CPU, in lib/beam_com/priv/cc of the stage. The program
+# builds again only when its inputs change (the stamp).
+stage_tcc() {
+    [ "$TINYCC" = 1 ] || return 0
+    d=$BUILD/tcc
+    inc="$ERL_TOP/erts/emulator/beam $ERL_TOP/erts/include/internal $ERL_TOP/erts/include"
+    for i in "$ERL_TOP"/erts/include/*-*-*; do
+        inc="$inc $i"
+    done
+    key=$(cat "$ROOT"/scripts/tcc*.sh "$ROOT"/patches/tinycc/* $(find "$ROOT/c_src/tcc" -type f | LC_ALL=C sort) \
+              "$ERL_TOP"/erts/emulator/beam/erl_nif*.h | sha256sum)
+    if [ "$(cat "$d/stamp" 2>/dev/null)" != "$key $COSMOCC_VERSION" ]; then
+        log "Building TinyCC"
+        rm -rf "$d/out"
+        sh "$ROOT/scripts/tcc.sh" "$COSMOCC" "$inc" "$d" "$d/out"
+        echo "$key $COSMOCC_VERSION" > "$d/stamp"
+    fi
+    mkdir -p "$STAGE/lib/beam_com/priv/cc"
+    cp -p "$d"/out/tcc-* "$STAGE/lib/beam_com/priv/cc/"
+}
+
 # The helper dylib of macOS for the NIF dylibs that dyld loads on Apple
 # silicon (scripts/enif_dylib.sh, c_src/cosmo/beam_com_enif_dylib.c), in
 # the folder nif/macos of the stage. With no clang or ld64.lld, beam.com
@@ -2293,6 +2318,7 @@ step_bundle() {
     # The NIF files of Hex packages, which beam_com_make copies.
     mkdir -p "$STAGE/lib/beam_com/priv"
     stage_file_nifs
+    stage_tcc
     # The NIF libraries in WebAssembly for the edge part of a program
     # (scripts/lazy_html.sh, beam_com_wasm:with_nifs/2).
     cp -R "$ROOT/priv/edge" "$STAGE/lib/beam_com/priv/"
@@ -2478,7 +2504,12 @@ step_test() {
         unzip -l "$OUT" | grep -q ' nif/aarch64/libstdc++.so.6$'
         unzip -l "$OUT" | grep -q ' licenses/gcc-exception-3.1.txt$'
     fi
-    if unzip -l "$BUILD/hashsum.com" | grep -q ' nif/'; then
+    if [ "$TINYCC" = 1 ]; then
+        unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/tcc-x86_64$'
+        unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/tcc-aarch64$'
+        unzip -l "$OUT" | grep -q ' licenses/lgpl-2.1.txt$'
+    fi
+    if unzip -l "$BUILD/hashsum.com" | grep -q ' nif/\| lib/beam_com/priv/cc/'; then
         echo "$BUILD/hashsum.com keeps nif/ of $OUT" >&2
         exit 1
     fi

@@ -1,0 +1,18 @@
+wchar_t of Linux for arm64 is an unsigned int
+
+The ABI of Linux for arm64 has an unsigned wchar_t, and the headers of
+musl have the same type. TinyCC had an int, so a file that includes
+stddef.h of TinyCC and wchar.h of musl did not compile.
+
+--- a/include/tccdefs.h
++++ b/include/tccdefs.h
+@@ -60,6 +60,9 @@
+ #if defined _WIN32
+     #define __WCHAR_TYPE__ unsigned short
+     #define __WINT_TYPE__ unsigned short
++#elif defined __linux__ && defined __aarch64__
++    #define __WCHAR_TYPE__ unsigned int
++    #define __WINT_TYPE__ unsigned int
+ #elif defined __linux__
+     #define __WCHAR_TYPE__ int
+     #define __WINT_TYPE__ unsigned int
