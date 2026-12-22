@@ -189,8 +189,8 @@ iex.com -S mix phx.server        # http://localhost:4000
   `port_specs` (jiffy) or a `Makefile` (brotli) ("C code of a project" in
   [`NIFS.md`](NIFS.md)). A package with C++ code needs a precompiled NIF,
   or `make` and a compiler.
-- CI does not test these packages on Windows (`elixir_make` needs
-  `make` and a C compiler there).
+- These packages also compile on Windows: `beam.com` gives `elixir_make`
+  its own `make`. CI does not test a database there.
 
 CI runs these steps on Linux: `phx.new --database sqlite3`,
 `phx.gen.auth`, `deps.get`, `ecto.migrate`, an account with a password

@@ -1665,8 +1665,7 @@ elixir_make(_Name, _Dir, _Priv, _Options) ->
     ok.
 
 make_nif(Name, Dir, Priv, Options) ->
-    case beam_com_cc_make:supported() andalso os:getenv("BEAM_COM_CC") =/= "0"
-        andalso beam_com_elixir:make_config(Dir) of
+    case os:getenv("BEAM_COM_CC") =/= "0" andalso beam_com_elixir:make_config(Dir) of
         #{} = What ->
             [begin
                  P = filename:join(Priv, F),

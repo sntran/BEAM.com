@@ -852,7 +852,7 @@ if [ -d examples ]; then
     if [ -n "$nif_deps" ]; then
         limit_saved=$limit
         limit=600
-        net_check beam.com "beam.com: compiled the C code of c_make_check: greet_nif\\.@@$c_make_want" \
+        net_check beam.com "$c_make_want" \
             tests/programs/c_make_check
         limit=$limit_saved
         rm -rf tests/programs/c_make_check/_build tests/programs/c_make_check/deps

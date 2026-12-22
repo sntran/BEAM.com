@@ -9,7 +9,7 @@ notes of its release.
   with no compiler on the computer: `port_specs` of `rebar.config` (the
   plugin `pc`, for example jiffy and b64fast), a `Makefile` of
   `elixir_make` or of a hook of rebar3 (for example brotli, lz4 and
-  cmark; not on Windows), and the `c_src/*.c` files of a project with no
+  cmark; on Windows, with a small shell in `beam.com`), and the `c_src/*.c` files of a project with no
   build file. There is no new command: `beam.com DIR`,
   `beam.com DIR -o FILE` and `beam.com mix compile` do it. A program of
   `-o` has the libraries of both CPUs and runs on each system. The
@@ -18,6 +18,9 @@ notes of its release.
   its code is slower than the code of GCC.
   `BEAM_COM_CC=0` turns it off. See "C code of a project" in
   `docs/NIFS.md`.
+- `beam.com mix` on Windows sets `MAKE` for `elixir_make`, as on the other
+  systems. Before, a dep with `elixir_make`, such as exqlite, stopped
+  with `"make" not found in the path`.
 - `erlang:load_nif/2` loads a precompiled NIF library of Linux: the
   `.so` file that a package on Hex gives for musl or glibc
   (rustler_precompiled, elixir_make). On x86_64, the same file runs on

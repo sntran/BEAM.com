@@ -16,7 +16,8 @@
  *                           of the shared objects of Linux, on each system
  *   erl                     the emulator of this file (beam_com.c)
  *
- * The other programs of a recipe (sh, mkdir, cp, rm) come from the system.
+ * The other programs of a recipe (sh, mkdir, cp, rm) come from the system,
+ * and on Windows from beam_com_sh.c.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -27,6 +28,9 @@
 #define CC_DIR "/zip/lib/beam_com/priv/cc/"
 
 extern int beam_com_exec_helper(const char *path, char *const argv[], char *const envp[]);
+extern const char *const beam_com_sh_names[];
+extern int beam_com_sh_main(int argc, char **argv);
+extern int beam_com_sh_tool(int argc, char **argv);
 
 const char *const beam_com_cc_names[] = {
     "make", "gmake", "cc", "gcc", "clang", "c99", "ar", "ranlib", "strip",
@@ -157,6 +161,7 @@ int beam_com_cc_main(const char *name, int argc, char **argv)
     static const char *const cxx[] = {"c++", "g++", "clang++", NULL};
     static const char *const others[] = {"cargo", "cmake", NULL};
     const char *arch = getenv("BEAM_COM_CC_ARCH");
+    int i;
 
     if (!arch || (strcmp(arch, "x86_64") != 0 && strcmp(arch, "aarch64") != 0))
         return -1;
@@ -180,6 +185,14 @@ int beam_com_cc_main(const char *name, int argc, char **argv)
     if (one_of(name, others)) {
         fprintf(stderr, "error: the Makefile runs %s, which beam.com does not have\n", name);
         return 1;
+    }
+    if (strcmp(name, "sh") == 0)
+        return beam_com_sh_main(argc, argv);
+    if (one_of(name, beam_com_sh_names)) {
+        argv[0] = (char *)name;
+        i = beam_com_sh_tool(argc, argv);
+        fflush(stdout);
+        return i < 0 ? 2 : i;
     }
     return -1;
 }

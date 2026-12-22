@@ -314,10 +314,9 @@ C code yourself.
 
 `tests/programs/c_src_check` is a project with C code, jiffy and b64fast,
 and `tests/programs/c_make_check` is one with Makefiles: its own, and the
-ones of brotli, lz4, cmark and sha3. CI runs them on each system
-(`c_make_check` not on Windows). CI also makes the programs of `-o` one
-time, on Linux for x86_64 with no compiler and no make in `PATH`, and
-runs them on each system, also on Windows.
+ones of brotli, lz4, cmark and sha3. CI runs them on each system. CI also
+makes the programs of `-o` one time, on Linux for x86_64 with no compiler
+and no make in `PATH`, and runs them on each system.
 
 The compiler is the commit of `scripts/tcc_pins.sh` with the patches of
 `patches/tinycc`, built by `scripts/tcc.sh` with `cosmocc`. The make is
@@ -345,6 +344,16 @@ variables of `elixir_make` (`MIX_APP_PATH`, `ERTS_INCLUDE_DIR` and
 others) and `make_env` have their usual values. `sh`, `mkdir`, `cp` and
 the other programs of the recipes are the ones of the system.
 
+Windows has no such programs. There, `beam.com` also has a small shell
+and small tools (`c_src/cosmo/beam_com_sh.c`): `cat`, `cp`, `mv`, `ln` (a
+copy), `rm`, `rmdir`, `mkdir`, `touch`, `find`, `ls`, `echo`, `test`,
+`basename`, `dirname` and `pwd`, with the options that Makefiles use. The
+shell has words, quotes, variables, `$(...)`, pipes, redirections, `&&`,
+`||`, `if`, `for`, `while` and `( )`. It has no `case`, no functions and
+no arithmetic: it stops with an error that names the text. It does not
+need Git for Windows, and it does not use its programs. A `Makefile.win`
+for `nmake` does not count: `beam.com` uses the `Makefile`.
+
 make runs in a copy of the package, one for each CPU
 (`src/beam_com/beam_com_cc_make.erl`), so the source does not change. With
 `beam.com mix`, the copies stay in `_build/ENV/beam_com_cc/`, and make
@@ -353,9 +362,6 @@ into `priv/` or into `$(MIX_APP_PATH)/priv` becomes `priv/NAME.ARCH.so`.
 
 The limits:
 
-- Windows has no `sh`, `mkdir` and `cp`, so `beam.com` runs no Makefile
-  there. A program that you make on another system has the libraries and
-  runs on Windows.
 - The compiler makes libraries, not programs. A package that also makes a
   program for a port gets its NIF, with a warning.
 - In a dep, `beam.com DIR` does not run the aliases of `mix.exs`. A

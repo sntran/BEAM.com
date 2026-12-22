@@ -453,10 +453,21 @@ if (Test-Path "examples") {
     if ((Test-Path (Join-Path $Dir "c_src_check.com")) -or (Skip "c_src_check.com: not in $Dir")) {
         Check "c_src_check.com" $csrc @()
     }
-    # C code with a Makefile: only the program from the job build. On
-    # Windows, beam.com runs no Makefile (docs/NIFS.md).
+    # The same for C code with a Makefile: the project uses elixir_make,
+    # and its packages use elixir_make or a hook of rebar3. The make, the
+    # compiler, sh, mkdir and cp come from beam.com: PATH has only the
+    # folders of Windows. Then the program from the job build.
+    $make = '(?m)^c_make_check: the Makefile of the project: ok@@(?m)^c_make_check: brotli: ok@@(?m)^c_make_check: lz4: ok@@(?m)^c_make_check: cmark: ok@@(?m)^c_make_check: sha3: ok@@(?m)^c_make_check: ok'
+    $path = $env:PATH
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    $limitSaved = $script:Limit
+    $script:Limit = 600
+    Check "beam.com" $make @("tests/programs/c_make_check") -Net
+    $script:Limit = $limitSaved
+    $env:PATH = $path
+    Remove-Item "tests/programs/c_make_check/_build", "tests/programs/c_make_check/deps" -Recurse -Force -ErrorAction SilentlyContinue
     if ((Test-Path (Join-Path $Dir "c_make_check.com")) -or (Skip "c_make_check.com: not in $Dir")) {
-        Check "c_make_check.com" '(?m)^c_make_check: the Makefile of the project: ok@@(?m)^c_make_check: brotli: ok@@(?m)^c_make_check: lz4: ok@@(?m)^c_make_check: cmark: ok@@(?m)^c_make_check: sha3: ok@@(?m)^c_make_check: ok' @()
+        Check "c_make_check.com" $make @()
     }
     # A Mix project that Mix itself builds (config/runtime.exs), with
     # tiktoken (which needs the package rustler), ex_ratatui and esqlite.

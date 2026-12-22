@@ -159,12 +159,12 @@ plan_of(Dir, _Options) -> plan(Dir).
 %% {error, Text} when there is no library for this computer.
 make(App, Cwd, Args, AppPath) ->
     Priv = filename:join(AppPath, "priv"),
-    case {os:getenv("BEAM_COM_CC"), beam_com_cc_make:supported(), lists:member("clean", Args)} of
-        {_, _, true} ->
+    case {os:getenv("BEAM_COM_CC"), lists:member("clean", Args)} of
+        {_, true} ->
             [file:del_dir_r(tree(Priv, App, Arch)) || Arch <- ?ARCHS],
             _ = file:delete(recipe(Priv, App)),
             ok;
-        {Off, Supported, _} when Off =:= "0"; not Supported ->
+        {"0", _} ->
             {error, "no compiler"};
         _ ->
             Root = root(Cwd),
@@ -304,7 +304,7 @@ plan(Dir, Config) ->
         {"0", _} -> none;
         {_, [_ | _] = Specs} -> port_specs(Dir, Specs, Config);
         {_, _} ->
-            case beam_com_cc_make:supported() andalso hook(Config) of
+            case hook(Config) of
                 {make, _} = Make -> Make;
                 _ -> c_src(Dir)
             end
@@ -319,7 +319,7 @@ can_build(Config) ->
         {_, [_ | _] = Specs} ->
             is_list(catch_error(fun() -> specs(Specs, Config) end)) andalso port_specs;
         {_, _} ->
-            beam_com_cc_make:supported() andalso hook(Config) =/= none andalso make
+            hook(Config) =/= none andalso make
     end.
 
 catch_error(F) ->

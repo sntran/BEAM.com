@@ -118,6 +118,35 @@ defmodule BeamComCcMakeTest do
       assert {:ok, [{~c"get", _}], :none} = ctx.build.(%{cwd: ~c"c_src"}, ~c"x86_64")
     end
 
+    test "with the shell and the tools for Windows, and an empty PATH", ctx do
+      old = for name <- ["BEAM_COM_CC_SH", "PATH"], do: {name, System.get_env(name)}
+      on_exit(fn -> System.put_env(old) end)
+      System.put_env([{"BEAM_COM_CC_SH", "1"}, {"PATH", "/nowhere"}])
+
+      makefile = ~S"""
+      DIR := $(shell pwd)
+      SOURCES := $(shell find $(DIR) -type f \( -name "*.c" -o -name "*.cc" \) )
+      VSN := $(shell erl -noshell -eval "io:format(\"~s\", [erlang:system_info(otp_release)])." -s init stop)
+      OBJECTS = $(addsuffix .o, $(basename $(SOURCES)))
+      CFLAGS += -DVALUE=$(VSN)
+
+      ../priv/get.so: $(OBJECTS)
+      	@hash clang 2>/dev/null || hash gcc 2>/dev/null || (echo no && exit 1)
+      	@if [ ! -d ../priv ]; then mkdir -p ../priv; fi
+      	@for o in $^; do echo $$(basename $$o .o) >> names; done
+      	$(CC) -shared -o $@ $^
+      """
+
+      ctx.write.(%{
+        "pkg/c_src/Makefile" => makefile,
+        "pkg/c_src/get.c" => @nif,
+        "pkg/c_src/sub/more.c" => "int more;"
+      })
+
+      assert {:ok, [{~c"get", _}], :none} = ctx.build.(%{cwd: ~c"c_src"}, ~c"x86_64")
+      assert "get\nmore\n" == File.read!(Path.join(ctx.tree, "pkg/c_src/names"))
+    end
+
     test "the paths of the caller in the arguments and the variables", ctx do
       ctx.write.(%{
         "pkg/Makefile" =>
@@ -271,7 +300,10 @@ defmodule BeamComCcMakeTest do
   test "message/1: the first error, else the last line" do
     text = "cc x.c\nx.c:1: warning: w\nx.c:2: error: e\nx.c:3: error: f\nmake: *** Error 1\n"
     assert "x.c:2: error: e" == :beam_com_cc_make.message(text)
-    assert "make: *** Error 1" == :beam_com_cc_make.message("a\nmake: *** Error 1\n")
+    text = "a\nmake: *** Error 1\nmake: Leaving directory '/x'\n"
+    assert "make: *** Error 1" == :beam_com_cc_make.message(text)
+    text = text <> "make: Target 'all' not remade because of errors.\n"
+    assert "make: *** Error 1" == :beam_com_cc_make.message(text)
     assert "make did not work" == :beam_com_cc_make.message("")
   end
 

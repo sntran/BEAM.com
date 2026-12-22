@@ -683,6 +683,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
        "$ROOT"/c_src/cosmo/beam_com_sock.h "$ROOT"/c_src/cosmo/beam_com_cc.c \
+       "$ROOT"/c_src/cosmo/beam_com_sh.c \
        "$ERL_TOP/erts/emulator/sys/unix/"
     # beam_com_nif_so.c includes the shims of the Rust objects of the
     # store as "../rust/cosmo_rust.c".
@@ -1951,6 +1952,7 @@ step_multicall() {
     objs="$objs $objdir/beam_com_fs.o $objdir/beam_com_pipe.o $objdir/beam_com_sha1dc.o"
     objs="$objs $objdir/beam_com_seatbelt.o $objdir/beam_com_nif.o $objdir/beam_com_nif_syms.o"
     objs="$objs $objdir/beam_com_zipexec.o $objdir/beam_com_sock.o $objdir/beam_com_cc.o"
+    objs="$objs $objdir/beam_com_sh.o"
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR $objs
     rm -f "$ERL_TOP/bin/$t/beam.$FLAVOR"
     # The table of static NIFs depends on STATIC_NIFS, and make does not
@@ -2588,6 +2590,10 @@ step_test() {
         # The loader of native NIF objects (c_src/cosmo/beam_com_nif.c),
         # with its test objects for both CPUs. tests/run.sh loads a NIF
         # object in a program on each system.
+        # The small shell for the Makefiles on Windows
+        # (c_src/cosmo/beam_com_sh.c), against the sh of this computer.
+        log "Checking the shell for Makefiles on Windows"
+        sh "$ROOT/tests/cosmo/sh_check.sh" "x86_64-unknown-cosmo-cc -O2 -Wall -Wextra" "$BUILD/sh_check"
         log "Checking the loader of native NIF objects"
         # A NIF_LIBC name of the table must not be an IFUNC symbol of the
         # libc (beam_com_nif_libc.h): its address breaks each call of it.

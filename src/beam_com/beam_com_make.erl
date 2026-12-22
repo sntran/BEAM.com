@@ -521,13 +521,18 @@ make_loop(Port) ->
     end.
 
 %% The name of beam.com for the messages. This program is a link named
-%% make to it (a script on macOS, which starts the file itself).
+%% make to it (a script on macOS, which starts the file itself, and a
+%% hard link make.exe on Windows, which does not name the file).
 name() ->
     case init:get_argument(beam_com_exe) of
         {ok, [[Exe | _] | _]} ->
             case file:read_link_all(Exe) of
                 {ok, Target} -> filename:rootname(filename:basename(Target)) ++ ".com";
-                {error, _} -> beam_com:name()
+                {error, _} ->
+                    case filename:rootname(filename:basename(Exe)) of
+                        "make" -> "beam.com";
+                        _ -> beam_com:name()
+                    end
             end;
         _ ->
             beam_com:name()

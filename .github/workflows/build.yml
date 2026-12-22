@@ -325,8 +325,10 @@ jobs:
             main=
             [ "$name" != c_src_check ] || main="--main c_src_check"
             for try in 1 2 3; do
+              # env -i: the Makefile of brotli reads the variable OUT, which
+              # this job sets.
               # shellcheck disable=SC2086 # main: no word, or two
-              timeout 600 env PATH="$tools" build/beam.com "tests/programs/$name" $main \
+              timeout 600 env -i HOME="$HOME" PATH="$tools" build/beam.com "tests/programs/$name" $main \
                 -o "build/$name.com" > build/c_code.out 2>&1 && break
               cat build/c_code.out
               echo "Try $try to build $name.com failed."

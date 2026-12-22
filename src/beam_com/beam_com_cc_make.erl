@@ -16,10 +16,10 @@
 %% the CPU. The first directory of PATH has the tools, and "uname" there
 %% says Linux: a Makefile then takes its flags for Linux on each system. sh,
 %% mkdir, cp and the other programs of the recipes are the ones of the
-%% system.
+%% system, and on Windows the ones of c_src/cosmo/beam_com_sh.c.
 -module(beam_com_cc_make).
 
--export([build/3, supported/0]).
+-export([build/3]).
 
 -ifdef(TEST).
 -export([sync/2, replace/2, libraries/2, message/1]).
@@ -33,9 +33,6 @@
                     ".elixir_ls", ".expert", "ebin", "beam_com_cc"]).
 -define(SKIP_SUFFIXES, [".o", ".so", ".d", ".dylib", ".dll", ".obj", ".beam"]).
 -define(TIMEOUT, 1800000).
-
-%% On Windows, a recipe finds no sh, mkdir and cp.
-supported() -> os:type() =/= {unix, windows}.
 
 %% Runs make for the CPU Arch in the directory Tree (the copy, new or of an
 %% earlier build). What:
@@ -77,8 +74,8 @@ build(#{root := Root0} = What, Arch, Tree0) ->
                     {ok, Old, none};
                 _ ->
                     _ = file:delete(Stamp),
-                    {Status, Text} = run(filename:join(Links, "make"), ["-k" | Args], Env,
-                                         replace(Cwd, Paths)),
+                    {Status, Text} = run(filename:join(Links, "make"),
+                                         ["-k"] ++ shell(Links) ++ Args, Env, replace(Cwd, Paths)),
                     case Libs() of
                         [_ | _] = New when Status =:= 0 ->
                             ok = file:write_file(Stamp, Key),
@@ -103,6 +100,12 @@ links() ->
         {0, Out} -> {ok, lists:last(string:lexemes(unicode:characters_to_list(Out), "\r\n"))};
         {_, Out} -> {error, string:trim(Out)}
     end.
+
+%% The shell of the recipes, when the directory has one: make does not take
+%% it from the environment.
+shell(Links) ->
+    Shell = filename:join(Links, "sh"),
+    ["SHELL=" ++ Shell || filelib:is_regular(Shell)].
 
 run(Program, Args, Env, Cwd) ->
     Port = open_port({spawn_executable, Program},
@@ -202,9 +205,11 @@ libraries(Dirs, Arch) ->
 
 %% --- the messages ---------------------------------------------------------------
 
-%% The first error of a compiler, else the last line of make.
+%% The first error of a compiler, else the last line of make that names a
+%% problem.
 message(Text) ->
-    Lines = binary:split(Text, [<<"\n">>, <<"\r\n">>], [global, trim_all]),
+    Lines = [L || L <- binary:split(Text, [<<"\n">>, <<"\r\n">>], [global, trim_all]),
+                  re:run(L, "^make.*(ing directory|because of errors)", [{capture, none}]) =:= nomatch],
     case [L || L <- Lines, binary:match(L, <<"error:">>) =/= nomatch] of
         [Line | _] -> Line;
         [] when Lines =:= [] -> <<"make did not work">>;
