@@ -54,6 +54,8 @@ defmodule WasmHostSqliteTest do
           {{:blob, <<0, 1, 255>>}, %{b: "AAH/"}},
           {9_007_199_254_740_993, %{i: "9007199254740993"}},
           {42, 42},
+          {"Sơn", "Sơn"},
+          {<<255, 254, 97>>, %{b: "//5h"}},
           {:null, :null}
         ] do
       test "wire(#{inspect(value)})" do
@@ -108,6 +110,22 @@ defmodule WasmHostSqliteTest do
       assert 0 == :wasm_host_sqlite.bind_text(s, 1, ~c"a")
       assert 0 == :wasm_host_sqlite.bind_blob(s, 2, <<1>>)
       assert :ok == :wasm_host_sqlite.release(c, s)
+    end
+
+    # A text goes to the host in JSON. json:encode/1 refuses bytes that are
+    # not UTF-8, and its error stopped the process of the connection.
+    test "each binary is a value that json:encode/1 takes" do
+      for text <- ["", "a", <<0>>, <<0x80>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<0xE1, 0xBB>>] do
+        json = IO.iodata_to_binary(:json.encode([:wasm_host_sqlite.wire(text)]))
+        assert [value] = :json.decode(json)
+        assert text == :wasm_host_sqlite.unwire(value)
+      end
+    end
+
+    test "SQL that is not UTF-8 gives an error", %{conn: c} do
+      error = {:error, "the SQL is not UTF-8"}
+      assert error == :wasm_host_sqlite.execute(c, <<"INSERT INTO t VALUES ('", 255, "')">>)
+      assert error == :wasm_host_sqlite.prepare(c, <<"SELECT '", 255, "'">>)
     end
 
     test "close", %{conn: c} do

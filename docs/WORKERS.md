@@ -592,6 +592,12 @@ Caution: D1 and the storage of a Durable Object do not let SQL control a
 transaction. `BEGIN`, `COMMIT` and `ROLLBACK` are accepted, but each
 statement commits alone, and a rollback does not undo.
 
+A text parameter that is not UTF-8 goes to the host as a BLOB, because a
+string of JavaScript cannot hold its bytes. The same bytes come back, and
+a search with them finds the row. But `typeof()` gives `blob`, and a
+`STRICT` table refuses it in a `TEXT` column. SQL that is not UTF-8 gives
+an error.
+
 ## Snapshots
 
 At the first request of a new deploy, the Worker makes a snapshot of its
