@@ -16,6 +16,15 @@ runner=${RUNNER:-sh}
 tmp=${TMPDIR:-/tmp}/beam_com_test.$$
 fail=0
 failed=
+# OpenBSD: the home of root is on a small root file system. The programs
+# of run mode (about 35 MB each) made it full, and later checks failed
+# (ENOSPC). The cache of beam.com goes into DIR.
+own_cache=
+if [ "$(uname -s)" = OpenBSD ] && [ -z "${XDG_CACHE_HOME:-}" ]; then
+    own_cache=$(cd "$dir" && pwd)/home-cache
+    XDG_CACHE_HOME=$own_cache
+    export XDG_CACHE_HOME
+fi
 
 # The processes of the tests that still run (for diagnostics).
 our_processes() {
@@ -862,10 +871,10 @@ if [ -d examples ]; then
     # space (the disk of a VM), it does not run.
     #
     # XDG_CACHE_HOME also puts the downloads of rustler_precompiled and
-    # elixir_make in that cache, not in the home. On OpenBSD, the home
-    # of root is on a small root file system, which became full.
+    # elixir_make in that cache, not in the home.
     case $os-$(uname -m) in
     *-amd64|*-x86_64|linux-aarch64|linux-arm64|darwin-arm64)
+        [ -z "$own_cache" ] || rm -rf "${own_cache:?}/beam.com/run"
         top_free=$(df -Pk "$dir" | awk 'NR == 2 { print $4 }')
         case $top_free in
         ''|*[!0-9]*) top_free=0 ;;
@@ -2783,6 +2792,7 @@ if [ -n "$left" ]; then
         rm -f "$tmp.sample"
     fi
 fi
+[ -z "$own_cache" ] || rm -rf "${own_cache:?}"
 if [ $fail -ne 0 ]; then
     echo "==> Failed checks:$failed"
 else
