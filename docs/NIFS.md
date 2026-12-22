@@ -136,7 +136,9 @@ The Mix release of a project (with `config/runtime.exs`, or with
 rustler_precompiled while it compiles, and a package of elixir_make
 after the compile of Mix (`beam_com_mix:platform_builds/0`). The
 program copies the priv directory of each such package at its start,
-also with no `--extract-priv`: dyld loads only a real file.
+also with no `--extract-priv`: dyld loads only a real file. The run of
+such a project (`beam.com DIR`) has only the build of the computer, and
+copies the priv directory of each package with a dylib of macOS.
 
 A package with no build for a platform gives a warning, and the program
 then cannot load that NIF on that platform. The three builds make a

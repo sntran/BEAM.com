@@ -2295,6 +2295,24 @@ defmodule BeamComBuildTest do
       assert [:ex_pdfium, :vix] == :beam_com_build.platform_apps(files)
     end
 
+    # The run of a project has only the build of the computer. On Apple
+    # silicon, dyld loads only a real file.
+    test "platform_apps/1: a dylib of macOS in the priv directory of a release" do
+      macho = fn type -> <<0xFEEDFACF::32-little, 0::64, type::32-little, 0::64>> end
+
+      files = [
+        {~c"lib/dylib-1.0.0/priv/native/a.so", macho.(6)},
+        {~c"lib/bundle-1.0.0/priv/b.dylib", [macho.(8), "x"]},
+        {~c"lib/program-1.0.0/priv/c.so", macho.(2)},
+        {~c"lib/tool-1.0.0/priv/bin/dylib", macho.(6)},
+        {~c"lib/elf-1.0.0/priv/d.so", "\x7FELF" <> <<0::200>>},
+        {~c"lib/empty-1.0.0/priv/e.so", ""},
+        {~c"lib/ebin-1.0.0/ebin/f.so", macho.(6)}
+      ]
+
+      assert [:bundle, :dylib] == :beam_com_build.platform_apps(files)
+    end
+
     # extra_applications: [:logger, inets: :optional] (Elixir 1.15), as in
     # tokenizers and explorer.
     test "the optional applications of mix.exs" do

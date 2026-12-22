@@ -364,8 +364,8 @@ executable(File) ->
     end.
 
 %% --extract-priv for a release: [{App, Vsn, Hash, Executables}] of the
-%% applications that it names, and of the applications with the builds
-%% of each platform of a precompiled NIF (platform_apps/1), as extract/3
+%% applications that it names, and of the applications with a precompiled
+%% NIF that must be a real file (platform_apps/1), as extract/3
 %% gives them for the builder of a plain project. A release does not copy
 %% each priv with an executable file, as that builder does: a program of
 %% the zip runs as it is (docs/PROGRAMS.md), and a copy of a large priv
@@ -1276,15 +1276,28 @@ platform_file(File) ->
     lists:any(fun(D) -> lists:prefix("beam_com-", D) end,
               tl(lists:reverse(filename:split(File)))).
 
-%% The applications of the files of a release with the builds of a
-%% platform of a precompiled NIF in their priv directories
-%% (platform_file/1).
+%% The applications of the files of a release whose priv directories must
+%% be real files for the load of a NIF: the builds of a platform of a
+%% precompiled NIF (platform_file/1), or a dylib of macOS (dylib/2). The
+%% run of a project has only the build of the computer, with no folder of
+%% a platform.
 platform_apps(Files) ->
     lists:usort([list_to_atom(App)
-                 || {"lib/" ++ P, _} <- Files,
+                 || {"lib/" ++ P, D} <- Files,
                     [AppVsn, "priv/" ++ F] <- [string:split(P, "/")],
-                    platform_file(F),
+                    platform_file(F) orelse dylib(F, D),
                     [App, _Vsn] <- [string:split(AppVsn, "-", trailing)]]).
+
+%% A NIF library of macOS: a Mach-O file of 64 bits of the type MH_DYLIB
+%% (6) or MH_BUNDLE (8). dyld loads only a real file.
+dylib(File, Data) ->
+    lists:member(filename:extension(File), [".so", ".dylib"]) andalso
+        case iolist_to_binary(Data) of
+            <<16#FEEDFACF:32/little, _Cpu:64, Type:32/little, _/binary>> ->
+                Type =:= 6 orelse Type =:= 8;
+            _ ->
+                false
+        end.
 
 hash(Priv) ->
     Data = [[F, 0, integer_to_list(byte_size(D)), 0, D] || {F, D} <- lists:sort(Priv)],
