@@ -1475,11 +1475,34 @@ static void make_dirs(char *path)
     mkdir(path, 0755);
 }
 
+/* The APE loader on NetBSD: 1 and its path in buf, the first one of the
+ * files where execve() of Cosmopolitan looks for it (docs/PLATFORMS.md). */
+static int netbsd_loader(char *buf, size_t size)
+{
+    static const char *const files[][2] = {{NULL, "/usr/bin/ape"}, {"HOME", "/.ape-1.10"},
+                                           {"TMPDIR", "/.ape-1.10"}};
+    size_t i;
+
+    if (!IsNetbsd())
+        return 0;
+    for (i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        const char *dir = files[i][0] ? getenv(files[i][0]) : "";
+
+        if (dir && snprintf(buf, size, "%s%s", dir, files[i][1]) < (int)size && *buf == '/' &&
+            access(buf, X_OK) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 /*
  * A program of this file in the cache of BEAM.com (BEAM_COM_CACHE, else
  * the user cache, as beam_com_script), in its directory bin:
  *
- *   - Linux and the BSDs: a link NAME to this file.
+ *   - Linux, FreeBSD and OpenBSD: a link NAME to this file.
+ *   - NetBSD: a script as below, with the APE loader that execve() of
+ *     Cosmopolitan uses (netbsd_loader()). The kernel cannot start an APE
+ *     file, and sh of NetBSD stops at its first NUL byte.
  *   - Linux, when an APE loader runs this file (see ape_loader()): a
  *     script NAME that runs this file with that loader and
  *     BEAM_COM_PROGRAM=NAME. Programs such as file_system run it with
@@ -1521,7 +1544,9 @@ static char *cache_program_in(const char *sub, const char *name)
         script = join("#!/bin/sh\nBEAM_COM_PROGRAM=", name, "");
         script = join(script, " exec '", exe);
         script = join(script, "' \"$@\"\n", "");
-    } else if (ape_loader(loader, sizeof(loader)) && *loader && !strchr(loader, '\'')) {
+    } else if (((ape_loader(loader, sizeof(loader)) && *loader) ||
+                netbsd_loader(loader, sizeof(loader))) &&
+               !strchr(loader, '\'')) {
         script = join("#!/bin/sh\nBEAM_COM_PROGRAM=", name, "");
         script = join(script, " exec '", loader);
         script = join(script, "' - '", exe);

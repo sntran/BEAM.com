@@ -1684,18 +1684,15 @@ if [ -f "$dir/beam.com" ]; then
     cd "$work"
     check elixir.com '^55$@@^\["x", "y"\]$' -e 'IO.puts(Enum.sum(1..10)); IO.inspect(System.argv())' x y
     # The tools name the watcher of the file for file_system: a link
-    # inotifywait (a script mac_listener on macOS) in the cache. Without a
-    # path, the watcher shows its usage. Not on NetBSD, whose kernel does
-    # not start an APE file by a link.
-    if [ "$os" != netbsd ]; then
-        case $os in darwin) watcher=mac_listener var=FSMAC ;; *) watcher=inotifywait var=FSINOTIFY ;; esac
-        check elixir.com "^usage: $watcher " -e "{out, 1} = System.cmd(System.fetch_env!(\"FILESYSTEM_${var}_EXECUTABLE_FILE\"), [], stderr_to_stdout: true); IO.write(out)"
-        # Mix runs rebar3 as "#!/usr/bin/env escript". With no escript in
-        # PATH (as here), the tools put the program escript of the cache
-        # at the start of PATH.
-        chmod +x "$tmp.escript"
-        check elixir.com '^escript: \["x"\] 1$' -e "{out, 0} = System.cmd(\"$tmp.escript\", [\"x\"]); IO.write(out)"
-    fi
+    # inotifywait (a script on macOS and NetBSD) in the cache. Without a
+    # path, the watcher shows its usage.
+    case $os in darwin) watcher=mac_listener var=FSMAC ;; *) watcher=inotifywait var=FSINOTIFY ;; esac
+    check elixir.com "^usage: $watcher " -e "{out, 1} = System.cmd(System.fetch_env!(\"FILESYSTEM_${var}_EXECUTABLE_FILE\"), [], stderr_to_stdout: true); IO.write(out)"
+    # Mix runs rebar3 as "#!/usr/bin/env escript". With no escript in
+    # PATH (as here), the tools put the program escript of the cache
+    # at the start of PATH.
+    chmod +x "$tmp.escript"
+    check elixir.com '^escript: \["x"\] 1$' -e "{out, 0} = System.cmd(\"$tmp.escript\", [\"x\"]); IO.write(out)"
     printf 'defmodule ToolsC do\n  def f, do: :ok\nend\n' > tools_c.ex
     check elixirc.com '' tools_c.ex -o out
     [ -f out/Elixir.ToolsC.beam ] || { echo "FAIL: elixirc wrote no beam file"; fail=1; failed="$failed
@@ -1758,9 +1755,9 @@ if [ -f "$dir/beam.com" ]; then
         # make and a C compiler (MAKE is the program make in the cache,
         # which does nothing for them), with no NIF file in priv, and
         # load_nif/2 finds the static NIFs. esqlite (in the zip) and
-        # exqlite use the same SQLite. Not on NetBSD (see the watcher).
+        # exqlite use the same SQLite.
         linked_nifs
-        if [ "$os" != netbsd ] && [ -n "$exqlite_vsn" ] && [ -n "$bcrypt_vsn" ] &&
+        if [ -n "$exqlite_vsn" ] && [ -n "$bcrypt_vsn" ] &&
            [ -n "$argon2_vsn" ]; then
             sed "s/{:jason, \"~> 1.4\"},/{:jason, \"~> 1.4\"}, {:exqlite, \"$exqlite_vsn\"}, {:bcrypt_elixir, \"$bcrypt_vsn\"}, {:argon2_elixir, \"$argon2_vsn\"},/" mix.exs > mix.exs.new
             mv mix.exs.new mix.exs

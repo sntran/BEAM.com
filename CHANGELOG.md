@@ -195,6 +195,10 @@ notes of its release.
   also gets the `SIGBUS` of an access to a page that does not permit it.
   Before, a load of a WebAssembly module outside its memory (wasmex) ended
   the VM on FreeBSD.
+- On NetBSD, `beam.com mix` runs rebar3, make and the file watcher with
+  no scripts of the user: beam.com writes small scripts into its cache,
+  which start it with the APE loader. Before, a project with a package of
+  rebar3 needed a script `escript` in `PATH`.
 - On FreeBSD with ZFS, `file:list_dir/1` of a directory with large
   offsets, such as `/etc/ssl/certs`, no longer stops the VM. See C80 in
   `docs/UPSTREAM.md`.
