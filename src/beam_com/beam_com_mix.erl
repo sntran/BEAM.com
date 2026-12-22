@@ -482,10 +482,15 @@ c_code(Build) ->
         beam_com_cc:write(App, Cwd, c_priv(App), #{}),
     ok.
 
+%% The source of the dep App: deps/APP, or the directory of a path dep.
+%% none: App is not a dep of the project.
 c_dep(App, Options) ->
-    Dir = filename:join(unicode:characters_to_list('Elixir.Mix.Project':deps_path()),
-                        atom_to_list(App)),
-    filelib:is_dir(Dir) andalso beam_com_cc:write(App, Dir, c_priv(App), Options).
+    case 'Elixir.Mix.Project':deps_paths() of
+        #{App := Path} ->
+            beam_com_cc:write(App, unicode:characters_to_list(Path), c_priv(App), Options);
+        _ ->
+            none
+    end.
 
 c_priv(App) ->
     filename:join([unicode:characters_to_list('Elixir.Mix.Project':build_path()), "lib",
@@ -518,10 +523,16 @@ rebar_config(App, Config) ->
             Status = c_dep(App, #{dep => true, config => Config}),
             %% The Makefile did not work with the tools of beam.com: the
             %% make of the computer runs, when there is one.
-            case How =:= make andalso Status =:= error
-                andalso os:find_executable("make") =/= false of
-                true -> Config;
-                false -> no_pc_config(Config)
+            case Status of
+                error when How =:= make ->
+                    case os:find_executable("make") of
+                        false -> no_pc_config(Config);
+                        _ -> Config
+                    end;
+                none ->
+                    Config;
+                _ ->
+                    no_pc_config(Config)
             end
     end.
 

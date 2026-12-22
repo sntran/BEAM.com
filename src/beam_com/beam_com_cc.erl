@@ -228,7 +228,7 @@ make_files(Name, What0, Archs, Tree) ->
                    {'DOWN', Ref, process, _, Reason} -> {Arch, {error, io_lib:format("~tP", [Reason, 20])}}
                end || {Arch, {_Pid, Ref}} <- Runs],
     [io:format(standard_error, "~ts: warning: the Makefile of ~ts for ~ts: ~ts~n",
-               [beam_com:name(), Name, Arch, Note])
+               [beam_com_make:name(), Name, Arch, Note])
      || {Arch, {ok, _, Note}} <- Results, Note =/= none],
     {[{Lib ++ "." ++ Arch ++ ".so", Data} || {Arch, {ok, Libs, _}} <- Results, {Lib, Data} <- Libs],
      [{Arch, Why} || {Arch, {error, Why}} <- Results]}.
@@ -270,7 +270,7 @@ problem(true, Name, Arch, Why) ->
                        _ -> {" for " ++ Arch, " on that CPU"}
                    end,
     io:format(standard_error, "~ts: warning: the C code of ~ts is not compiled~ts, so its NIF "
-              "does not load~ts: ~ts~n", [beam_com:name(), Name, For, Where, Why]);
+              "does not load~ts: ~ts~n", [beam_com_make:name(), Name, For, Where, Why]);
 problem(false, _Name, any, Why) ->
     throw({error, "the C code: ~ts", [Why]});
 problem(false, _Name, Arch, Why) ->

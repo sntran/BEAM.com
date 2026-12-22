@@ -39,7 +39,7 @@
 %% tools of Elixir run force_build/0 at their start (beam_com.c).
 -module(beam_com_make).
 
--export([main/0, force_build/0, nif_files/2, nif_files/3, file_nifs/0, file_nifs/1,
+-export([main/0, name/0, force_build/0, nif_files/2, nif_files/3, file_nifs/0, file_nifs/1,
          priv/0, linked_nifs/0, nif_dirs/1, match_nifs/2, source_text/1, has_link/2,
          link_text/3]).
 

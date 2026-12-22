@@ -609,16 +609,34 @@ defmodule BeamComMixTest do
       ]
 
       assert without_pc == :beam_com_mix.rebar_config(:esqlite, config)
-      # beam.com compiles the C code of port_specs itself (beam_com_cc).
-      assert without_pc == :beam_com_mix.rebar_config(:other, config)
-      # The same for a hook that runs make.
+      # beam.com compiles the C code of port_specs itself (beam_com_cc), for
+      # a dep of the project. stream_data has no such file: a warning.
+      assert config == :beam_com_mix.rebar_config(:other, config)
+
+      assert capture_io(:stderr, fn ->
+               assert without_pc == :beam_com_mix.rebar_config(:stream_data, config)
+             end) =~ "the C code of stream_data is not compiled"
+
+      # The same for a hook that runs make. The Makefile does not work, and
+      # the make of the computer runs only when there is one.
       hooks = [
         pre_hooks: [{~c"linux", :compile, ~c"make -C c_src"}, {:compile, ~c"echo"}],
         post_hooks: [{:clean, ~c"make clean"}, {:eunit, ~c"make test"}]
       ]
 
-      assert [pre_hooks: [{:compile, ~c"echo"}], post_hooks: [{:eunit, ~c"make test"}]] ==
-               :beam_com_mix.rebar_config(:other, hooks)
+      path = System.get_env("PATH")
+
+      on_exit(fn ->
+        System.put_env("PATH", path)
+        File.rm_rf!(Path.join(Mix.Project.build_path(), "beam_com_cc"))
+      end)
+
+      System.put_env("PATH", "/nowhere")
+
+      assert capture_io(:stderr, fn ->
+               assert [pre_hooks: [{:compile, ~c"echo"}], post_hooks: [{:eunit, ~c"make test"}]] ==
+                        :beam_com_mix.rebar_config(:stream_data, hooks)
+             end) =~ "the C code of stream_data is not compiled"
 
       # C++ code stays the work of pc.
       cpp = Keyword.put(config, :port_specs, [{~c"priv/x.so", [~c"c_src/x.cc"]}])
