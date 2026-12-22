@@ -762,7 +762,7 @@ if [ -d examples ]; then
     if [ -f "$dir/so_probe.so" ]; then
         case $so_probe in
         ?*)
-            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok$@@^so_probe_check: 2 libraries in the folder of the NIF: ok$@@^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok$@@^so_probe_check: raw system calls of Linux (31): ok$@@^so_probe_check: raw system calls of Linux for files (524287): ok$@@^so_probe_check: epoll and eventfd of Linux ([0-9-]*): ok$@@^so_probe_check: raw system calls of epoll and eventfd ([0-9-]*): ok$@@^so_probe_check: more of epoll and eventfd ([0-9a-z]*): ok$@@^so_probe_check: 64 mappings of 4 GB with PROT_NONE ([0-9a-z]*): ok$@@^so_probe_check: the network functions of Linux (4095): ok$@@^so_probe_check: handlers of SIGSEGV and SIGILL, and new code (7): ok$@@^so_probe_check: a library that is not in the folder: an error that names it: ok$@@^so_probe_check: the initial exec model of thread-local data: ok$@@^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
+            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok$@@^so_probe_check: 2 libraries in the folder of the NIF: ok$@@^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok$@@^so_probe_check: raw system calls of Linux (31): ok$@@^so_probe_check: raw system calls of Linux for files (524287): ok$@@^so_probe_check: epoll and eventfd of Linux ([0-9-]*): ok$@@^so_probe_check: raw system calls of epoll and eventfd ([0-9-]*): ok$@@^so_probe_check: more of epoll and eventfd ([0-9a-z]*): ok$@@^so_probe_check: 64 mappings of 4 GB with PROT_NONE ([0-9a-z]*): ok$@@^so_probe_check: the network functions of Linux (4095): ok$@@^so_probe_check: the settings of a terminal (127): ok$@@^so_probe_check: handlers of SIGSEGV and SIGILL, and new code (7): ok$@@^so_probe_check: a library that is not in the folder: an error that names it: ok$@@^so_probe_check: the initial exec model of thread-local data: ok$@@^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
                 tests/programs/so_probe_check.erl -- "$dir"
             ;;
         *)
@@ -826,20 +826,31 @@ if [ -d examples ]; then
         net_check beam.com "$nif_deps" tests/programs/nif_deps_check
         limit=$limit_saved
     fi
-    # A Mix project with 16 popular packages that have a precompiled NIF
+    # A Mix project that Mix itself builds (config/runtime.exs), with
+    # tiktoken (which needs the package rustler), ex_ratatui and esqlite
+    # (tests/programs/nif_release_check). The run also makes the release.
+    if [ -n "$nif_deps" ]; then
+        limit_saved=$limit
+        limit=600
+        net_check beam.com 'Mix gets the deps of tests/programs/nif_release_check and makes its release (config/runtime.exs)@@^nif_release_check: tiktoken: ok$@@^nif_release_check: esqlite: ok$@@^nif_release_check: ex_ratatui: ok$' \
+            tests/programs/nif_release_check
+        limit=$limit_saved
+        rm -rf tests/programs/nif_release_check/_build tests/programs/nif_release_check/deps
+    fi
+    # A Mix project with 17 popular packages that have a precompiled NIF
     # (tests/programs/nif_top_check), and the program of -o of it, made
     # once on Linux for x86_64 in the job build (build.yml). The program
     # shows the line of each package, and then the count.
     #
-    # The 16 packages work on Linux, on macOS and on the BSD systems
+    # The 17 packages work on Linux, on macOS and on the BSD systems
     # (docs/NIFS.md, "Popular packages"). Another system shows only the
     # count. An HTTPS request of the NIF library of explorer also works:
     # the test with the network has its line.
     case $os-$(uname -m) in
     linux-*|darwin-*|*-amd64)
-        top_want='^nif_top_check: 16 of 16 work$'
+        top_want='^nif_top_check: 17 of 17 work$'
         ;;
-    *) top_want='^nif_top_check: [0-9]* of 16 work$' ;;
+    *) top_want='^nif_top_check: [0-9]* of 17 work$' ;;
     esac
     #
     # The step needs approximately 3 GB of disk space: the builds of the
@@ -907,6 +918,9 @@ if [ -d examples ]; then
     # Short timers (C67). No limit here: OpenBSD and NetBSD have a timer
     # of 10 ms. tests/run.ps1 gives a limit on Windows.
     check beam.com '^timer_check: ok$' tests/programs/timer_check.erl
+    # readdir() of a directory with large offsets (C80).
+    check beam.com '^list_dir_check: 3000 new files: ok$@@^list_dir_check: ok$' \
+        tests/programs/list_dir_check.erl -- "$dir"
     # The removal of a directory with a file fails at once (C68).
     check beam.com '^rmdir_check: del_dir of a directory with a file, 10 times, at most [0-9]* ms: ok$@@^rmdir_check: ok$' \
         tests/programs/rmdir_check.erl -- "$dir"

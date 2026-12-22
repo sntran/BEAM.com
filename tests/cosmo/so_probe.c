@@ -86,6 +86,8 @@
  *                   mapping (the comment of vm()).
  *   net()           4095 (12 bits): the network functions with the numbers
  *                   of Linux (the comment of net()).
+ *   tty()           127 (7 bits): the settings of a terminal, and 1 on
+ *                   Windows (the comment of tty()).
  *   certs()         1 when SSL_CERT_FILE names a file of certificates
  *                   (the comment of certs()).
  *   fault()         7: handlers of SIGSEGV and SIGILL that return, the
@@ -2012,6 +2014,103 @@ static term certs(env_t *env, int argc, const term *argv)
     RET(env ? enif_make_int(env, r) : (term)r);
 }
 
+/*
+ * tty(): the settings of a terminal (openpty()), with the numbers of Linux
+ * (beam_com_nif_tty.c), as a text interface uses them. Each bit is one
+ * part:
+ *
+ *   1   not a terminal: ENOTTY of tcgetattr() and of ioctl(TCGETS)
+ *   2   tcgetattr() and a raw ioctl(TCGETS2) give the same settings, with
+ *       ICANON, ECHO, ISIG, OPOST, CS8, CTRL-C and CTRL-D of Linux
+ *   4   cfmakeraw() and tcsetattr(): no ICANON, ECHO, ISIG, ICRNL and
+ *       OPOST, and VMIN 1
+ *   8   a raw ioctl(TCSETS2) and ioctl(TCSETS) give the first settings back
+ *   16  ioctl(TIOCSWINSZ) and ioctl(TIOCGWINSZ)
+ *   32  the speed B115200, and then the first speed
+ *   64  tcflush() and tcflow()
+ *
+ * When the system has no openpty() (Windows), it gives 1.
+ */
+struct lin_termios {
+    unsigned iflag, oflag, cflag, lflag;
+    unsigned char line, cc[32];
+    unsigned ispeed, ospeed;
+};
+struct lin_ktermios {
+    unsigned iflag, oflag, cflag, lflag;
+    unsigned char line, cc[19];
+    unsigned ispeed, ospeed;
+};
+void *memset(void *, int, size_t);
+int openpty(int *, int *, char *, const struct lin_termios *, const void *);
+int tcgetattr(int, struct lin_termios *);
+int tcsetattr(int, int, const struct lin_termios *);
+void cfmakeraw(struct lin_termios *);
+unsigned cfgetospeed(const struct lin_termios *);
+int cfsetspeed(struct lin_termios *, unsigned);
+int tcflush(int, int);
+int tcflow(int, int);
+
+/* PENDIN is a state of the terminal on the BSD systems, not a setting. */
+static int tty_same(const struct lin_termios *a, const struct lin_termios *b)
+{
+    return a->iflag == b->iflag && a->oflag == b->oflag && a->cflag == b->cflag &&
+           (a->lflag & ~0x4000u) == (b->lflag & ~0x4000u) && !memcmp(a->cc, b->cc, 17);
+}
+
+static term tty(env_t *env, int argc, const term *argv)
+{
+#if defined(__x86_64__)
+    const long nr_ioctl = 16;
+#else
+    const long nr_ioctl = 29;
+#endif
+    struct lin_termios a, b, c;
+    struct lin_ktermios k;
+    unsigned short w[4] = { 0, 0, 0, 0 }, w2[4] = { 31, 97, 0, 0 };
+    int ok = 0, p[2], m, t;
+    (void)argc, (void)argv;
+    if (!pipe(p)) {
+        if (tcgetattr(p[0], &a) == -1 && *__errno_location() == 25 && ioctl(p[0], 0x5401, &k) == -1 &&
+            *__errno_location() == 25 && raw3(nr_ioctl, p[0], 0x802c542a, (long)&k) == -25)
+            ok |= 1;
+        close(p[0]);
+        close(p[1]);
+    }
+    if (openpty(&m, &t, NULL, NULL, NULL) || tcgetattr(t, &a))
+        RET(env ? enif_make_int(env, ok) : (term)ok);
+    memset(&k, 0, sizeof k);
+    if (!raw3(nr_ioctl, t, 0x802c542a, (long)&k) && k.iflag == a.iflag && k.oflag == a.oflag &&
+        k.cflag == a.cflag && !memcmp(k.cc, a.cc, 17) && (a.lflag & 0xb) == 0xb && (a.oflag & 1) &&
+        (a.cflag & 0x30) == 0x30 && a.cc[0] == 3 && a.cc[4] == 4)
+        ok |= 2;
+    b = a;
+    cfmakeraw(&b);
+    memset(&c, 0, sizeof c);
+    if (!tcsetattr(t, 0, &b) && !tcgetattr(t, &c) && !(c.lflag & 0xb) && !(c.oflag & 1) &&
+        !(c.iflag & 0x100) && c.cc[6] == 1 && c.cc[0] == 3)
+        ok |= 4;
+    if (!raw3(nr_ioctl, t, 0x402c542b, (long)&k) && !tcgetattr(t, &c) && tty_same(&a, &c) &&
+        !tcsetattr(t, 1, &b) && !ioctl(t, 0x5402, &k) && !tcgetattr(t, &c) && tty_same(&a, &c))
+        ok |= 8;
+    if (!ioctl(t, 0x5413, w) && !ioctl(t, 0x5414, w2)) {
+        w2[0] = w2[1] = 0;
+        if (!ioctl(t, 0x5413, w2) && w2[0] == 31 && w2[1] == 97)
+            ok |= 16;
+        ioctl(t, 0x5414, w);
+    }
+    b = a;
+    if (!cfsetspeed(&b, 0x1002) && cfgetospeed(&b) == 0x1002 && !tcsetattr(t, 0, &b) &&
+        !tcgetattr(t, &c) && cfgetospeed(&c) == 0x1002 && !tcsetattr(t, 0, &a) &&
+        !tcgetattr(t, &c) && tty_same(&a, &c))
+        ok |= 32;
+    if (!tcflush(t, 0) && !tcflow(t, 1) && tcflush(t, 9) == -1)
+        ok |= 64;
+    close(t);
+    close(m);
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
 static struct func funcs[] = {
     { "regs", 0, regs, 0 },         { "threads", 1, threads, 0 },
     { "sort", 1, sort, 0 },         { "resource", 0, resource, 0 },
@@ -2024,7 +2123,7 @@ static struct func funcs[] = {
     { "ep", 0, ep, 0 },             { "ep_raw", 0, ep_raw, 0 },
     { "ep2", 0, ep2, 0 },           { "vm", 0, vm, 0 },
     { "fault", 0, fault, 0 },       { "net", 0, net, 0 },
-    { "certs", 0, certs, 0 },
+    { "certs", 0, certs, 0 },       { "tty", 0, tty, 0 },
 };
 static struct {
     int major, minor;

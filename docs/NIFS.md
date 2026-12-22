@@ -148,23 +148,23 @@ Linux for x86_64, and runs it on each system: all 8 packages work.
 
 ### Popular packages
 
-`tests/programs/nif_top_check` is a Mix project with 16 popular Hex
+`tests/programs/nif_top_check` is a Mix project with 17 popular Hex
 packages that have a precompiled NIF library: adbc, autumn, duckdbex,
-ex_keccak, ex_secp256k1, explorer, html5ever, lazy_html, mdex, mjml,
-resvg, tiktoken, tokenizers, typst, vix and wasmex. Its program calls
-the NIF of each one. `beam.com DIR` and the program of `-o` (about
-530 MB with the builds of three platforms) both give 16 of 16 on Linux
+ex_keccak, ex_ratatui, ex_secp256k1, explorer, html5ever, lazy_html,
+mdex, mjml, resvg, tiktoken, tokenizers, typst, vix and wasmex. Its
+program calls the NIF of each one. `beam.com DIR` and the program of `-o` (about
+530 MB with the builds of three platforms) both give 17 of 17 on Linux
 for x86_64 and for aarch64. CI runs both on each system, and the log
 gives the line of each package. The results:
 
-- Linux on x86_64 and on aarch64: 16 of 16.
-- macOS on Apple silicon, with the builds for macOS: 16 of 16. dyld
-  loads the six builds of Rust that need names of libSystem that the
+- Linux on x86_64 and on aarch64: 17 of 17.
+- macOS on Apple silicon, with the builds for macOS: 17 of 17. dyld
+  loads the builds of Rust that need names of libSystem that the
   loader of beam.com does not have ("dyld on Apple silicon", below).
 - An Intel Mac, FreeBSD, NetBSD and OpenBSD, with the builds of Linux
-  for x86_64: 16 of 16.
-- Windows on x64, with the builds of Linux for x86_64: 16 of 16.
-- Windows on arm64, with the builds of Linux for aarch64: 16 of 16.
+  for x86_64: 17 of 17.
+- Windows on x64, with the builds of Linux for x86_64: 17 of 17.
+- Windows on arm64, with the builds of Linux for aarch64: 17 of 17.
 
 The program also makes an HTTPS request with the library of explorer: its
 own HTTP client (Tokio and rustls) reads a file of S3, with no part of
@@ -185,7 +185,20 @@ of `beam.com` while it compiles, and the builder loads the module of
 directory of the source of each package before it compiles, as Mix does:
 the mix task `rustler.new` of rustler reads its templates then.
 
-Two packages need more than the functions of a C library:
+Mix itself builds a project with `config/runtime.exs`, and a project of
+`beam.com mix`. There, two hooks in Mix do the same work:
+
+- After the compile of each dep, Mix loads the module `Rustler` of
+  `beam.com` again (`beam_com_mix:compiled/0`, `patches/elixir/0004`).
+- The package esqlite uses rebar3 with the plugin `pc`, which runs a
+  compiler of C. Its NIF is linked into `beam.com`, so rebar3 gets a
+  config with no `pc` (`beam_com_mix:rebar_config/2`,
+  `patches/elixir/0006`).
+
+`tests/programs/nif_release_check` is such a project, with tiktoken,
+rustler, ex_ratatui and esqlite.
+
+Three packages need more than the functions of a C library:
 
 - wasmex starts a runtime of Tokio, whose I/O driver needs `epoll` and
   `eventfd`. wasmtime also makes the system calls of Linux itself, with
@@ -197,9 +210,19 @@ Two packages need more than the functions of a C library:
   the register `%fs` of Linux. On Windows on x64 and on an Intel Mac, a
   program cannot set `%fs`, and the loader changes the code of the
   library ("Thread-local data on Windows and macOS", below).
+- ex_ratatui draws a text interface. crossterm sets the terminal to its
+  raw mode and waits for keys with epoll ("The terminal", below). It
+  draws and reads keys in a terminal of Linux, an Intel Mac, OpenBSD and
+  Windows (x64 and arm64). CI has no terminal and draws in memory.
+  ex_ratatui also calls `Rustler.Compiler.compile_crate/3` itself, and not
+  through `use Rustler`. `beam.com` has this function, and it gives the
+  precompiled library (`beam_com_rustler:compile_crate/3`).
 
 The limits:
 
+- The linked NIF of esqlite is of the version 0.8.9. esqlite 0.10 has one
+  more function in its NIF (`finalize_query_statement/1`), so its queries
+  fail with `nif_library_not_loaded`.
 - A package of Rustler with no rustler_precompiled, or of elixir_make
   with no precompiler, needs a compiler of the system. `beam.com` does
   not compile its code: the compilation of a crate of Rustler stops with
@@ -890,7 +913,8 @@ any code of the library runs (`so_raw_scan()` of
     `renameat`, `renameat2` with no flags, `faccessat`, `fcntl`, `flock`,
     `fsync`, `fdatasync`, `ftruncate` and `fallocate`.
   - Descriptors: `pipe2` (and `pipe`), `dup`, `dup3`, and `ioctl` with
-    `FIONREAD`, `FIONBIO` and `TIOCGWINSZ`.
+    `FIONREAD`, `FIONBIO`, `FIOCLEX`, `FIONCLEX` and the requests of a
+    terminal ("The terminal", below).
   - Other calls: `getrandom`, `clock_gettime`, `getpid`, `gettid`,
     `getuid`, `geteuid`, `getgid`, `getegid`, `getcwd`, `sched_yield`,
     `futex` and `membarrier` (on Linux and Windows).
@@ -908,12 +932,11 @@ any code of the library runs (`so_raw_scan()` of
     of extended attributes give `-EOPNOTSUPP`, and `renameat2` with a
     flag gives `-EINVAL`.
 - Each other call gives `-ENOSYS`: the library gets an error, and never
-  a wrong system call of the host. The settings of a terminal (`TCGETS`)
-  are not done yet. With `BEAM_COM_NIF_DEBUG`, the line
+  a wrong system call of the host. With `BEAM_COM_NIF_DEBUG`, the line
   `nif_syscall:` gives the number of each call that gets an error, for
   its first error.
-- On Linux with `BEAM_COM_NIF_SYSCALL=trap`, the project of 16 packages
-  gives 16 of 16: wasmex runs with each of its raw calls in the trap.
+- On Linux with `BEAM_COM_NIF_SYSCALL=trap`, the project of 17 packages
+  gives 17 of 17: wasmex runs with each of its raw calls in the trap.
 - The decoder reads only the functions with the bytes `0f 05`. The load
   of the build of wasmex (68 MB) takes approximately 0.05 s more. For
   explorer, typst and wasmex, the loader finds the same count of calls
@@ -990,12 +1013,36 @@ functions of glibc and for the raw system calls:
   `beam.com` makes a file of the root certificates of Windows at its
   start, for `public_key:cacerts_get/0` ([`PLATFORMS.md`](PLATFORMS.md)).
   A library on Windows gets the name of this file from
-  `getenv("SSL_CERT_FILE")`, when the user did not set the variable. The
-  environment of the program does not change.
+  `getenv("SSL_CERT_FILE")`, when the user did not set the variable. On
+  NetBSD, it gets `/etc/openssl/certs/ca-certificates.crt` in the same
+  way. The environment of the program does not change.
 
 `BEAM_COM_NIF_NET=shim` selects these functions also on Linux, for the
 tests. `net()` of `tests/cosmo/so_probe.c` checks them in 12 parts, with
 TCP and UDP on IPv4 and IPv6, and `certs()` checks the certificates.
+
+### The terminal
+
+A library of Linux has the settings of a terminal in `struct termios` of
+glibc and musl (`tcgetattr()`, `tcsetattr()`), or in the structure of the
+kernel (`ioctl()` with `TCGETS` or `TCGETS2`, as rustix and crossterm use
+it). Cosmopolitan has its own structure. On the BSD systems and macOS, the
+flags, the control characters and the speeds also have other numbers. The
+loader changes them on each system (`c_src/cosmo/beam_com_nif_tty.c`):
+
+- `tcgetattr()`, `tcsetattr()`, `cfmakeraw()`, the functions of the
+  speeds, `tcflush()`, `tcflow()`, `tcdrain()`, `tcsendbreak()`, the
+  process group of the terminal, and `openpty()`.
+- `ioctl()` with `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF`, the four
+  requests with a 2 at the end, `TCSBRK`, `TCXONC`, `TCFLSH`,
+  `TIOCGPGRP`, `TIOCSPGRP`, `TIOCGWINSZ` and `TIOCSWINSZ`.
+- A flag of the system that Linux does not have keeps its value. A flag
+  of Linux that the system does not have has no effect.
+- Windows has no `openpty()`.
+
+`tty()` of `tests/cosmo/so_probe.c` checks them in 7 parts with
+`openpty()`. On Windows, it checks only the error for a file that is not
+a terminal.
 
 ### Thread-local data on Windows and macOS
 

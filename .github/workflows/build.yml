@@ -307,7 +307,7 @@ jobs:
           build/nif_deps_check.com | tee build/nif_deps_check.out
           grep -q '^nif_deps_check: 8 of 8 work$' build/nif_deps_check.out
 
-      # The program of -o of a Mix project with 16 popular packages that
+      # The program of -o of a Mix project with 17 popular packages that
       # have a precompiled NIF (tests/programs/nif_top_check). It has the
       # builds of three platforms, about 530 MB, so it is an artifact of
       # its own, kept for 3 days.
@@ -323,7 +323,7 @@ jobs:
           done
           ls -l build/nif_top_check.com
           build/nif_top_check.com | tee build/nif_top_check.out
-          grep -q '^nif_top_check: 16 of 16 work$' build/nif_top_check.out
+          grep -q '^nif_top_check: 17 of 17 work$' build/nif_top_check.out
 
       - name: Upload the program of the popular NIF packages
         if: matrix.out == 'beam.com'

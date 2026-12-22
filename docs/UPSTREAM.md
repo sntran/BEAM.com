@@ -2852,6 +2852,40 @@ promise `sendfd` and `recvmsg` under `recvfd`. Under `--allow-net`
 without `--allow-run`, these calls of the NIF thus give `eperm`
 (`docs/SANDBOX.md`). This is not a fault.
 
+### C80. `readdir()` stops the program for a directory with large offsets
+
+**Status:** open in 4.0.2-patched.9 (`libc/stdio/dirstream.c`), FreeBSD
+and NetBSD.
+
+**Symptom.** On FreeBSD 15.1 with ZFS,
+`file:list_dir("/etc/ssl/certs")` stopped the VM (`SIGILL`):
+
+```
+libc/stdio/dirstream.c:462: unassert(seeky <= INT_MAX) failed
+```
+
+The directory has 120 names. Another directory with 3,000 names gave no
+error. A NIF library that reads the root certificates of the system
+(rustls, in explorer) stopped the VM in the same way.
+
+**Cause.** `readdir_unix()` calls `lseek(fd, 0, SEEK_CUR)` before each
+`getdents()` on FreeBSD and NetBSD, and it keeps the offset in the high
+32 bits of the position for `telldir()`. It thus asserts that the offset
+is `INT_MAX` or less. An offset of a directory of ZFS is a value of the
+file system, not a count of bytes, and it can be larger.
+
+**Workaround in BEAM.com.** The emulator is linked with
+`-Wl,--wrap=lseek` (`DIR_WRAPS` of `scripts/steps.sh`).
+`__wrap_lseek()` of `c_src/cosmo/beam_com.c` gives `INT_MAX` for a larger
+offset of a directory on these systems. Only `telldir()` and `seekdir()`
+use the value, and the emulator does not call them.
+`tests/programs/list_dir_check.erl` lists the directories of the
+certificates and a directory with 3,000 files.
+
+**Possible upstream fix.** Keep the offset of the kernel in a field of
+its own, and give `telldir()` the index of a saved position, as the libc
+of FreeBSD does.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +

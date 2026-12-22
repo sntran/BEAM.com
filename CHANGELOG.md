@@ -118,10 +118,10 @@ notes of its release.
   a thread that the dylib starts gets a thread pointer of Cosmopolitan at
   its first call of beam.com. The build needs `clang` and `ld64.lld` for
   the helper. See "dyld on Apple silicon" in `docs/NIFS.md`.
-- A Mix project with 16 popular packages that have a precompiled NIF
-  (adbc, autumn, duckdbex, ex_keccak, ex_secp256k1, explorer, html5ever,
-  lazy_html, mdex, mjml, resvg, tiktoken, tokenizers, typst, vix and
-  wasmex) runs 16 of 16 on Linux, Windows and macOS on x86_64 and arm64,
+- A Mix project with 17 popular packages that have a precompiled NIF
+  (adbc, autumn, duckdbex, ex_keccak, ex_ratatui, ex_secp256k1, explorer,
+  html5ever, lazy_html, mdex, mjml, resvg, tiktoken, tokenizers, typst,
+  vix and wasmex) runs 17 of 17 on Linux, Windows and macOS on x86_64 and arm64,
   and on FreeBSD, NetBSD and OpenBSD on x86_64, with `beam.com DIR` and as
   a program of `-o` (`tests/programs/nif_top_check`). CI runs it on each
   system. For it:
@@ -162,10 +162,22 @@ notes of its release.
   eventfd" in `docs/NIFS.md`.
 - Off Linux, a NIF library of Linux can make its own network connections:
   the loader changes the numbers of the address families, the options,
-  the flags and the errors of sockets, and `getaddrinfo()`. On Windows,
-  the library also gets the root certificates of Windows
+  the flags and the errors of sockets, and `getaddrinfo()`. On Windows and
+  NetBSD, the library also gets the root certificates of the system
   (`SSL_CERT_FILE`). The HTTPS client of explorer reads files of S3. See
   "The network functions" in `docs/NIFS.md`.
+- A NIF library of Linux can set a terminal: `tcgetattr()`,
+  `tcsetattr()` and the requests of `ioctl()`, with the structures and the
+  numbers of Linux. ex_ratatui draws a text interface and reads the keys
+  on Linux, Intel Macs, OpenBSD and Windows. See "The terminal" in
+  `docs/NIFS.md`.
+- beam.com has `Rustler.Compiler.compile_crate/3`, for a package that
+  calls it itself and not through `use Rustler` (ex_ratatui). It gives the
+  precompiled NIF. Before, the compile of the package stopped.
+- A project that Mix itself builds (`config/runtime.exs`, or
+  `beam.com mix`) can have tiktoken, which needs the package `rustler`,
+  and esqlite. Before, the build stopped: rustler looked for cargo, and
+  rebar3 for a compiler of C.
 - wasmex runs on each system. For it, the loader gives a NIF library of
   Linux on Windows:
   - Memory that is reserved and not in use until `mprotect()`, and
@@ -183,6 +195,9 @@ notes of its release.
   also gets the `SIGBUS` of an access to a page that does not permit it.
   Before, a load of a WebAssembly module outside its memory (wasmex) ended
   the VM on FreeBSD.
+- On FreeBSD with ZFS, `file:list_dir/1` of a directory with large
+  offsets, such as `/etc/ssl/certs`, no longer stops the VM. See C80 in
+  `docs/UPSTREAM.md`.
 - FreeBSD on arm64 runs the arm64 half of beam.com with its Linux layer
   (`kldload linux64` and `sysctl kern.elf64.fallback_brand=3`). CI runs
   some checks in a VM of FreeBSD 15.1 for aarch64

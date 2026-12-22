@@ -1,4 +1,4 @@
-# A Mix project with 16 popular Hex packages that have a precompiled NIF
+# A Mix project with 17 popular Hex packages that have a precompiled NIF
 # library (rustler_precompiled, or elixir_make with a precompiler), for
 # beam.com with no custom build (tests/run.sh, tests/run.ps1,
 # docs/NIFS.md). lib/nif_top_check.ex calls the NIF of each one.
@@ -26,6 +26,7 @@ defmodule NifTopCheck.MixProject do
       {:autumn, "0.7.0"},
       {:duckdbex, "0.7.2"},
       {:ex_keccak, "0.7.8"},
+      {:ex_ratatui, "0.21.0"},
       {:ex_secp256k1, "0.8.0"},
       {:explorer, "0.14.0"},
       # adbc asks for fine 0.1 and lazy_html for fine 0.2: a library of

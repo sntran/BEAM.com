@@ -1224,6 +1224,7 @@ static int bcn_net_setsockopt(int fd, int level, int opt, const void *v, socklen
 static int bcn_net_getsockopt(int fd, int level, int opt, void *v, socklen_t *n);
 static int bcn_net_ppoll(struct pollfd *fds, nfds_t n, const struct timespec *ts, const void *mask);
 static int bcn_glibc_socketpair(int d, int type, int p, int sv[2]);
+static int bcn_tty_ioctl(int fd, unsigned long req, void *arg, long *r);
 static int bcn_glibc_madvise(void *a, size_t n, int advice);
 static int bcn_glibc_mprotect(void *a, size_t n, int prot);
 static int bcn_glibc_munmap(void *a, size_t n);
@@ -1247,11 +1248,19 @@ static int so_raw_oflags(long f)
     return r;
 }
 
-/* ioctl(): FIONREAD, FIONBIO and TIOCGWINSZ of Linux. The other requests
- * (the settings of a terminal) give ENOTTY. */
+/* ioctl(): FIONREAD, FIONBIO, FIOCLEX and FIONCLEX of Linux, and the
+ * requests of a terminal (beam_com_nif_tty.c). Another request gives
+ * ENOTTY. */
 static long so_raw_ioctl(int fd, unsigned long req, void *arg)
 {
+    long r;
+    if (bcn_tty_ioctl(fd, req, arg, &r))
+        return r;
     switch (req) {
+    case 0x5451: /* FIOCLEX */
+        return fcntl(fd, F_SETFD, FD_CLOEXEC);
+    case 0x5450: /* FIONCLEX */
+        return fcntl(fd, F_SETFD, 0);
     case 0x541b: /* FIONREAD */
         return ioctl(fd, FIONREAD, arg);
     case 0x5421: { /* FIONBIO */
@@ -1260,8 +1269,6 @@ static long so_raw_ioctl(int fd, unsigned long req, void *arg)
             return -1;
         return fcntl(fd, F_SETFL, *(const int *)arg ? fl | O_NONBLOCK : fl & ~O_NONBLOCK);
     }
-    case 0x5413: /* TIOCGWINSZ: struct winsize has the same form */
-        return ioctl(fd, TIOCGWINSZ, arg);
     }
     errno = ENOTTY;
     return -1;

@@ -873,6 +873,9 @@ static int bcn_glibc_eaccess(const char *path, int mode)
 /* The network functions on another system than Linux. */
 #include "beam_com_nif_net.c"
 
+/* The settings of a terminal. */
+#include "beam_com_nif_tty.c"
+
 /* epoll and eventfd on poll(), on another system than Linux. */
 #include "beam_com_nif_epoll.c"
 
@@ -1891,21 +1894,44 @@ static char *bcn_glibc_nl_langinfo(int item)
     return bcn_glibc_nl_langinfo_l(item, NULL);
 }
 
-/* getenv(): on Windows, SSL_CERT_FILE is the file of the root
- * certificates of Windows that beam.com makes at its start (beam_com.c),
- * when the user did not set the variable. A library of Linux looks for
- * the certificates in /etc/ssl and other folders, which Windows does not
- * have, and OpenSSL and rustls-native-certs read this variable first. The
- * environment of the program does not change: its child programs do not
- * get the file, which beam.com removes at its exit. Weak: not each
- * program with the loader has beam_com.o. */
+/* getenv(): SSL_CERT_FILE names the file of the root certificates when the
+ * user did not set the variable, and the system does not have them where a
+ * library of Linux looks (/etc/ssl). OpenSSL and rustls-native-certs read
+ * this variable first.
+ *
+ *   - Windows: the file that beam.com makes at its start from the root
+ *     certificates of Windows (beam_com.c). beam.com removes it at its
+ *     exit.
+ *   - A BSD system: the files where OTP looks for them (bsd_paths() of
+ *     pubkey_os_cacerts.erl). NetBSD has them in /etc/openssl.
+ *
+ * The environment of the program does not change, so its child programs do
+ * not get the variable. Weak: not each program with the loader has
+ * beam_com.o. */
 const char *beam_com_windows_cacerts(void) __attribute__((__weak__));
+
+static const char *bcn_glibc_certs(void)
+{
+    static const char *const bsd[] = { "/etc/openssl/certs/ca-certificates.crt",
+                                       "/etc/openssl/certs/cacert.pem",
+                                       "/usr/local/share/certs/ca-root-nss.crt" };
+    size_t i;
+    if (IsWindows())
+        return beam_com_windows_cacerts ? beam_com_windows_cacerts() : NULL;
+    if (!(IsNetbsd() || IsFreebsd() || IsOpenbsd()) || !access("/etc/ssl/cert.pem", R_OK) ||
+        !access("/etc/ssl/certs", R_OK))
+        return NULL;
+    for (i = 0; i < sizeof(bsd) / sizeof(bsd[0]); i++)
+        if (!access(bsd[i], R_OK))
+            return bsd[i];
+    return NULL;
+}
 
 static char *bcn_glibc_getenv(const char *name)
 {
     char *v = getenv(name);
-    if (!v && IsWindows() && beam_com_windows_cacerts && !strcmp(name, "SSL_CERT_FILE"))
-        v = (char *)beam_com_windows_cacerts();
+    if (!v && !strcmp(name, "SSL_CERT_FILE"))
+        v = (char *)bcn_glibc_certs();
     return v;
 }
 
@@ -1963,6 +1989,12 @@ static const struct {
     { "bind_textdomain_codeset", (void *)bcn_glibc_bind_codeset },
     { "bindtextdomain", (void *)bcn_glibc_bindtextdomain },
     { "creat64", (void *)creat },
+    { "cfgetispeed", (void *)bcn_glibc_cfgetspeed },
+    { "cfgetospeed", (void *)bcn_glibc_cfgetspeed },
+    { "cfmakeraw", (void *)bcn_glibc_cfmakeraw },
+    { "cfsetispeed", (void *)bcn_glibc_cfsetispeed },
+    { "cfsetospeed", (void *)bcn_glibc_cfsetospeed },
+    { "cfsetspeed", (void *)bcn_glibc_cfsetspeed },
     { "dcgettext", (void *)bcn_glibc_dcgettext },
     { "dcngettext", (void *)bcn_glibc_dcngettext },
     { "dgettext", (void *)bcn_glibc_dgettext },
@@ -2030,6 +2062,7 @@ static const struct {
     { "nftw64", (void *)bcn_so_nftw },
     { "nl_langinfo", (void *)bcn_glibc_nl_langinfo },
     { "nl_langinfo_l", (void *)bcn_glibc_nl_langinfo_l },
+    { "openpty", (void *)bcn_glibc_openpty },
     { "posix_spawn_file_actions_addopen", (void *)bcn_glibc_spawn_addopen },
     { "pthread_cond_clockwait", (void *)bcn_glibc_cond_clockwait },
     { "pthread_cond_timedwait", (void *)bcn_glibc_cond_timedwait },
@@ -2074,6 +2107,15 @@ static const struct {
     { "statfs64", (void *)bcn_glibc_statfs },
     { "statvfs", (void *)bcn_glibc_statvfs },
     { "statvfs64", (void *)bcn_glibc_statvfs },
+    { "tcdrain", (void *)tcdrain },
+    { "tcflow", (void *)bcn_tty_flow },
+    { "tcflush", (void *)bcn_tty_flush },
+    { "tcgetattr", (void *)bcn_glibc_tcgetattr },
+    { "tcgetpgrp", (void *)tcgetpgrp },
+    { "tcgetsid", (void *)tcgetsid },
+    { "tcsendbreak", (void *)tcsendbreak },
+    { "tcsetattr", (void *)bcn_glibc_tcsetattr },
+    { "tcsetpgrp", (void *)tcsetpgrp },
     { "textdomain", (void *)bcn_glibc_textdomain },
     { "unlinkat", (void *)bcn_glibc_unlinkat },
     { "uselocale", (void *)bcn_glibc_uselocale },

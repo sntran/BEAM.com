@@ -1,6 +1,6 @@
 defmodule NifTopCheck do
   @moduledoc """
-  One call of the NIF of each of 16 popular Hex packages with a
+  One call of the NIF of each of 17 popular Hex packages with a
   precompiled NIF library. Each package gives the line
   "nif_top_check: NAME: ok", or "nif_top_check: NAME: failed" and the
   error. A package that is not in the project gives
@@ -42,6 +42,15 @@ defmodule NifTopCheck do
        fn m ->
          "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470" =
            Base.encode16(ok(m.hash_256("")), case: :lower)
+       end},
+      {"ex_ratatui", "ExRatatui",
+       fn m ->
+         # A terminal in memory: the tests of CI have no terminal.
+         terminal = m.init_test_terminal(20, 2)
+         text = struct(module("ExRatatui.Widgets.Paragraph"), text: "hello")
+         area = struct(module("ExRatatui.Layout.Rect"), x: 0, y: 0, width: 20, height: 2)
+         :ok = m.draw(terminal, [{text, area}])
+         true = m.get_buffer_content(terminal) =~ "hello"
        end},
       {"ex_secp256k1", "ExSecp256k1",
        fn m -> <<4, 0x79, 0xBE, _::binary-size(62)>> = ok(m.create_public_key(<<1::256>>)) end},

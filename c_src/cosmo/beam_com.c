@@ -224,6 +224,28 @@ int __wrap_mkdir(const char *path, mode_t mode)
     return rc;
 }
 
+/* readdir() of a directory with large offsets (UPSTREAM.md C80). The
+ * emulator is linked with -Wl,--wrap=lseek (DIR_WRAPS of steps.sh). On
+ * FreeBSD and NetBSD, readdir() of Cosmopolitan asks for the offset of the
+ * directory before it reads each buffer, and stops the program when the
+ * offset is above INT_MAX, as the offsets of ZFS can be. readdir() uses
+ * this offset only for telldir() and seekdir(), which the emulator does
+ * not call. So a directory gives INT_MAX at most. The offset of a file
+ * does not change. */
+int64_t __real_lseek(int fd, int64_t offset, int whence);
+int64_t __wrap_lseek(int fd, int64_t offset, int whence);
+
+int64_t __wrap_lseek(int fd, int64_t offset, int whence)
+{
+    int64_t rc = __real_lseek(fd, offset, whence);
+    struct stat st;
+
+    if ((rc > INT_MAX || rc < -1) && !offset && whence == SEEK_CUR &&
+        (IsFreebsd() || IsNetbsd()) && !fstat(fd, &st) && S_ISDIR(st.st_mode))
+        rc = INT_MAX;
+    return rc;
+}
+
 /* chown() with no change (UPSTREAM.md C28). The emulator is linked with
  * -Wl,--wrap=chown (build.sh). prim_file:write_file_info/3 (for example
  * file:change_mode/2, file:change_time/2 and File.touch/1 of Elixir)

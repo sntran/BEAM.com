@@ -35,7 +35,8 @@ funcs() ->
     [{regs, 0}, {threads, 1}, {sort, 1}, {resource, 0}, {dtors, 0}, {schedule, 1},
      {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}, {deps, 0},
      {dl, 0}, {raw, 0}, {raw2, 0}, {ep, 0}, {ep_raw, 0}, {ep2, 0}, {vm, 0},
-     {fault, 0}, {net, 0}, {certs, 0}].
+     {fault, 0}, {net, 0}, {certs, 0},
+     {tty, 0}].
 
 %% so_probe.so is the build for aarch64, so_probe_x86_64.so the build for
 %% x86_64. beam.com loads a library of Linux on x86_64 on each system,
@@ -82,6 +83,9 @@ run(Lib) ->
     Net = ?M:net(),
     check("the network functions of Linux (~b)", [Net], Net =:= 4095),
     certs(),
+    Tty = ?M:tty(),
+    check("the settings of a terminal (~b)", [Tty],
+          Tty =:= case os:type() of {_, windows} -> 1; _ -> 127 end),
     Fault = ?M:fault(),
     check("handlers of SIGSEGV and SIGILL, and new code (~b)", [Fault], Fault =:= 7),
     alone(Lib),

@@ -275,6 +275,9 @@ TIMER_WRAPS="-Wl,--wrap=NtSetTimerResolution"
 # SIGSYS on macOS and the BSD systems (c_src/cosmo/beam_com.c, C70 of
 # docs/UPSTREAM.md).
 EXEC_WRAPS="-Wl,--wrap=__sys_execve"
+# lseek() of a directory on FreeBSD and NetBSD, for readdir()
+# (c_src/cosmo/beam_com.c, C80 of docs/UPSTREAM.md).
+DIR_WRAPS="-Wl,--wrap=lseek"
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 
 # The OTP applications in the zip. "beam.com INPUT -o OUTPUT" copies the ones that
@@ -670,7 +673,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_nif.h "$ROOT"/c_src/cosmo/beam_com_nif_syms.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_so.c "$ROOT"/c_src/cosmo/beam_com_nif_macho.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_glibc.c "$ROOT"/c_src/cosmo/beam_com_nif_epoll.c \
-       "$ROOT"/c_src/cosmo/beam_com_nif_net.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_net.c "$ROOT"/c_src/cosmo/beam_com_nif_tty.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_libc.h "$ROOT"/c_src/cosmo/beam_com_nif_cxx.h \
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
@@ -1969,9 +1972,10 @@ step_multicall() {
     # and the wraps of PIPE_WRAPS (pipes on Windows) in beam_com_pipe.c,
     # and the wrap of SOCK_WRAPS (sockets on Windows) in beam_com_sock.c,
     # and the wrap of TIMER_WRAPS (the timer of Windows) in beam_com.c,
-    # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c.
+    # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c,
+    # and the wrap of DIR_WRAPS (lseek() of a directory) in beam_com.c.
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR \
-        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $LIBC_WRAPS $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS" \
+        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $LIBC_WRAPS $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $DIR_WRAPS" \
         "STATIC_NIFS=$nifs" "$ERL_TOP/bin/$t/beam.$FLAVOR"
 }
 
@@ -2609,7 +2613,7 @@ step_test() {
             # for the other systems.
             for mode in : trap: :poll trap:poll; do
                 net=; [ "$mode" = : ] || net=shim
-                for probe in raw:31 raw2:524287 ep:9 ep_raw:9 ep2:4095 vm:127 fault:7 net:4095; do
+                for probe in raw:31 raw2:524287 ep:9 ep_raw:9 ep2:4095 vm:127 fault:7 net:4095 tty:127; do
                     BEAM_COM_NIF_SYSCALL=${mode%:*} BEAM_COM_NIF_EPOLL=${mode#*:} \
                         BEAM_COM_NIF_NET=$net \
                         "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
@@ -2657,7 +2661,7 @@ step_test() {
             # functions of the loader for the other systems.
             for mode in : trap: :poll trap:poll; do
                 net=; [ "$mode" = : ] || net=shim
-                for probe in 'raw:\(31\|0x1f\)' 'raw2:\(524287\|0x7ffff\)' 'ep:\(9\|0x9\)' 'ep_raw:\(9\|0x9\)' 'ep2:\(4095\|0xfff\)' 'vm:\(127\|0x7f\)' 'fault:\(7\|0x7\)' 'net:\(4095\|0xfff\)'; do
+                for probe in 'raw:\(31\|0x1f\)' 'raw2:\(524287\|0x7ffff\)' 'ep:\(9\|0x9\)' 'ep_raw:\(9\|0x9\)' 'ep2:\(4095\|0xfff\)' 'vm:\(127\|0x7f\)' 'fault:\(7\|0x7\)' 'net:\(4095\|0xfff\)' 'tty:\(127\|0x7f\)'; do
                     BEAM_COM_NIF_SYSCALL=${mode%:*} BEAM_COM_NIF_EPOLL=${mode#*:} \
                         BEAM_COM_NIF_NET=$net \
                         $probe_run -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
