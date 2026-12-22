@@ -8,7 +8,7 @@
 # compile in the same VM replaces them, and this does the same when there
 # is nothing to compile: the tests call functions of the TEST build. The
 # modules that cover compiled have no path here.
-for module <- [:beam_com, :beam_com_cc, :beam_com_make, :beam_com_mix, :beam_com_rustler],
+for module <- Application.spec(:beam_com, :modules),
     {:file, [_ | _] = file} <- [:code.is_loaded(module)],
     not String.starts_with?(to_string(file), to_string(Mix.Project.build_path())) do
   :code.purge(module)
