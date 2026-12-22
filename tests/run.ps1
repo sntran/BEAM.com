@@ -381,6 +381,9 @@ if (Test-Path "examples") {
         Check "script_check.b.com" '(?m)^schedulers 1$' @("info")
         Remove-Item Env:ERL_FLAGS
     }
+    # init:stop/0, and then a message that init does not know
+    # (patches/otp/0012-init-stop-in-boot.patch).
+    Check "beam.com" '(?m)^stop_check: ok' @("tests/programs/stop_check.erl")
     # The peer module of OTP: the program starts its own file in erl mode
     # as a port program (posix_spawn(), C16 of docs/UPSTREAM.md), then the
     # exit status of a port program, os:cmd/1 with the sh of Git, findstr
@@ -443,8 +446,9 @@ if (Test-Path "examples") {
     }
     # A Mix project that Mix itself builds (config/runtime.exs), with
     # tiktoken (which needs the package rustler), ex_ratatui and esqlite.
+    # No pattern for the line "Mix gets the deps" (see tests/run.sh).
     $script:Limit = 600
-    Check "beam.com" 'Mix gets the deps of tests/programs/nif_release_check and makes its release \(config/runtime.exs\)@@(?m)^nif_release_check: tiktoken: ok@@(?m)^nif_release_check: esqlite: ok@@(?m)^nif_release_check: ex_ratatui: ok' @("tests/programs/nif_release_check") -Net
+    Check "beam.com" '(?m)^nif_release_check: tiktoken: ok@@(?m)^nif_release_check: esqlite: ok@@(?m)^nif_release_check: ex_ratatui: ok' @("tests/programs/nif_release_check") -Net
     Remove-Item "tests/programs/nif_release_check/_build", "tests/programs/nif_release_check/deps" -Recurse -Force -ErrorAction SilentlyContinue
     # A Mix project with 17 popular packages that have a precompiled NIF
     # (tests/programs/nif_top_check), and the program of -o of it from

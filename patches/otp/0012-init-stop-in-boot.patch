@@ -1,0 +1,29 @@
+init:stop/0 while the system boots: no hang in interactive mode
+
+A program can call init:stop/0 (System.stop/0 of Elixir) in the start of
+its application. The boot process then sends {Pid, progress, started} to
+init while init stops the system. init does not know this message in
+that state, and writes it to the log. The text of the log needs a module
+(io_lib_pretty, or a module of the Logger of Elixir). In interactive
+mode that module can be absent from the VM, and the code server has
+already stopped. error_handler then calls init:ensure_loaded/1 in the
+process init: init waits for its own reply, and the VM never ends.
+
+In the process init, the call now fails with undef. The logger catches
+the error, and init stops the system.
+
+--- a/lib/kernel/src/error_handler.erl
++++ b/lib/kernel/src/error_handler.erl
+@@ -194,7 +194,11 @@
+ 	Pid when is_pid(Pid) ->
+ 	    code:ensure_loaded(Module);
+ 	_ ->
+-	    init:ensure_loaded(Module)
++	    case whereis(init) of
++		%% BEAM.com: a call of init to itself waits for ever.
++		Self -> {error, nofile};
++		_ -> init:ensure_loaded(Module)
++	    end
+     end.
+ 
+ -doc false.

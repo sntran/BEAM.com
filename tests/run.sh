@@ -829,10 +829,13 @@ if [ -d examples ]; then
     # A Mix project that Mix itself builds (config/runtime.exs), with
     # tiktoken (which needs the package rustler), ex_ratatui and esqlite
     # (tests/programs/nif_release_check). The run also makes the release.
+    # No pattern for the line "Mix gets the deps": a new try can use the
+    # release of the try before. config/runtime.exs sets :exit, and the
+    # program needs it.
     if [ -n "$nif_deps" ]; then
         limit_saved=$limit
         limit=600
-        net_check beam.com 'Mix gets the deps of tests/programs/nif_release_check and makes its release (config/runtime.exs)@@^nif_release_check: tiktoken: ok$@@^nif_release_check: esqlite: ok$@@^nif_release_check: ex_ratatui: ok$' \
+        net_check beam.com '^nif_release_check: tiktoken: ok$@@^nif_release_check: esqlite: ok$@@^nif_release_check: ex_ratatui: ok$' \
             tests/programs/nif_release_check
         limit=$limit_saved
         rm -rf tests/programs/nif_release_check/_build tests/programs/nif_release_check/deps
@@ -918,6 +921,9 @@ if [ -d examples ]; then
     # Short timers (C67). No limit here: OpenBSD and NetBSD have a timer
     # of 10 ms. tests/run.ps1 gives a limit on Windows.
     check beam.com '^timer_check: ok$' tests/programs/timer_check.erl
+    # init:stop/0, and then a message that init does not know
+    # (patches/otp/0012-init-stop-in-boot.patch).
+    check beam.com '^stop_check: ok$' tests/programs/stop_check.erl
     # readdir() of a directory with large offsets (C80).
     check beam.com '^list_dir_check: 3000 new files: ok$@@^list_dir_check: ok$' \
         tests/programs/list_dir_check.erl -- "$dir"

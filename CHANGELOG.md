@@ -177,6 +177,10 @@ notes of its release.
 - The linked NIF of esqlite is of the version 0.10.1 (before: 0.8.9), and
   projects with esqlite 0.8.8 to 0.10.1 work with it. `load_nif/2` leaves
   out the two functions of 0.10 for an older version.
+- A program that calls `System.stop/0` or `init:stop/0` in the start of
+  its application ends. Before, a program of a Mix release could then wait
+  for ever, because `init` needed a module after the end of the code
+  server (O32 in `docs/UPSTREAM.md`).
 - A project that Mix itself builds (`config/runtime.exs`, or
   `beam.com mix`) can have tiktoken, which needs the package `rustler`,
   and esqlite. Before, the build stopped: rustler looked for cargo, and

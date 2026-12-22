@@ -3754,6 +3754,39 @@ the name.
 
 **Possible upstream fix.** The same.
 
+### O32. `init` waits for itself when a program stops the system in its start
+
+**Status:** OTP 29.1.2 (`lib/kernel/src/error_handler.erl` and
+`erts/preloaded/src/init.erl`). Seen on Linux with beam.com, and
+a test of CI stopped in the same way on NetBSD and macOS. Not tested with
+a usual build of Erlang/OTP.
+
+**Cause.** In interactive mode, the VM can wait for ever after
+`init:stop/0`. An application that calls `init:stop/0` (`System.stop/0` of
+Elixir) in its start shows it. Approximately 45 % of the runs of a small
+Mix release with `RELEASE_MODE=interactive` do not end.
+
+1. `init` gets `{stop, Reason}` while the boot process runs, and stops
+   the kernel processes.
+2. The boot process sends `{BootPid, progress, started}` to `init`. The
+   loop of the stop does not know this message, so `init` writes "init
+   got unexpected" to the log.
+3. The log needs a module that is not loaded: `io_lib_pretty`, or a
+   module of the Logger of Elixir. The code server has already stopped.
+4. `error_handler` then calls `init:ensure_loaded/1`, in the process
+   `init`. `init` sends itself a message and waits for its own reply.
+
+`SIGTERM` does not end the VM in this state. In the embedded mode
+of a usual release, all modules are loaded, so step 4 does not occur.
+
+**Workaround in BEAM.com.** `patches/otp/0012-init-stop-in-boot.patch`:
+in the process `init`, `error_handler` gives the error `undef`. The logger
+catches it, and the stop goes on. The test is
+`tests/programs/stop_check.erl`.
+
+**Possible upstream fix.** The same, and a clause for
+`{BootPid, progress, _}` in `shutdown_loop/4` of `init`.
+
 ## Emscripten
 
 Seen with Emscripten 6.0.10, in the WebAssembly spike (docs/history/WASM-LOG.md,
