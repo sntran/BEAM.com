@@ -35,6 +35,7 @@
 -export([release_files/2, with_host/2, with_boot_modules/2, vm_args/1, pack/1,
          runtime_dir/1, meta/1, worker_files/3, snapshot_key/2, snapshot_key/3, runtime_nifs/1,
          strip_beams/1, strip/2, compress_beams/2, with_cacerts/2, worker_name/1, with_wasm/1, without_native/1,
+         with_nifs/2, with_nifs/3,
          nif_files/1, nif_module/1,
          page_files/3, page_env/1, page_worker/1, host_worker/2, static_files/2, write_page/2,
          edge_runtime/1, runtime_id/1, apps/1]).
@@ -60,9 +61,11 @@ release_dir(Dir, Root) ->
         andalso release_files(Dir, Root).
 
 %% Rel: #{name, vsn, files => [{Path, Data}], kind => mix | beam_com}.
-write(Output, #{name := Name, vsn := Vsn, files := Files0} = Rel, Opts) ->
+write(Output, #{name := Name, vsn := Vsn, files := Files00} = Rel0, Opts) ->
     Root = maps:get(root, Opts, "/zip"),
     Quiet = maps:get(quiet, Opts, false),
+    Files0 = with_nifs(Files00, Quiet),
+    Rel = Rel0#{files := Files0},
     Runtime = runtime_dir(Root),
     case filelib:is_regular(Output) of
         true -> throw({error, "~ts: a file; --target wasm32 writes a directory", [Output]});
@@ -146,7 +149,8 @@ overlay(View, Native, #{name := Name, vsn := Vsn, kind := Kind}, Opts) ->
         none ->
             [];
         Runtime ->
-            try with_cacerts(with_wasm(with_sqlite(with_host(View, Root), Root)), Opts) of
+            View1 = with_nifs(View, maps:get(quiet, Opts, false)),
+            try with_cacerts(with_wasm(with_sqlite(with_host(View1, Root), Root)), Opts) of
                 Files ->
                     Env = maps:get(build_env, Opts, []),
                     Rel = #{name => Name, vsn => Vsn, kind => Kind, files => Files,
@@ -399,6 +403,40 @@ native_file(P) ->
                                  lists:droplast(Rest));
         _ ->
             false
+    end.
+
+%% The release with the NIF libraries in WebAssembly that beam.com has for
+%% a Hex package whose own NIF library runs only on a CPU: the files of
+%% priv/edge/nifs/APP-VSN of beam_com (lazy_html, scripts/lazy_html.sh).
+%% Only for the edge: the native program uses the NIF library of the
+%% package. A package that has its own .wasm file in priv keeps it. The
+%% functions of two versions can be different, so another version of the
+%% package gets a warning and no file.
+with_nifs(Files, Quiet) ->
+    with_nifs(Files, Quiet, filename:join(beam_com_make:priv(), "edge")).
+
+with_nifs(Files, Quiet, Priv) ->
+    Dirs = lists:usort([{A, V, D} || {"lib/" ++ P, _} <- Files, [D, "ebin", F] <- [string:split(P, "/", all)],
+                                     {A, V} <- [beam_com_build:split_dir(D)],
+                                     F =:= atom_to_list(A) ++ ".app"]),
+    Nifs = beam_com_make:file_nifs(Priv),
+    Files ++ lists:append([edge_nif(Files, Dir, Nifs, Quiet, Priv) || Dir <- Dirs]).
+
+edge_nif(Files, {App, Vsn, Dir}, Nifs, Quiet, Priv) ->
+    To = "lib/" ++ Dir ++ "/priv/",
+    Own = [P || {P, _} <- Files, lists:prefix(To, P), filename:extension(P) =:= ".wasm"],
+    case [V || {A, V} <- Nifs, A =:= App] of
+        [_ | _] = Vsns when Own =:= [] ->
+            case lists:member(Vsn, Vsns) of
+                true ->
+                    [{To ++ N, D} || {N, D} <- beam_com_make:nif_files(App, Vsn, Priv)];
+                false ->
+                    warn(Quiet, "warning: ~ts ~ts has no NIF at the edge: beam.com has the one of ~ts "
+                         "(docs/NIFS.md, \"C++\")", [App, Vsn, lists:join(", ", Vsns)]),
+                    []
+            end;
+        _ ->
+            []
     end.
 
 %% WebAssembly (the API of the application wasm of beam.com, whose NIF is

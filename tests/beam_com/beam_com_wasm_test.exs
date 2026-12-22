@@ -793,6 +793,52 @@ defmodule BeamComWasmTest do
     assert keep == :beam_com_wasm.without_native(files)
   end
 
+  # The NIF libraries in WebAssembly of beam.com (priv/edge/nifs) for the
+  # edge part of a program: lazy_html.
+  describe "with_nifs/2" do
+    @lazy ~c"lib/lazy_html-0.1.16"
+
+    test "the package gets its file, and the other files stay" do
+      files = [
+        {@lazy ++ ~c"/ebin/lazy_html.app", "app"},
+        {@lazy ++ ~c"/priv/liblazy_html.so", "elf"},
+        {~c"lib/other-1.0.0/ebin/other.app", "app"}
+      ]
+
+      assert [{name, data} | []] = :beam_com_wasm.with_nifs(files, false) -- files
+      assert name == @lazy ++ ~c"/priv/liblazy_html.wasm"
+      assert is_binary(:beam_com_wasm.nif_module(data))
+    end
+
+    test "a program with no such package, and a package with its own .wasm file" do
+      for files <- [
+            [{~c"lib/other-1.0.0/ebin/other.app", "app"}],
+            [
+              {@lazy ++ ~c"/ebin/lazy_html.app", "app"},
+              {@lazy ++ ~c"/priv/liblazy_html.wasm", "own"}
+            ]
+          ] do
+        assert files == :beam_com_wasm.with_nifs(files, false)
+      end
+    end
+
+    test "another version gives a warning and no file" do
+      files = [{~c"lib/lazy_html-0.1.17/ebin/lazy_html.app", "app"}]
+
+      warning =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert files == :beam_com_wasm.with_nifs(files, false)
+        end)
+
+      assert warning =~ "lazy_html 0.1.17 has no NIF at the edge: beam.com has the one of 0.1.16"
+
+      assert "" ==
+               ExUnit.CaptureIO.capture_io(:stderr, fn ->
+                 assert files == :beam_com_wasm.with_nifs(files, true)
+               end)
+    end
+  end
+
   describe "NIF libraries in WebAssembly for Workers" do
     setup do
       path = Path.join([__DIR__, "..", "programs", "nif_check", "priv", "nif_check.wasm"])

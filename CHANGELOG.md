@@ -219,11 +219,16 @@ notes of its release.
   0.1.0-rc.8 and before. The name is in the identity of the runtime
   (`sha256sum app.com.js beam.mjs beam.wasm worker.js`), so an `app.com`
   of an older beam.com needs a new build for this runtime.
-- beam.com has no build of lazy_html. A project with lazy_html (the HTML
-  parser of LiveViewTest) uses its precompiled NIF library of C++, with
-  the libstdc++ of beam.com, or dyld on Apple silicon. beam.com is
-  1.0 MB smaller. The edge has no lazy_html: it runs only NIF libraries
-  in WebAssembly. See "C++ (lazy_html)" in `docs/NIFS.md`.
+- A project with lazy_html (the HTML parser of LiveViewTest) uses its
+  precompiled NIF library of C++ natively, with the libstdc++ of beam.com,
+  or dyld on Apple silicon. The edge part of a program with lazy_html
+  0.1.16 gets the NIF library in WebAssembly of beam.com, as before.
+  beam.com has no AOT files of lazy_html, and is 0.8 MB smaller. See "C++
+  (lazy_html)" in `docs/NIFS.md`.
+- On Workers, with Ecto SQLite on D1 or on the storage of a Durable
+  Object, a text parameter that is not UTF-8 no longer stops the
+  connection of the database. The same bytes come back, as in the native
+  SQLite. SQL that is not UTF-8 gives an error.
 - The edge part of a program, and a file of `--target wasm32`, leave out
   the native files of each priv directory: the AOT files, the native NIF
   objects, the `.so`, `.dylib` and `.dll` files, and the builds of the

@@ -1368,23 +1368,25 @@ On macOS with Apple silicon, the AOT code runs from memory with
 
 [lazy_html](https://hex.pm/packages/lazy_html) (the HTML parser of
 `Phoenix.LiveViewTest`, a C++ NIF with fine and lexbor) uses its
-precompiled NIF library, as vix does: `beam.com` has no build of it. The
-build of Linux needs `libstdc++.so.6`, and the loader takes the one of
+precompiled NIF library natively, as vix does. The build of Linux needs `libstdc++.so.6`, and the loader takes the one of
 `beam.com` (`nif/CPU/`). On Apple silicon, the build of macOS needs
 `libc++`, so dyld loads it. `beam.com DIR -o app.com` puts the builds of
 the three platforms into the program, and `mix test` with `beam.com
 mix` gets the build of the computer, as elixir_make does. CI runs the
 tests of `examples/phoenix_demo` (LiveViewTest) with lazy_html 0.1.16.
 
-Before, `beam.com` had lazy_html 0.1.16 as a NIF library in WebAssembly,
-with its AOT files (3.6 MB, 1.0 MB compressed). The native build is
-faster (the table below), and needs no files in `beam.com`.
-
 The runtime of the edge runs only a NIF library in WebAssembly ("At the
-edge", below), so a program has no lazy_html there. lazy_html is a
-dependency of the tests of a Phoenix project, which do not run at the
-edge. To have lazy_html at the edge, build it as a NIF library in
-WebAssembly, as follows.
+edge", below). `beam.com` has this library for lazy_html 0.1.16 (633 KB,
+148 KB compressed), and puts it into the edge part of a program with this
+version (`beam_com_wasm:with_nifs/2`). A project that uses lazy_html in
+its code, not only in its tests, needs `{:lazy_html, "0.1.16"}`. Another
+version gets a warning in the build, and its NIF does not load at the
+edge: the functions of two versions can be different (0.1.17 changed
+`nodes`). A package with its own `.wasm` file in priv keeps that file.
+`tests/programs/edge_deps_check` is the test.
+
+[`scripts/lazy_html.sh`](../scripts/lazy_html.sh) builds the library
+(`priv/edge/nifs/lazy_html-0.1.16/`), as follows.
 
 wasm32-wasi links no C++ exceptions, so fine and lazy_html need a small
 change, which a flag turns on:
@@ -1542,7 +1544,8 @@ directory: the AOT files, the native NIF objects, each `.so`, `.dylib`
 and `.dll`, and the builds of the platforms of a precompiled NIF
 (`beam_com-PLATFORM`). `native_file/1` of `beam_com_wasm` and
 `native()` of `app.com.js` have the rule. A package with only a native
-NIF (vix, rusty_csv, ex_pdfium, lazy_html) has no NIF at the edge.
+NIF (vix, rusty_csv, ex_pdfium) has no NIF at the edge. lazy_html has
+one: `beam.com` gives it ("C++ (lazy_html)", above).
 
 - **Workers.** A Worker cannot compile WebAssembly at run time. So
   `beam.com --nif-modules app.com .` writes each NIF library of the

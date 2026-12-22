@@ -3,7 +3,7 @@
 // that one file runs natively and in the runtime. It needs JSPI (Node.js 25
 // or later).
 //
-//   node tests/host/boot_app_com.mjs DIR APP.com [--get PATH] [--expect TEXT]
+//   node tests/host/boot_app_com.mjs DIR APP.com [--get PATH] [--expect TEXT] [--sql]
 //
 // The release comes from APP.com through app.com.js of DIR, with the
 // identity of the runtime of DIR (runtime-id.js). Before the boot, each
@@ -12,7 +12,9 @@
 // and the VM would not load that module. With --get, the check sends GET
 // PATH to the app when it is ready: the status must be 200, and the body
 // must have TEXT. Without --get, the output of the program must have TEXT
-// (a program that stops, as a script). BOOT_ENV (JSON) gives more
+// (a program that stops, as a script). With --sql, the host runs the SQL of
+// exqlite, as a Durable Object does: node:sqlite with a database in memory,
+// and the interface of ctx.storage.sql. BOOT_ENV (JSON) gives more
 // variables of the VM, for example SECRET_KEY_BASE. The check stops after
 // 120 s.
 import { registerHooks } from 'node:module';
@@ -25,25 +27,28 @@ const args = process.argv.slice(2);
 const option = (name) => { const i = args.indexOf(name); return i < 0 ? null : args.splice(i, 2)[1]; };
 const get = option('--get');
 const expect = option('--expect');
+const flag = (name) => { const i = args.indexOf(name); return i >= 0 && args.splice(i, 1).length === 1; };
+const withSql = flag('--sql');
 const [dir, app] = args;
 if (!dir || !app) {
-  console.error('usage: node tests/host/boot_app_com.mjs DIR APP.com [--get PATH] [--expect TEXT]');
+  console.error('usage: node tests/host/boot_app_com.mjs DIR APP.com [--get PATH] [--expect TEXT] [--sql]');
   process.exit(2);
 }
 const runtimeDir = path.resolve(dir);
 const done = (ok, text) => { console.log(`boot_app_com: ${ok ? 'ok' : 'FAIL'}: ${text}`); process.exit(ok ? 0 : 1); };
 setTimeout(() => done(false, 'no result in 120 s'), 120000).unref();
 
-// worker.js imports beam.wasm as a module, as in Workers: the module
-// compiled here. Its TCP sockets use node:net of Node.js.
-const wasmFile = path.join(runtimeDir, 'beam.wasm');
+// worker.js imports beam.wasm as a module, and nifs.js the NIF libraries in
+// WebAssembly (nifs/N.wasm), as in Workers: the modules compiled here. Its
+// TCP sockets use node:net of Node.js.
 registerHooks({
   resolve(spec, ctx, next) {
-    if (spec === './beam.wasm') return { url: 'beam-com:beam.wasm', shortCircuit: true };
+    if (/^\.\/(beam|nifs\/\d+)\.wasm$/.test(spec)) return { url: `beam-com:${spec.slice(2)}`, shortCircuit: true };
     return next(spec, ctx);
   },
   load(url, ctx, next) {
-    if (url !== 'beam-com:beam.wasm') return next(url, ctx);
+    if (!url.startsWith('beam-com:')) return next(url, ctx);
+    const wasmFile = path.join(runtimeDir, url.slice('beam-com:'.length));
     return {
       format: 'module', shortCircuit: true,
       source: `import fs from 'node:fs';\nexport default await WebAssembly.compile(fs.readFileSync(${JSON.stringify(wasmFile)}));`,
@@ -99,9 +104,26 @@ console.log = (...a) => {
   }
 };
 
+// ctx.storage.sql of a Durable Object on node:sqlite. As in workerd, a text
+// is a string and a BLOB is an ArrayBuffer.
+async function sqlStorage() {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  return {
+    exec(sql, ...params) {
+      const st = db.prepare(sql);
+      const values = params.map((p) => (p instanceof ArrayBuffer ? new Uint8Array(p) : p));
+      const columnNames = st.columns().map((c) => c.name);
+      if (!columnNames.length) { st.run(...values); return { columnNames, raw: () => [] }; }
+      st.setReturnArrays(true);
+      return { columnNames, raw: () => st.all(...values) };
+    },
+  };
+}
+
 const { Vm } = await import(pathToFileURL(path.join(runtimeDir, 'worker.js')).href);
 const env = { BEAM_SNAPSHOT: 'off', ...JSON.parse(process.env.BOOT_ENV ?? '{}') };
-const vm = new Vm(env, { release, plain: false });
+const vm = new Vm(env, { release, plain: false, sql: withSql ? await sqlStorage() : null });
 try {
   await vm.ready;
 } catch (e) {

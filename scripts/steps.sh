@@ -2293,6 +2293,9 @@ step_bundle() {
     # The NIF files of Hex packages, which beam_com_make copies.
     mkdir -p "$STAGE/lib/beam_com/priv"
     stage_file_nifs
+    # The NIF libraries in WebAssembly for the edge part of a program
+    # (scripts/lazy_html.sh, beam_com_wasm:with_nifs/2).
+    cp -R "$ROOT/priv/edge" "$STAGE/lib/beam_com/priv/"
     # The warning of --allow-net=*.DOMAIN (beam_com_build:net_shared/2).
     cp "$ROOT/priv/public_suffix_list.dat" "$STAGE/lib/beam_com/priv/"
     "$ERL_TOP/bin/erlc" -o "$STAGE/lib/beam_com_script-0.1.0/ebin" \
@@ -2467,6 +2470,7 @@ step_test() {
     for f in $(file_nif_entries); do
         unzip -l "$OUT" | grep -q " lib/beam_com/priv/nifs/$f\$"
     done
+    unzip -l "$OUT" | grep -q ' lib/beam_com/priv/edge/nifs/lazy_html-[0-9.]*/liblazy_html.wasm$'
     if [ "$LIBSTDCXX" = 1 ]; then
         unzip -l "$OUT" | grep -q ' nif/x86_64/libstdc++.so.6$'
         unzip -l "$OUT" | grep -q ' nif/aarch64/libstdc++.so.6$'

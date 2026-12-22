@@ -706,6 +706,18 @@ jobs:
           sh bin/beam.com --nif-modules hashsum.com "$RUNNER_TEMP/nifs" < /dev/null | grep -q '(0 NIF libraries'
           grep -q 'export default {};' "$RUNNER_TEMP/nifs/nifs.js"
 
+      # A Mix project with lazy_html and exqlite as main dependencies: the
+      # same lines natively and at the edge, where lazy_html has the NIF
+      # library in WebAssembly of beam.com, and the host runs the SQL.
+      - name: A program with NIF packages of Hex
+        run: |
+          sh bin/beam.com tests/programs/edge_deps_check -o edge_deps_check.com
+          sh ./edge_deps_check.com | tee edge_deps_check.txt
+          grep -q '^edge_deps_check: ok$' edge_deps_check.txt
+          sh bin/beam.com --nif-modules edge_deps_check.com "$RUNNER_TEMP/edge_nifs" < /dev/null | grep -q '(1 NIF libraries'
+          sh bin/beam.com tests/programs/edge_deps_check -o "$RUNNER_TEMP/edge_deps" --target wasm32 > /dev/null
+          node tests/host/boot_app_com.mjs "$RUNNER_TEMP/edge_deps" edge_deps_check.com --sql --expect 'edge_deps_check: ok'
+
       # The npm package of this beam.com (package.json, and runtime/ of
       # scripts/npm.sh), as a user installs it: npx beam.com with a download
       # from a local server in place of the GitHub release, and hashsum.com
