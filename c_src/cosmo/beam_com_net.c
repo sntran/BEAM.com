@@ -1055,6 +1055,50 @@ static void *net_loop(void *arg)
 
 /* --- Start ------------------------------------------------------------- */
 
+/* The sockets of the resolver: UDP and TCP on 127.0.0.1, on one port. The
+ * system gives the first port. Windows gives one port after the other, and
+ * it keeps blocks of ports for TCP or for UDP (Hyper-V), so the next 200
+ * ports can fail too. Thus the other tries take a port at random. */
+static int net_sockets(void)
+{
+    struct sockaddr_in in;
+    socklen_t len;
+    int tries, err = 0, one = 1;
+    uint16_t r;
+
+    for (tries = 0; tries < 20; tries++) {
+        if ((net_udp = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+            return -1;
+        if ((net_tcp = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
+            err = errno;
+            close(net_udp);
+            break;
+        }
+        memset(&in, 0, sizeof(in));
+        in.sin_family = AF_INET;
+        in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (tries) {
+            if (getrandom(&r, sizeof(r), 0) != sizeof(r))
+                r = (unsigned)rand();
+            in.sin_port = htons(49152 + r % 16384);
+        }
+        len = sizeof(in);
+        setsockopt(net_tcp, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        if (__real_bind(net_udp, (struct sockaddr *)&in, sizeof(in)) == 0 &&
+            getsockname(net_udp, (struct sockaddr *)&in, &len) == 0 &&
+            __real_bind(net_tcp, (struct sockaddr *)&in, sizeof(in)) == 0 &&
+            listen(net_tcp, 16) == 0) {
+            net_port = ntohs(in.sin_port);
+            return 0;
+        }
+        err = errno;
+        close(net_udp);
+        close(net_tcp);
+    }
+    errno = err;
+    return -1;
+}
+
 #ifndef BEAM_COM_NET_TEST
 
 /* --- Linux: the supervisor of the calls of the network ---------------- *
@@ -1840,37 +1884,6 @@ static void net_name_servers(int from_env)
             net_ns[net_nns].port = 53;
             net_nns++;
         }
-}
-
-/* The sockets of the resolver: UDP and TCP on 127.0.0.1, on one port. */
-static int net_sockets(void)
-{
-    struct sockaddr_in in;
-    socklen_t len = sizeof(in);
-    int tries, one = 1;
-
-    for (tries = 0; tries < 20; tries++) {
-        if ((net_udp = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
-            return -1;
-        memset(&in, 0, sizeof(in));
-        in.sin_family = AF_INET;
-        in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (__real_bind(net_udp, (struct sockaddr *)&in, sizeof(in)) ||
-            getsockname(net_udp, (struct sockaddr *)&in, &len))
-            return -1;
-        if ((net_tcp = socket(AF_INET, SOCK_STREAM, 0)) < 0)
-            return -1;
-        setsockopt(net_tcp, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        if (__real_bind(net_tcp, (struct sockaddr *)&in, sizeof(in)) == 0 &&
-            listen(net_tcp, 16) == 0) {
-            net_port = ntohs(in.sin_port);
-            return 0;
-        }
-        close(net_udp);
-        close(net_tcp);
-        len = sizeof(in);
-    }
-    return -1;
 }
 
 /* Landlock of the network (ABI 4 and later): TCP connect() and bind()
