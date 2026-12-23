@@ -1,5 +1,5 @@
 diff --git a/src/wcc/gen_wasm.c b/src/wcc/gen_wasm.c
-index 8a213af9ea..dcd95978ee 100644
+index 8a213af9ea..df2678c5ba 100644
 --- a/src/wcc/gen_wasm.c
 +++ b/src/wcc/gen_wasm.c
 @@ -20,6 +20,8 @@ int cur_depth;
@@ -451,21 +451,26 @@ index 8a213af9ea..dcd95978ee 100644
  int get_funparam_index(Function *func, const Name *name) {
    const Vector *params = func->params;
    for (int i = 0, param_count = params->len; i < param_count; ++i) {
-@@ -826,6 +1225,12 @@ static inline void gen_func_body(Function *func, Expr *bpvar, Expr *lspvar) {
+@@ -826,7 +1225,16 @@ static inline void gen_func_body(Function *func, Expr *bpvar, Expr *lspvar) {
      ADD_CODE(OP_BLOCK, wt);
      cur_depth += 1;
    }
+-  gen_stmt(func->body_block, true);
 +  if (((FuncExtra*)func->extra)->dispatch_pc != NULL) {
 +    gen_dispatch(func);
 +    if (functype->func.ret->kind != TY_VOID)
 +      ADD_CODE(OP_UNREACHABLE);
 +    return;
 +  }
-   gen_stmt(func->body_block, true);
++  // Only a `return' at the end leaves its value on the stack. Else each one
++  // is a real return, because OP_UNREACHABLE follows.
++  gen_stmt(func->body_block, functype->func.ret->kind == TY_VOID ||
++                                 check_funcend_return(func->body_block));
  
    {
+     Vector *stmts = func->body_block->block.stmts;
 diff --git a/src/wcc/gen_wasm_expr.c b/src/wcc/gen_wasm_expr.c
-index bf1d1f4658..bd349dc653 100644
+index bf1d1f4658..f22b4a0a82 100644
 --- a/src/wcc/gen_wasm_expr.c
 +++ b/src/wcc/gen_wasm_expr.c
 @@ -75,6 +75,8 @@ void gen_store(const Type *type) {
@@ -512,6 +517,15 @@ index bf1d1f4658..bd349dc653 100644
      }
      break;
    default:  assert(!"Cast not handled"); break;
+@@ -1033,7 +1046,7 @@ static void gen_inlined(Expr *expr, bool needval) {
+   const Type *rettype = expr->type;
+   unsigned char wt = rettype->kind == TY_STRUCT ? WT_I32 /*Pointer*/ : get_func_ret_wtype(rettype);
+   ADD_CODE(OP_BLOCK, wt); {
+-    gen_stmt(embedded, true);
++    gen_stmt(embedded, rettype->kind == TY_VOID || check_funcend_return(embedded));
+ 
+     assert(embedded->kind == ST_BLOCK);
+     Vector *stmts = embedded->block.stmts;
 diff --git a/src/wcc/traverse.c b/src/wcc/traverse.c
 index b3f40296b1..f5f997064e 100644
 --- a/src/wcc/traverse.c

@@ -20,7 +20,7 @@ main(_) ->
           andalso (Cpu =:= "wasm32" orelse lists:prefix(Cpu, erlang:system_info(system_architecture)))),
     check("badarg", try point_nif:length(1) catch error:badarg -> true end),
     [check("the C language: " ++ Group, Number =:= lang_nif:run(N))
-     || {N, Group, Number} <- [{0, "goto and switch", 758248305}, {1, "numbers", 1707273696},
+     || {N, Group, Number} <- [{0, "goto and switch", 1375055269}, {1, "numbers", 1707273696},
                                {2, "structures", 1101233164}, {3, "macros", 3370438207},
                                {4, "functions", 1734202557},
                                {5, "builtin functions", 2273979450},
