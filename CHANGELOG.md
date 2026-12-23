@@ -19,7 +19,8 @@ notes of its release.
   `-o` has the libraries of both CPUs and runs on each system. The
   compiler is TinyCC, and the make is GNU Make: about 2.4 MB in
   `beam.com`, and not in a program. The compiler takes C, not C++, and
-  its code is slower than the code of GCC.
+  its code is slower than the code of `gcc -O2` (1.3 to 5.8 times the
+  time) and in most cases faster than the code of `gcc -O0`.
   `BEAM_COM_CC=0` turns it off. See "C code of a project" in
   `docs/NIFS.md`.
 - `beam.com` also compiles the C code of NIFs to WebAssembly, for the edge

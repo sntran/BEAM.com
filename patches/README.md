@@ -108,6 +108,11 @@ project").
 | `0002-prfm-arm64.patch` | `arm64-asm.c`, `arm64-tok.h` | The instruction `prfm` in `__asm__` is a hint and gives a `nop`. | T2 |
 | `0003-sync-builtins.patch` | `include/tccdefs.h`, `include/stdatomic.h` | The functions `__sync_*` and `__atomic_*_n` of GCC, with no header. | T4 |
 | `0004-thread-local.patch` | `arm64-gen.c`, `arm64-link.c`, `tccelf.c`, `x86_64-gen.c`, `x86_64-link.c` | A `__thread` variable of a shared object for arm64 is in the library, and x86_64 uses `%fs` only to read the thread pointer. | T5 |
+| `0005-division-and-copies.patch` | `tccgen.c` | A division by a constant is a multiplication, and a small `memcpy()`, `memmove()` or `memset()` is loads and stores. | T6 |
+| `0006-variables-in-registers.patch` | `tccgen.c`, `tccpp.c`, `tccdbg.c`, `tcc.c`, `libtcc.c`, `tcc.h`, `tcctok.h` | The parser reads each function two times, so local variables can be in registers. The code of a small function takes the place of its call, and a loop has one jump in each round. | T6 |
+| `0007-x86_64-registers.patch` | `x86_64-gen.c` | The part of 0006 for x86_64: `rbx` and `r12` to `r15`. | T6 |
+| `0008-arm64-registers.patch` | `arm64-gen.c` | The part of 0006 for arm64: `x19` to `x26`. | T6 |
+| `0009-constant-doubles.patch` | `tccgen.c` | A constant expression of doubles has the value of the same operation at run time. | T7 |
 
 ## xcc (`patches/xcc/`)
 

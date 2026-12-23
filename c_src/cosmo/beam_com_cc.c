@@ -80,7 +80,8 @@ static int run(const char *program, char **argv)
  * The arguments of a compiler of Linux or macOS, for TinyCC. Out: the
  * options of a linker and of its optimizer, which a shared object of a NIF
  * does not need, the ones that only ask for errors or files of GCC (TinyCC
- * stops at most of them), and the libraries of erl_interface and GCC.
+ * stops at most of them), the options of a debugger (with -g, TinyCC keeps
+ * each variable in memory), and the libraries of erl_interface and GCC.
  * -bundle of macOS is -shared. The folders of -iquote and -idirafter are
  * the ones of -I: TinyCC has one list for "" and <>.
  */
@@ -106,7 +107,7 @@ static int cc(int argc, char **argv, const char *arch)
     if (strcmp(arch, "wasm32") == 0 && bits && strcmp(bits, "64") == 0)
         args[n++] = "-mlong64";
     for (i = 1; i < argc; i++) {
-        if (starts(argv[i], "-Wl,") || one_of(argv[i], out))
+        if (starts(argv[i], "-Wl,") || starts(argv[i], "-g") || one_of(argv[i], out))
             continue;
         if (one_of(argv[i], out_pair)) {
             i++;
