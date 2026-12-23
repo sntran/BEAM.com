@@ -22,6 +22,12 @@ notes of its release.
   its code is slower than the code of GCC.
   `BEAM_COM_CC=0` turns it off. See "C code of a project" in
   `docs/NIFS.md`.
+- `beam.com` also compiles the C code of NIFs to WebAssembly, for the edge
+  part of a program of `-o` and for `--target wasm32`, with the same
+  sources and Makefiles. The compiler is wcc of xcc: about 1.1 MB in
+  `beam.com`, and not in a program. C code that opens a socket or starts a
+  program has no build for the edge, and a warning tells it. See "C code
+  at the edge" in `docs/NIFS.md`.
 - `beam.com mix` on Windows sets `MAKE` for `elixir_make`, as on the other
   systems. Before, a dep with `elixir_make`, such as exqlite, stopped
   with `"make" not found in the path`.
