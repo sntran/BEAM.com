@@ -6,7 +6,9 @@
  * BEAM_COM_CC_ARCH, the CPU of the code to make, and with a directory at
  * the start of PATH that has these names of this file (beam_com_cc_names):
  *
- *   make, gmake             the make of the zip (GNU Make, from cosmocc)
+ *   make, gmake             the make of the zip (GNU Make, from cosmocc);
+ *                           on Windows, a program of Erlang or Elixir
+ *                           finds it as make.exe
  *   cc, gcc, clang, c99     TinyCC of the zip for BEAM_COM_CC_ARCH, or wcc
  *                           (scripts/xcc.sh) for wasm32, the edge
  *   ar                      the ar of that compiler
@@ -171,6 +173,7 @@ static int uname_main(int argc, char **argv, const char *arch)
  * of a build, or it is erl. */
 int beam_com_cc_main(const char *name, int argc, char **argv)
 {
+    static const char *const makes[] = {"make", "gmake", "make.exe", NULL};
     static const char *const compilers[] = {"cc", "gcc", "clang", "c99", NULL};
     static const char *const cxx[] = {"c++", "g++", "clang++", NULL};
     static const char *const others[] = {"cargo", "cmake", NULL};
@@ -180,7 +183,7 @@ int beam_com_cc_main(const char *name, int argc, char **argv)
 
     if (!arch || !one_of(arch, archs))
         return -1;
-    if (strcmp(name, "make") == 0 || strcmp(name, "gmake") == 0) {
+    if (one_of(name, makes)) {
         /* The name for $(MAKE): make finds it in PATH. */
         argv[0] = "make";
         return run("make", argv);

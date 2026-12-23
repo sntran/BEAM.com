@@ -209,6 +209,42 @@ defmodule BeamComCcMakeTest do
       refute File.exists?(build)
     end
 
+    # The Makefile of sha3 uses the full path of its folder.
+    test "a project folder with a space in its path", ctx do
+      dir = Path.join(ctx.tmp_dir, "My Projects (1)")
+      root = Path.join(dir, "pkg")
+      app = Path.join(dir, "_build/lib/pkg")
+      File.mkdir_p!(Path.join(root, "c_src"))
+      File.write!(Path.join(root, "c_src/x.c"), "int x;")
+
+      File.write!(Path.join(root, "c_src/Makefile"), """
+      CURDIR := $(shell pwd)
+      BASEDIR := $(abspath $(CURDIR)/..)
+      SOURCES := $(shell find $(CURDIR) -type f -name '*.c')
+      OBJECTS = $(addsuffix .o, $(basename $(SOURCES)))
+      all: $(BASEDIR)/priv/x.so $(MIX_APP_PATH)/priv/y.so
+      $(BASEDIR)/priv/x.so $(MIX_APP_PATH)/priv/y.so: $(OBJECTS)
+      \t@mkdir -p $(dir $@)
+      \t$(CC) -shared -o $@ $^
+      """)
+
+      what = %{
+        root: String.to_charlist(root),
+        cwd: String.to_charlist(Path.join(root, "c_src")),
+        app_path: String.to_charlist(app),
+        env: [{~c"MIX_APP_PATH", String.to_charlist(app)}]
+      }
+
+      tree = String.to_charlist(Path.join(dir, "tree"))
+      build = fn -> :beam_com_cc_make.build(what, ~c"x86_64", tree) end
+      assert {:ok, [{~c"x", _}, {~c"y", _}] = libs, :none} = build.()
+      # Only the result stays.
+      assert ["last"] == File.ls!(tree)
+      assert {:ok, libs, :none} == build.()
+      File.write!(Path.join(tree, "last"), "a part of the file")
+      assert {:ok, libs, :none} == build.()
+    end
+
     test "the options of GCC and Clang", ctx do
       options =
         "-ansi -pedantic-errors -save-temps -Qunused-arguments --std=c99 -iquote inc " <>
@@ -379,6 +415,16 @@ defmodule BeamComCcMakeTest do
       assert "Linux aarch64 Linux aarch64\n#{:erlang.system_info(:otp_release)}\n" ==
                File.read!(Path.join(ctx.tree, "pkg/out"))
     end
+
+    # os:find_executable/1 gives make.exe on Windows, so a task of Mix that
+    # runs make starts that name. It ran the make for elixir_make, which
+    # made a second build in the build.
+    test "the tools: make.exe is make", ctx do
+      make = Path.join(ctx.tmp_dir, "make.exe")
+      File.ln_s!(to_string(:beam_com_build.executable()), make)
+      env = [{"BEAM_COM_CC_ARCH", "x86_64"}, {"PATH", "/nowhere"}]
+      assert {"GNU Make " <> _, 0} = System.cmd(make, ["--version"], env: env)
+    end
   end
 
   test "files/1 and copy/3: the sources, with the time and the mode", ctx do
@@ -468,6 +514,24 @@ defmodule BeamComCcMakeTest do
     assert [shell] = :beam_com_cc_make.shell(links)
     assert to_string(shell) =~ ~S"/First\ Last\ $$x/sh"
     assert to_string(:beam_com_cc_make.make_flags([shell])) =~ ~S"/First\\\ Last\\\ $$$$x/sh"
+  end
+
+  test "work_dir/1: the folder itself, or a new one when make cannot read its path", ctx do
+    work_dir = fn path -> to_string(:beam_com_cc_make.work_dir(String.to_charlist(path))) end
+    for path <- ["/a/b-1.0_x", "/C/Users/Sơn/ü"], do: assert(path == work_dir.(path))
+    old = for name <- ["TMPDIR", "TMP", "TEMP"], do: {name, System.get_env(name)}
+    on_exit(fn -> System.put_env(old) end)
+    tmp = Path.join(ctx.tmp_dir, "t")
+    File.mkdir_p!(tmp)
+    # No use of a folder that is not there, or that has a space too.
+    System.put_env([{"TMPDIR", "/nowhere"}, {"TMP", ctx.tmp_dir <> "/a b"}, {"TEMP", tmp}])
+    File.mkdir_p!(ctx.tmp_dir <> "/a b")
+
+    for path <- ["/a b", "/a$b", "/a#b", "/a(b", "/a:b", "/a=b", "/a%b", "/a'b"] do
+      dir = work_dir.(path)
+      assert Path.dirname(dir) == tmp
+      assert [] == File.ls!(dir)
+    end
   end
 
   test "message/1: the first error, else the last line" do

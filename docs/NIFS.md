@@ -364,7 +364,9 @@ make runs in a copy of the package, one for each CPU
 (`src/beam_com/beam_com_cc_make.erl`), so the source does not change. With
 `beam.com mix`, the copies stay in `_build/ENV/beam_com_cc/`. make runs
 again only after a change of a file, and then in a new copy, so no object
-of an earlier build stays. Each shared object that the Makefile writes
+of an earlier build stays. make splits a path at a space, and most
+Makefiles then fail. So the copy of a project in a folder such as `My
+Projects` is in the folder for temporary files. Each shared object that the Makefile writes
 into `priv/` or into `$(MIX_APP_PATH)/priv` becomes `priv/NAME.ARCH.so`.
 
 A `mix.exs` can define a compiler of its own, a task of Mix that runs make
@@ -378,10 +380,6 @@ The limits:
 
 - The compiler makes libraries, not programs. A package that also makes a
   program for a port gets its NIF, with a warning.
-- make takes a space for the end of a file name. A Makefile that uses the
-  full path of its folder, as the one of sha3 does, does not work in a
-  project folder with a space in its path, with this make and with each
-  other one.
 - In a dep, `beam.com DIR` does not run the aliases of `mix.exs`. A
   project with `elixir_make` in its own `mix.exs`, and each project of
   `beam.com mix`, uses Mix itself.
