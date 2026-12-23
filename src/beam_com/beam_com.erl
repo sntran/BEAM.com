@@ -12,7 +12,7 @@
 -ifdef(TEST).
 -export([command/1, build_options/2, help/1, version/0, name/1, run_file/2,
          is_project/1, nif_include/0, fresh/3, write_inputs/2, after_build/3,
-         self_file/0]).
+         keep/3, self_file/0]).
 -endif.
 
 -include_lib("kernel/include/file.hrl").
@@ -110,7 +110,7 @@ run(#{input := Input} = Opts0) ->
             ok = filelib:ensure_dir(File),
             beam_com_build:run(Opts#{output => File, quiet => true, nif_libs => true,
                                      nif_platforms => host}),
-            write_inputs(File, after_build(Inputs, Input, Start))
+            keep(File, after_build(Inputs, Input, Start), beam_com_build:missing_nifs())
     end,
     %% beam_com.c runs File at exit (execv): it names the file for its path.
     case os:getenv("BEAM_COM_RUN_FILE") of
@@ -268,6 +268,19 @@ read_inputs(File) ->
     catch
         _:_ -> none
     end.
+
+%% The executable File stays in the cache with its Inputs. With no NIF for
+%% the packages Missing, because a download failed, File runs one time:
+%% the next run builds again. The FILE.inputs of an older build must go
+%% too, because the project can get the data of that build again.
+keep(File, Inputs, []) ->
+    write_inputs(File, Inputs);
+keep(File, _Inputs, Missing) ->
+    io:format(standard_error, "~ts: warning: the program has no NIF of ~ts, because the download "
+              "failed: the next run tries again~n",
+              [name(), lists:join(", ", [atom_to_list(M) || M <- Missing])]),
+    _ = file:delete(inputs_file(File)),
+    ok.
 
 %% When the write of FILE.inputs fails, the next run builds again.
 write_inputs(File, Inputs) ->
