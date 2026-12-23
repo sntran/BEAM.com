@@ -1,5 +1,5 @@
 diff --git a/src/wcc/gen_wasm.c b/src/wcc/gen_wasm.c
-index 8a213af9ea..df2678c5ba 100644
+index 8a213af9ea..bccd354acc 100644
 --- a/src/wcc/gen_wasm.c
 +++ b/src/wcc/gen_wasm.c
 @@ -20,6 +20,8 @@ int cur_depth;
@@ -451,7 +451,79 @@ index 8a213af9ea..df2678c5ba 100644
  int get_funparam_index(Function *func, const Name *name) {
    const Vector *params = func->params;
    for (int i = 0, param_count = params->len; i < param_count; ++i) {
-@@ -826,7 +1225,16 @@ static inline void gen_func_body(Function *func, Expr *bpvar, Expr *lspvar) {
+@@ -646,9 +1045,8 @@ static inline uint32_t calc_frame_size(
+ }
+ 
+ static inline void assign_variable_index_or_offsets(
+-    Function *func, unsigned int ret_param, size_t frame_size, unsigned int local_indices[4]) {
++    Function *func, unsigned int ret_param, uint32_t frame_offset, unsigned int local_indices[4]) {
+   const Type *functype = func->type;
+-  uint32_t frame_offset = 0;
+ 
+   // Parameters.
+   int param_local_index = ret_param;
+@@ -673,7 +1071,7 @@ static inline void assign_variable_index_or_offsets(
+       if (small_struct || varinfo->storage & VS_REF_TAKEN) {
+         size_t size = type_size(type), align = align_size(type);
+         frame_offset = ALIGN(frame_offset, align);
+-        vreg->non_prim.offset = frame_offset - frame_size;
++        vreg->non_prim.offset = frame_offset;
+         if (size < 1)
+           size = 1;
+         frame_offset += size;
+@@ -700,7 +1098,7 @@ static inline void assign_variable_index_or_offsets(
+       if ((prim && varinfo->storage & VS_REF_TAKEN) ||  // `&` taken wasm local var.
+           !prim) {  // non-prim variable (not function parameter)
+         frame_offset = ALIGN(frame_offset, align);
+-        vreg->non_prim.offset = frame_offset - frame_size;
++        vreg->non_prim.offset = frame_offset;
+         if (size < 1)
+           size = 1;
+         frame_offset += size;
+@@ -746,7 +1144,8 @@ static inline uint32_t allocate_local_variables(Function *func, DataStorage *dat
+                               : local_indices[i - 1] + local_counts[i - 1];
+   }
+ 
+-  assign_variable_index_or_offsets(func, ret_param, frame_size, local_indices);
++  // The arguments of the calls are below the variables.
++  assign_variable_index_or_offsets(func, ret_param, finfo->stack_work_size, local_indices);
+ 
+   assert(((frame_size + finfo->stack_work_size) & (STACK_ALIGN - 1)) == 0);
+   return frame_size + finfo->stack_work_size;
+@@ -767,21 +1166,18 @@ static inline void setup_base_pointer(
+   Expr *gspvar = NULL;
+   if (bpname != NULL || lspname != NULL) {
+     gspvar = get_sp_var();
+-    // local.bp = global.sp;
+-    if (bpvar != NULL)
+-      gen_expr_stmt(new_expr_bop(EX_ASSIGN, &tyVoid, NULL, bpvar, gspvar));
+-    // global.sp = local.bp - frame_size;
+-    if (frame_size > 0) {
+-      Expr *result = new_expr_bop(EX_SUB, &tyVoidPtr, NULL, bpvar != NULL ? bpvar : gspvar,
+-                                  new_expr_fixlit(&tySize, NULL, frame_size));
+-      if (lspvar == NULL) {
+-        result = new_expr_bop(EX_ASSIGN, &tyVoid, NULL, gspvar, result);
+-      } else {
+-        result = new_expr_bop(EX_COMMA, &tyVoid, NULL,
+-                              new_expr_bop(EX_ASSIGN, &tyVoid, NULL, lspvar, result),
+-                              new_expr_bop(EX_ASSIGN, &tyVoid, NULL, gspvar, lspvar));
++    // local.bp = local.sp = global.sp = global.sp - frame_size;
++    Expr *value = gspvar;
++    if (frame_size > 0)
++      value = new_expr_bop(EX_SUB, &tyVoidPtr, NULL, gspvar,
++                           new_expr_fixlit(&tySize, NULL, frame_size));
++    Expr *vars[] = {bpvar, lspvar, frame_size > 0 ? gspvar : NULL};
++    for (int i = 0; i < (int)ARRAY_SIZE(vars); ++i) {
++      if (vars[i] != NULL) {
++        gen_expr_stmt(new_expr_bop(EX_ASSIGN, &tyVoid, NULL, vars[i], value));
++        if (i < 2)
++          value = vars[i];
+       }
+-      gen_expr_stmt(result);
+     }
+   }
+ 
+@@ -826,7 +1222,16 @@ static inline void gen_func_body(Function *func, Expr *bpvar, Expr *lspvar) {
      ADD_CODE(OP_BLOCK, wt);
      cur_depth += 1;
    }
@@ -469,20 +541,123 @@ index 8a213af9ea..df2678c5ba 100644
  
    {
      Vector *stmts = func->body_block->block.stmts;
-diff --git a/src/wcc/gen_wasm_expr.c b/src/wcc/gen_wasm_expr.c
-index bf1d1f4658..f22b4a0a82 100644
---- a/src/wcc/gen_wasm_expr.c
-+++ b/src/wcc/gen_wasm_expr.c
-@@ -75,6 +75,8 @@ void gen_store(const Type *type) {
+@@ -844,23 +1249,17 @@ static inline void gen_func_body(Function *func, Expr *bpvar, Expr *lspvar) {
+ static inline void epilogue(Function *func, uint32_t frame_size, Expr *bpvar, Expr *lspvar,
+                             Expr *gspvar) {
+   UNUSED(func);
+-  if (bpvar != NULL) {
+-    ADD_CODE(OP_END);
+-    cur_depth -= 1;
+-
+-    // Restore stack pointer: global.sp = bp;
+-    gen_expr_stmt(new_expr_bop(EX_ASSIGN, &tyVoid, NULL, gspvar, bpvar));
+-  } else if (lspvar != NULL) {
++  Expr *base = bpvar != NULL ? bpvar : lspvar;
++  if (base != NULL) {
+     ADD_CODE(OP_END);
+     cur_depth -= 1;
+ 
+-    assert(
+-        !(((FuncInfo*)table_get(&func_info_table, func->ident->ident))->flag & FF_STACK_MODIFIED));
+-    assert(frame_size > 0);
+-    // Restore stack pointer: global.sp = local.sp + frame_size;
+-    gen_expr_stmt(new_expr_bop(EX_ASSIGN, &tyVoid, NULL, gspvar,
+-                               new_expr_bop(EX_ADD, &tyVoidPtr, NULL, lspvar,
+-                                            new_expr_fixlit(&tySize, NULL, frame_size))));
++    assert(bpvar != NULL ||
++           !(((FuncInfo*)table_get(&func_info_table, func->ident->ident))->flag & FF_STACK_MODIFIED));
++    // Restore stack pointer: global.sp = local.bp + frame_size;
++    if (frame_size > 0)
++      base = new_expr_bop(EX_ADD, &tyVoidPtr, NULL, base, new_expr_fixlit(&tySize, NULL, frame_size));
++    gen_expr_stmt(new_expr_bop(EX_ASSIGN, &tyVoid, NULL, gspvar, base));
    }
  }
  
+diff --git a/src/wcc/gen_wasm_expr.c b/src/wcc/gen_wasm_expr.c
+index bf1d1f4658..84230204c7 100644
+--- a/src/wcc/gen_wasm_expr.c
++++ b/src/wcc/gen_wasm_expr.c
+@@ -28,53 +28,65 @@ unsigned char get_func_ret_wtype(const Type *rettype) {
+   return is_prim_type(rettype) ? to_wtype(rettype) : WT_VOID;
+ }
+ 
+-void gen_load(const Type *type) {
++static void add_memory_code(unsigned char op, unsigned char align, uint32_t offset) {
++  ADD_CODE(op, align);
++  ADD_ULEB128(offset);
++}
++
++// The value at the address on the stack plus offset.
++static void gen_load_at(const Type *type, uint32_t offset) {
+   switch (type->kind) {
+   case TY_FIXNUM:
+   case TY_PTR:
+     {
+       bool u = is_unsigned(type);
+       switch (type_size(type)) {
+-      case 1:  ADD_CODE(u ? OP_I32_LOAD8_U : OP_I32_LOAD8_S, 0, 0); break;
+-      case 2:  ADD_CODE(u ? OP_I32_LOAD16_U : OP_I32_LOAD16_S, 1, 0); break;
+-      case 4:  ADD_CODE(OP_I32_LOAD, 2, 0); break;
+-      case 8:  ADD_CODE(OP_I64_LOAD, 3, 0); break;
++      case 1:  add_memory_code(u ? OP_I32_LOAD8_U : OP_I32_LOAD8_S, 0, offset); break;
++      case 2:  add_memory_code(u ? OP_I32_LOAD16_U : OP_I32_LOAD16_S, 1, offset); break;
++      case 4:  add_memory_code(OP_I32_LOAD, 2, offset); break;
++      case 8:  add_memory_code(OP_I64_LOAD, 3, offset); break;
+       default: assert(false);
+       }
+     }
+     break;
+   case TY_FLONUM:
+     if (type->flonum.kind < FL_DOUBLE)
+-      ADD_CODE(OP_F32_LOAD, 2, 0);
++      add_memory_code(OP_F32_LOAD, 2, offset);
+     else
+-      ADD_CODE(OP_F64_LOAD, 3, 0);
++      add_memory_code(OP_F64_LOAD, 3, offset);
+     break;
+   default: assert(false); break;
+   }
+ }
+ 
+-void gen_store(const Type *type) {
++static void gen_store_at(const Type *type, uint32_t offset) {
+   switch (type->kind) {
+   case TY_FIXNUM:
+   case TY_PTR:
+     switch (type_size(type)) {
+-    case 1:  ADD_CODE(OP_I32_STORE8, 0, 0); break;
+-    case 2:  ADD_CODE(OP_I32_STORE16, 1, 0); break;
+-    case 4:  ADD_CODE(OP_I32_STORE, 2, 0); break;
+-    case 8:  ADD_CODE(OP_I64_STORE, 3, 0); break;
++    case 1:  add_memory_code(OP_I32_STORE8, 0, offset); break;
++    case 2:  add_memory_code(OP_I32_STORE16, 1, offset); break;
++    case 4:  add_memory_code(OP_I32_STORE, 2, offset); break;
++    case 8:  add_memory_code(OP_I64_STORE, 3, offset); break;
+     default: assert(false); break;
+     }
+     break;
+   case TY_FLONUM:
+     if (type->flonum.kind < FL_DOUBLE)
+-      ADD_CODE(OP_F32_STORE, 2, 0);
++      add_memory_code(OP_F32_STORE, 2, offset);
+     else
+-      ADD_CODE(OP_F64_STORE, 3, 0);
++      add_memory_code(OP_F64_STORE, 3, offset);
+     break;
+   default: assert(false); break;
+   }
+ }
+ 
++void gen_load(const Type *type) { gen_load_at(type, 0); }
++
++void gen_store(const Type *type) { gen_store_at(type, 0); }
++
 +static void gen_cast_to(const Type *dst, Type *src);
 +
  static void gen_arith(enum ExprKind kind, const Type *type) {
    assert(is_number(type) || ptr_or_array(type));
    int index = 0;
-@@ -104,6 +106,14 @@ static void gen_arith(enum ExprKind kind, const Type *type) {
+@@ -104,6 +116,14 @@ static void gen_arith(enum ExprKind kind, const Type *type) {
    assert(EX_ADD <= kind && kind <= EX_RSHIFT);
    assert(kOpTable[u][index][kind - EX_ADD] != OP_NOP);
    ADD_CODE(kOpTable[u][index][kind - EX_ADD]);
@@ -497,7 +672,7 @@ index bf1d1f4658..f22b4a0a82 100644
  }
  
  static void gen_cast_to_i(const Type *dst, Type *src) {
-@@ -147,13 +157,16 @@ static void gen_cast_to_i(const Type *dst, Type *src) {
+@@ -147,13 +167,16 @@ static void gen_cast_to_i(const Type *dst, Type *src) {
    case TY_FLONUM:
      {
        static const unsigned char OpTable[][4] = {
@@ -517,7 +692,180 @@ index bf1d1f4658..f22b4a0a82 100644
      }
      break;
    default:  assert(!"Cast not handled"); break;
-@@ -1033,7 +1046,7 @@ static void gen_inlined(Expr *expr, bool needval) {
+@@ -521,6 +544,19 @@ void gen_clear_local_var(const VarInfo *varinfo) {
+   ADD_CODE(OP_0xFC, OPFC_MEMORY_FILL, 0);
+ }
+ 
++static uint32_t gen_address(Expr *expr);
++static uint32_t gen_pointer(Expr *expr);
++
++#define MAX_OFFSET  (1 << 30)
++
++static void gen_add_offset(uint32_t offset) {
++  if (offset != 0) {
++    ADD_CODE(OP_I32_CONST);
++    ADD_LEB128((int32_t)offset);
++    ADD_CODE(OP_I32_ADD);
++  }
++}
++
+ static void gen_ref_var(Expr *expr) {
+   Scope *scope;
+   const VarInfo *varinfo = scope_find(expr->var.scope, expr->var.name, &scope);
+@@ -575,13 +611,8 @@ static void gen_ref_sub(Expr *expr) {
+   case EX_DEREF:  gen_expr(expr->unary.sub, true); return;
+   case EX_MEMBER:
+     {
+-      gen_expr(expr->member.target, true);
+-      const MemberInfo *member = expr->member.info;
+-      if (member->offset == 0)
+-        return;
+-      ADD_CODE(OP_I32_CONST);
+-      ADD_LEB128(member->offset);
+-      ADD_CODE(OP_I32_ADD);
++      uint32_t offset = gen_address(expr);
++      gen_add_offset(offset);
+       return;
+     }
+   case EX_COMPLIT:
+@@ -602,6 +633,67 @@ void gen_lval(Expr *expr) {
+   gen_ref_sub(expr);
+ }
+ 
++// The address of a variable, a member or *p, as a base on the stack and the
++// offset for a load or a store.  The engine adds the two with no overflow, so
++// the offset is from a member, from the frame, or from an addition to a
++// pointer, whose result is in the same object as the pointer.
++static uint32_t gen_address(Expr *expr) {
++  switch (expr->kind) {
++  case EX_VAR:
++    {
++      Scope *scope;
++      const VarInfo *varinfo = scope_find(expr->var.scope, expr->var.name, &scope);
++      assert(varinfo != NULL);
++      bool by_pointer = varinfo->storage & VS_PARAM && is_stack_param(expr->type) &&
++                        !is_small_struct(expr->type);
++      if (is_global_scope(scope) || !is_local_storage(varinfo) || by_pointer)
++        break;
++      gen_bpofs(0);
++      return varinfo->local.vreg->non_prim.offset;
++    }
++  case EX_DEREF:
++    return gen_pointer(expr->unary.sub);
++  case EX_MEMBER:
++    return gen_pointer(expr->member.target) + expr->member.info->offset;
++  default: break;
++  }
++  gen_ref_sub(expr);
++  return 0;
++}
++
++// The same for the value of a pointer, or of an array or a structure, which is
++// its address.
++static uint32_t gen_pointer(Expr *expr) {
++  switch (expr->kind) {
++  case EX_REF:
++    return gen_address(expr->unary.sub);
++  case EX_VAR: case EX_DEREF: case EX_MEMBER:
++    if (expr->type->kind == TY_ARRAY || expr->type->kind == TY_STRUCT)
++      return gen_address(expr);
++    break;
++  case EX_CAST:
++    if (expr->type->kind == TY_PTR && ptr_or_array(expr->unary.sub->type))
++      return gen_pointer(expr->unary.sub);
++    break;
++  case EX_ADD:
++    {
++      Expr *rhs = expr->bop.rhs;
++      if (ptr_or_array(expr->type) && ptr_or_array(expr->bop.lhs->type) && is_const(rhs) &&
++          rhs->fixnum >= 0 && rhs->fixnum < MAX_OFFSET) {
++        uint32_t offset = gen_pointer(expr->bop.lhs);
++        if (offset < MAX_OFFSET)
++          return offset + rhs->fixnum;
++        gen_add_offset(offset);
++        return rhs->fixnum;
++      }
++    }
++    break;
++  default: break;
++  }
++  gen_expr(expr, true);
++  return 0;
++}
++
+ static void gen_var(Expr *expr, bool needval) {
+   if (!needval)
+     return;
+@@ -615,8 +707,8 @@ static void gen_var(Expr *expr, bool needval) {
+       const VarInfo *varinfo = scope_find(expr->var.scope, expr->var.name, &scope);
+       assert(varinfo != NULL && scope == expr->var.scope);
+       if ((varinfo->storage & VS_REF_TAKEN) || is_global_datasec_var(varinfo, scope)) {
+-        gen_lval(expr);
+-        gen_load(expr->type);
++        uint32_t offset = gen_address(expr);
++        gen_load_at(expr->type, offset);
+       } else if (!is_global_scope(scope) && is_local_storage(varinfo)) {
+         VReg *vreg = varinfo->local.vreg;
+         assert(vreg != NULL);
+@@ -907,9 +999,11 @@ static void gen_assign_sub(Expr *lhs, Expr *rhs) {
+         return;
+       }
+     }
+-    gen_lval(lhs);
+-    gen_expr(rhs, true);
+-    gen_store(lhs->type);
++    {
++      uint32_t offset = gen_address(lhs);
++      gen_expr(rhs, true);
++      gen_store_at(lhs->type, offset);
++    }
+     break;
+   case TY_STRUCT:
+     {
+@@ -962,31 +1056,23 @@ static void gen_ref(Expr *expr, bool needval) {
+ }
+ 
+ static void gen_deref(Expr *expr, bool needval) {
+-  gen_expr(expr->unary.sub, needval);
+-  if (needval) {
+-    switch (expr->type->kind) {
+-    case TY_FIXNUM:
+-    case TY_PTR:
+-    case TY_FLONUM:
+-      gen_load(expr->type);
+-      break;
+-
+-    case TY_ARRAY:
+-    case TY_STRUCT:
+-    case TY_FUNC:
+-      // array, struct and func values are handled as a pointer.
+-      break;
+-
+-    case TY_VOID: case TY_AUTO: assert(false); break;
+-    }
++  if (needval && is_prim_type(expr->type)) {
++    uint32_t offset = gen_address(expr);
++    gen_load_at(expr->type, offset);
++  } else {
++    // array, struct and func values are handled as a pointer.
++    assert(!needval || (expr->type->kind != TY_VOID && expr->type->kind != TY_AUTO));
++    gen_expr(expr->unary.sub, needval);
+   }
+ }
+ 
+ static void gen_member(Expr *expr, bool needval) {
+   if (needval) {
+-    gen_lval(expr);
++    uint32_t offset = gen_address(expr);
+     if (is_prim_type(expr->type))
+-      gen_load(expr->type);
++      gen_load_at(expr->type, offset);
++    else
++      gen_add_offset(offset);
+   } else {
+     gen_expr(expr->member.target, false);
+   }
+@@ -1033,7 +1119,7 @@ static void gen_inlined(Expr *expr, bool needval) {
    const Type *rettype = expr->type;
    unsigned char wt = rettype->kind == TY_STRUCT ? WT_I32 /*Pointer*/ : get_func_ret_wtype(rettype);
    ADD_CODE(OP_BLOCK, wt); {
@@ -527,10 +875,125 @@ index bf1d1f4658..f22b4a0a82 100644
      assert(embedded->kind == ST_BLOCK);
      Vector *stmts = embedded->block.stmts;
 diff --git a/src/wcc/traverse.c b/src/wcc/traverse.c
-index b3f40296b1..f5f997064e 100644
+index b3f40296b1..f3c92932f2 100644
 --- a/src/wcc/traverse.c
 +++ b/src/wcc/traverse.c
-@@ -549,7 +549,8 @@ static void traverse_switch(Stmt *stmt) {
+@@ -229,9 +229,113 @@ static void traverse_func_expr(Expr **pexpr) {
+   }
+ }
+ 
++// memcpy(), memmove() and memset() with a small constant size are loads and
++// stores: the call costs more than the copy.
++#define MAX_COPY_SIZE  32
++
++// The part of `size' at `offset': the largest one, and at the end one that can
++// overlap the part before it.
++static size_t copy_part(size_t size, size_t offset, size_t *pstart) {
++  size_t n = 8;
++  while (n > size)
++    n >>= 1;
++  *pstart = offset + n <= size ? offset : size - n;
++  return n;
++}
++
++// *(TYPE*)(ptr + offset), for an integer type of the size.
++static Expr *memory_part(const Token *tok, Expr *ptr, size_t offset, size_t size) {
++  enum FixnumKind kind = FX_CHAR;
++  while (type_size(get_fixnum_type(kind, true, 0)) < size)
++    ++kind;
++  Type *ptype = ptrof(get_fixnum_type(kind, true, 0));
++  Expr *p = new_expr_cast(ptype, tok, ptr);
++  if (offset != 0)
++    p = new_expr_bop(EX_ADD, ptype, tok, p, new_expr_fixlit(&tySize, tok, offset));
++  return new_expr_deref(tok, p);
++}
++
++static Expr *join_expr(const Token *tok, Expr *lhs, Expr *rhs) {
++  return lhs == NULL ? rhs : new_expr_bop(EX_COMMA, rhs->type, tok, lhs, rhs);
++}
++
++// The pointer itself when its value cannot change, else (*pinit, a new variable).
++static Expr *pointer_to_tmp(const Token *tok, Expr *ptr, Expr **pinit) {
++  if (ptr->kind == EX_REF && ptr->unary.sub->kind == EX_VAR)
++    return ptr;
++  Expr *tmp = alloc_tmp_var(curscope, &tyVoidPtr);
++  *pinit = join_expr(tok, *pinit, new_expr_bop(EX_ASSIGN, &tyVoid, tok, tmp,
++                                               new_expr_cast(&tyVoidPtr, tok, ptr)));
++  return tmp;
++}
++
++// All loads come before the first store: the areas can overlap (memmove).
++static Expr *copy_memory(const Token *tok, Expr *dst, Expr *src, size_t size) {
++  Expr *loads = NULL, *stores = NULL;
++  for (size_t offset = 0; offset < size; ) {
++    size_t start, n = copy_part(size, offset, &start);
++    Expr *value = memory_part(tok, src, start, n);
++    if (n < size) {
++      Expr *tmp = alloc_tmp_var(curscope, value->type);
++      loads = join_expr(tok, loads, new_expr_bop(EX_ASSIGN, &tyVoid, tok, tmp, value));
++      value = tmp;
++    }
++    stores = join_expr(tok, stores, new_expr_bop(EX_ASSIGN, &tyVoid, tok,
++                                                 memory_part(tok, dst, start, n), value));
++    offset = start + n;
++  }
++  return join_expr(tok, loads, stores);
++}
++
++static Expr *fill_memory(const Token *tok, Expr *dst, int byte, size_t size) {
++  Expr *stores = NULL;
++  for (size_t offset = 0; offset < size; ) {
++    size_t start, n = copy_part(size, offset, &start);
++    Expr *part = memory_part(tok, dst, start, n);
++    UFixnum value = (UFixnum)(byte & 0xff) * 0x0101010101010101ULL;
++    Expr *lit = new_expr_fixlit(part->type, tok, wrap_value(value, n, true));
++    stores = join_expr(tok, stores, new_expr_bop(EX_ASSIGN, &tyVoid, tok, part, lit));
++    offset = start + n;
++  }
++  return stores;
++}
++
++// memcpy(), memmove() and memset() with a small constant size, or NULL.
++static Expr *inline_memory_call(Expr *expr, bool needval) {
++  Expr *func = expr->funcall.func;
++  Vector *args = expr->funcall.args;
++  if (!cc_flags.builtin || func->kind != EX_VAR || func->type->kind != TY_FUNC ||
++      !is_global_scope(func->var.scope) || args->len != 3)
++    return NULL;
++  bool copy = equal_name(func->var.name, alloc_cname("memcpy")) ||
++              equal_name(func->var.name, alloc_cname("memmove"));
++  if (!copy && !equal_name(func->var.name, alloc_cname("memset")))
++    return NULL;
++  VarInfo *varinfo = scope_find(global_scope, func->var.name, NULL);
++  Expr *dst = args->data[0], *src = args->data[1], *size = args->data[2];
++  if (varinfo == NULL || varinfo->storage & VS_STATIC || varinfo->global.func != NULL ||
++      size->kind != EX_FIXNUM || size->fixnum < 1 || size->fixnum > MAX_COPY_SIZE ||
++      !ptr_or_array(dst->type) || (copy ? !ptr_or_array(src->type) : src->kind != EX_FIXNUM))
++    return NULL;
++
++  const Token *tok = expr->token;
++  Expr *init = NULL;
++  Expr *d = pointer_to_tmp(tok, dst, &init);
++  Expr *work = copy ? copy_memory(tok, d, pointer_to_tmp(tok, src, &init), size->fixnum)
++                    : fill_memory(tok, d, src->fixnum, size->fixnum);
++  work = join_expr(tok, init, work);
++  return needval ? join_expr(tok, work, new_expr_cast(expr->type, tok, d)) : work;
++}
++
+ static void te_funcall(Expr **pexpr, bool needval) {
+   Expr *expr = *pexpr;
+-  UNUSED(needval);
++
++  Expr *inlined = inline_memory_call(expr, needval);
++  if (inlined != NULL) {
++    *pexpr = inlined;
++    traverse_expr(pexpr, needval);
++    return;
++  }
+ 
+   Expr *func = expr->funcall.func;
+   Type *functype = get_callee_type(func->type);
+@@ -549,7 +653,8 @@ static void traverse_switch(Stmt *stmt) {
  }
  
  static void traverse_case(Stmt *stmt) {
@@ -540,7 +1003,7 @@ index b3f40296b1..f5f997064e 100644
      parse_error(PE_NOFATAL, stmt->token, "case/default inside branch not supported");
    traverse_stmt(stmt->case_.stmt);
  }
-@@ -706,7 +707,7 @@ static void traverse_stmt(Stmt *stmt) {
+@@ -706,7 +811,7 @@ static void traverse_stmt(Stmt *stmt) {
    case ST_BREAK:  break;
    case ST_CONTINUE:  break;
    case ST_GOTO:  break;  // goto is handled after all labels are processed.
@@ -549,7 +1012,7 @@ index b3f40296b1..f5f997064e 100644
    case ST_VARDECL:  traverse_vardecl(stmt->vardecl); break;
    case ST_ASM:  break;
    }
-@@ -722,7 +723,7 @@ static void traverse_stmts(Vector *stmts) {
+@@ -722,7 +827,7 @@ static void traverse_stmts(Vector *stmts) {
    assert(stmts != NULL);
    for (int i = 0, len = stmts->len; i < len; ++i) {
      Stmt *stmt = stmts->data[i];
@@ -558,7 +1021,7 @@ index b3f40296b1..f5f997064e 100644
        i = traverse_label(stmt, stmts, i);
        len = stmts->len;
        continue;
-@@ -788,6 +789,90 @@ static void traverse_gotos(Function *func) {
+@@ -788,6 +893,90 @@ static void traverse_gotos(Function *func) {
    }
  }
  
@@ -649,7 +1112,7 @@ index b3f40296b1..f5f997064e 100644
  static void traverse_defun(Function *func) {
    VarInfo *funcvi = scope_find(global_scope, func->ident->ident, NULL);
    if (!(funcvi->storage & VS_USED) && is_function_omitted(funcvi, func->attributes))
-@@ -831,8 +916,12 @@ static void traverse_defun(Function *func) {
+@@ -831,8 +1020,12 @@ static void traverse_defun(Function *func) {
  
    register_func_info(func->ident->ident, func, NULL, 0);
    curfunc = func;
@@ -663,7 +1126,7 @@ index b3f40296b1..f5f997064e 100644
    curfunc = NULL;
  
    // Static variables are traversed through global variables.
-@@ -893,7 +982,7 @@ static bool detect_compile_unit_sp(Function *func) {
+@@ -893,7 +1086,7 @@ static bool detect_compile_unit_sp(Function *func) {
      return true;
    FuncExtra *extra = func->extra;
    assert(extra != NULL);
@@ -672,7 +1135,7 @@ index b3f40296b1..f5f997064e 100644
      return true;
    if (finfo->lspname != NULL)
      return true;
-@@ -1186,27 +1275,26 @@ void traverse_ast(Vector *decls) {
+@@ -1186,27 +1379,26 @@ void traverse_ast(Vector *decls) {
      traverse_decl(decl);
    }
  

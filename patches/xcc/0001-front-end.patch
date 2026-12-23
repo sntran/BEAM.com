@@ -841,18 +841,29 @@ index 0a3c18c794..9713d7897e 100644
  Expr *reduce_refer(Expr *expr);
  Expr *make_refer(const Token *tok, Expr *expr);
 diff --git a/src/cc/frontend/fe_misc.c b/src/cc/frontend/fe_misc.c
-index e990d0cc10..656cc345ee 100644
+index e990d0cc10..fe8f04aa66 100644
 --- a/src/cc/frontend/fe_misc.c
 +++ b/src/cc/frontend/fe_misc.c
-@@ -26,6 +26,7 @@ int compile_warning_count;
+@@ -26,8 +26,10 @@ int compile_warning_count;
  int compile_error_count;
  
  CcFlags cc_flags = {
 +  .warn = {.long_bits = true},
    .warn_as_error = false,
    .common = false,
++  .builtin = true,
    .optimize_level = 0,
-@@ -62,22 +63,25 @@ bool parse_wopt(const char *optarg, bool value) {
+ };
+ 
+@@ -54,6 +56,7 @@ static bool parse_flag_table(const char *optarg, bool value, const FlagTable *ta
+ bool parse_fopt(const char *optarg, bool value) {
+   static const FlagTable kFlagTable[] = {
+     {"common", offsetof(CcFlags, common)},
++    {"builtin", offsetof(CcFlags, builtin)},
+   };
+   return parse_flag_table(optarg, value, kFlagTable, ARRAY_SIZE(kFlagTable));
+ }
+@@ -62,22 +65,25 @@ bool parse_wopt(const char *optarg, bool value) {
    static const FlagTable kFlagTable[] = {
      {"unused-variable", offsetof(CcFlags, warn.unused_variable)},
      {"unused-function", offsetof(CcFlags, warn.unused_function)},
@@ -881,7 +892,7 @@ index e990d0cc10..656cc345ee 100644
      vfprintf(stderr, fmt, ap);
      fprintf(stderr, "\n");
    }
-@@ -259,7 +263,7 @@ bool check_cast(const Type *dst, const Type *src, bool zero, bool is_explicit, c
+@@ -259,7 +265,7 @@ bool check_cast(const Type *dst, const Type *src, bool zero, bool is_explicit, c
    if (!ok || dst->kind == TY_ARRAY) {
      if (token == NULL)
        token = fetch_token();
@@ -890,7 +901,7 @@ index e990d0cc10..656cc345ee 100644
  
      enum ParseErrorLevel level = PE_WARNING;
      if (dst->kind == TY_ARRAY || !is_prim_type(dst) ||
-@@ -509,6 +513,8 @@ void check_funcall_args(Expr *func, Vector *args, Scope *scope) {
+@@ -509,6 +515,8 @@ void check_funcall_args(Expr *func, Vector *args, Scope *scope) {
      arg = str_to_char_array_var(scope, arg);
      if (arg->type->kind == TY_ARRAY)
        arg = make_cast(array_to_ptr(arg->type), arg->token, arg, false);
@@ -899,7 +910,7 @@ index e990d0cc10..656cc345ee 100644
      if (i < paramc) {
        Type *type = types->data[i];
        if (!ensure_type_info(type, arg->token, scope, true))
-@@ -537,6 +543,24 @@ void check_funcall_args(Expr *func, Vector *args, Scope *scope) {
+@@ -537,6 +545,24 @@ void check_funcall_args(Expr *func, Vector *args, Scope *scope) {
      }
      args->data[i] = arg;
    }
@@ -924,7 +935,7 @@ index e990d0cc10..656cc345ee 100644
  }
  
  Vector *extract_varinfo_types(const Vector *vars) {
-@@ -600,10 +624,8 @@ Type *choose_ternary_result_type(Expr *tval, Expr *fval) {
+@@ -600,10 +626,8 @@ Type *choose_ternary_result_type(Expr *tval, Expr *fval) {
      return choose_ternary_result_type(fval, tval);  // Make ttype to pointer, and check again.
    } else if (is_number(ttype) && is_number(ftype)) {
      if (is_flonum(ttype)) {
@@ -937,7 +948,7 @@ index e990d0cc10..656cc345ee 100644
        return ttype;
      } else if (is_flonum(ftype)) {
        return ftype;
-@@ -614,7 +636,16 @@ Type *choose_ternary_result_type(Expr *tval, Expr *fval) {
+@@ -614,7 +638,16 @@ Type *choose_ternary_result_type(Expr *tval, Expr *fval) {
        ttype = &tyInt;
      if (ftype->fixnum.kind >= FX_ENUM)
        ftype = &tyInt;
@@ -955,7 +966,7 @@ index e990d0cc10..656cc345ee 100644
    }
    return NULL;
  }
-@@ -728,12 +759,19 @@ static void check_reachability_stmt(Stmt *stmt) {
+@@ -728,12 +761,19 @@ static void check_reachability_stmt(Stmt *stmt) {
        check_unreachability(stmt->while_.body);
      else
        check_reachability_stmt(stmt->while_.body);
@@ -978,7 +989,7 @@ index e990d0cc10..656cc345ee 100644
      break;
    case ST_FOR:
      if (stmt->for_.cond != NULL && is_const_falsy(stmt->for_.cond)) {
-@@ -743,6 +781,7 @@ static void check_reachability_stmt(Stmt *stmt) {
+@@ -743,6 +783,7 @@ static void check_reachability_stmt(Stmt *stmt) {
          stmt->reach |= REACH_STOP;
        check_reachability_stmt(stmt->for_.body);
      }
@@ -986,7 +997,7 @@ index e990d0cc10..656cc345ee 100644
      break;
    case ST_BLOCK:
  #if XCC_TARGET_ARCH == XCC_ARCH_WASM
-@@ -759,6 +798,7 @@ static void check_reachability_stmt(Stmt *stmt) {
+@@ -759,6 +800,7 @@ static void check_reachability_stmt(Stmt *stmt) {
      break;
    case ST_BREAK:
      stmt->break_.target->reach &= ~REACH_STOP;
@@ -994,7 +1005,7 @@ index e990d0cc10..656cc345ee 100644
      stmt->reach |= REACH_STOP;
      break;
    case ST_CASE:
-@@ -770,6 +810,7 @@ static void check_reachability_stmt(Stmt *stmt) {
+@@ -770,6 +812,7 @@ static void check_reachability_stmt(Stmt *stmt) {
      stmt->reach |= REACH_STOP;
      break;
    case ST_CONTINUE:
@@ -1003,10 +1014,10 @@ index e990d0cc10..656cc345ee 100644
      break;
    case ST_EXPR:
 diff --git a/src/cc/frontend/fe_misc.h b/src/cc/frontend/fe_misc.h
-index 7505f2966d..1ea2f47281 100644
+index 7505f2966d..697efbd8ea 100644
 --- a/src/cc/frontend/fe_misc.h
 +++ b/src/cc/frontend/fe_misc.h
-@@ -30,9 +30,11 @@ enum ParseErrorLevel {
+@@ -30,11 +30,14 @@ enum ParseErrorLevel {
  typedef struct {
    bool unused_variable;
    bool unused_function;
@@ -1017,7 +1028,10 @@ index 7505f2966d..1ea2f47281 100644
 +  bool no_warnings;  // -w
    bool warn_as_error;  // Treat warnings as errors
    bool common;
++  bool builtin;  // memcpy() is the function of C.
    int optimize_level;
+   WarningFlags warn;
+ } CcFlags;
 diff --git a/src/cc/frontend/initializer.c b/src/cc/frontend/initializer.c
 index 5245b2295b..85b8205d03 100644
 --- a/src/cc/frontend/initializer.c

@@ -29,7 +29,8 @@ main(_) ->
                                {2, "structures", 1101233164}, {3, "macros", 3370438207},
                                {4, "functions", 1734202557},
                                {5, "builtin functions", 2273979450},
-                               {6, "thread-local data", 384914735}]],
+                               {6, "thread-local data", 384914735},
+                               {7, "copies", 2945444918}]],
     %% The WebAssembly in the native beam.com has no exceptions.
     [check("setjmp", [70, 0, -1, 603, 178, 102, 42, 1000] =:= jump_nif:run())
      || lists:prefix(Cpu, erlang:system_info(system_architecture))],

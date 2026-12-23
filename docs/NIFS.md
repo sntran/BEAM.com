@@ -449,8 +449,9 @@ other argument types than the function has is an error at the link, because
 the engine would refuse the library.
 
 The compiler does not optimize much, but the engine does. Measured in
-Node.js against `clang -O2`: the same time for jiffy and b64fast, 1.8
-times for brotli, 4.4 times for lz4 and 5.4 times for sha3.
+Node.js against `clang -O2`: the same time for jiffy, b64fast and the SAT
+solver of picosat_elixir, 1.4 times for brotli, 1.6 times for lz4 and 5
+times for sha3, whose loops clang unrolls.
 
 The compiler is xcc, the commit of `scripts/xcc_pins.sh` with the patches
 of `patches/xcc`, built by `scripts/xcc.sh` with `cosmocc`. It adds about
