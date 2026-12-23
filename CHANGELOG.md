@@ -5,6 +5,10 @@ notes of its release.
 
 ## Unreleased
 
+- `beam.com DIR` builds again after a failed download of a precompiled
+  NIF of `elixir_make` (for example adbc). Before, the build with no NIF
+  stayed in the cache, and each next run failed until a file of the
+  project changed.
 - `beam.com` compiles the C code of NIFs itself, for x86_64 and aarch64,
   with no compiler on the computer: `port_specs` of `rebar.config` (the
   plugin `pc`, for example jiffy and b64fast), a `Makefile` of

@@ -44,6 +44,13 @@ files from after the build, so the next run does not build again. A
 change of a file of `priv/` during the build thus does not start a new
 build.
 
+A build does not stay in the cache when a package of `elixir_make` has no
+NIF because the download of its precompiled NIF failed (for example with
+no network, or with a status 504), and the C compiler of `beam.com` made
+no library for it. The program runs one time with no NIF, with a warning,
+and the next run builds again. When the server does not have the file (for
+example a status 404), the build stays.
+
 `INPUT` is one of these:
 
 - **One `.erl` file** that exports `main/1`, as for `escript`. The
