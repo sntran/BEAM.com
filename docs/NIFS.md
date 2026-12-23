@@ -410,8 +410,8 @@ assignment. A call with other argument types than the function has is an
 error at the link, because the engine would refuse the library.
 
 The compiler does not optimize much, but the engine does. Measured in
-Node.js against `clang -O2`: the same time for jiffy, 1.4 times for
-b64fast, 1.7 times for brotli, 5 times for lz4 and 10 times for sha3.
+Node.js against `clang -O2`: the same time for jiffy and b64fast, 1.8
+times for brotli, 4.4 times for lz4 and 5.4 times for sha3.
 
 The compiler is xcc, the commit of `scripts/xcc_pins.sh` with the patches
 of `patches/xcc`, built by `scripts/xcc.sh` with `cosmocc`. It adds about
