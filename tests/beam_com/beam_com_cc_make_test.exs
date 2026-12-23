@@ -415,6 +415,16 @@ defmodule BeamComCcMakeTest do
       assert "Linux aarch64 Linux aarch64\n#{:erlang.system_info(:otp_release)}\n" ==
                File.read!(Path.join(ctx.tree, "pkg/out"))
     end
+
+    # os:find_executable/1 gives make.exe on Windows, so a task of Mix that
+    # runs make starts that name. It ran the make for elixir_make, which
+    # made a second build in the build.
+    test "the tools: make.exe is make", ctx do
+      make = Path.join(ctx.tmp_dir, "make.exe")
+      File.ln_s!(to_string(:beam_com_build.executable()), make)
+      env = [{"BEAM_COM_CC_ARCH", "x86_64"}, {"PATH", "/nowhere"}]
+      assert {"GNU Make " <> _, 0} = System.cmd(make, ["--version"], env: env)
+    end
   end
 
   test "files/1 and copy/3: the sources, with the time and the mode", ctx do
