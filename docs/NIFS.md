@@ -381,7 +381,7 @@ code in WebAssembly. `beam.com` has a second compiler for it, `wcc`, and
 gives it the same sources, flags and Makefiles. The library is
 `priv/NAME.wasm`, beside `priv/NAME.x86_64.so` and `priv/NAME.aarch64.so`.
 You do not have to change the project, and the computer needs no compiler.
-The runtime loads the library as "Load a NIF library" below tells. For
+"At the edge" below tells how each host gets the library: for
 Cloudflare Workers, `beam.com --nif-modules` puts it into the Worker.
 
 In a Makefile, `cc` and `ar` are then the ones of `wcc`, and `uname -m`
@@ -1477,6 +1477,11 @@ A call of a native NIF costs about 20 ns.
 
 ## Make the `.wasm` file
 
+For a project with C code, `beam.com` makes this file itself ("C code at
+the edge", above). Make it with another compiler for C++ or Rust, or for
+code that needs the optimizer of that compiler. `beam.com` then uses your
+file.
+
 1. Get the headers. `beam.com --nif-include` writes `erl_nif.h` and the
    files that it includes (with the C types of wasm32) to the cache of
    `beam.com`, and prints their directory.
@@ -1728,7 +1733,8 @@ and `.dll`, and the builds of the platforms of a precompiled NIF
 (`beam_com-PLATFORM`). `native_file/1` of `beam_com_wasm` and
 `native()` of `app.com.js` have the rule. A package with only a native
 NIF (vix, rusty_csv, ex_pdfium) has no NIF at the edge. lazy_html has
-one: `beam.com` gives it ("C++ (lazy_html)", above).
+one: `beam.com` gives it ("C++ (lazy_html)", above). A package with C
+code has one too: `beam.com` compiles it ("C code at the edge", above).
 
 - **Workers.** A Worker cannot compile WebAssembly at run time. So
   `beam.com --nif-modules app.com .` writes each NIF library of the
