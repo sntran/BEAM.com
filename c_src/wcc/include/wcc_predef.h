@@ -2,12 +2,23 @@
  * compiler reads this file before each C file (scripts/xcc.sh). */
 #pragma once
 
-/* The types. */
+/* The types. With -mlong64 (__WCC_LONG64__), the word long in a file of the
+ * user is a type of 64 bits, and here it has 32 bits. */
+typedef unsigned long __wcc_size_t;
+typedef long __wcc_ptrdiff_t;
+#ifdef __WCC_LONG64__
+#undef __ILP32__
+#undef __SIZEOF_LONG__
+#define __SIZEOF_LONG__ 8
+typedef unsigned long long __wcc_ulong_t;
+#else
+typedef unsigned long __wcc_ulong_t;
+#endif
 #define __CHAR_BIT__ 8
-#define __SIZE_TYPE__ unsigned long
-#define __PTRDIFF_TYPE__ long
-#define __INTPTR_TYPE__ long
-#define __UINTPTR_TYPE__ unsigned long
+#define __SIZE_TYPE__ __wcc_size_t
+#define __PTRDIFF_TYPE__ __wcc_ptrdiff_t
+#define __INTPTR_TYPE__ __wcc_ptrdiff_t
+#define __UINTPTR_TYPE__ __wcc_size_t
 #define __WCHAR_TYPE__ int
 #define __WINT_TYPE__ int
 #define __INTMAX_TYPE__ long long
@@ -23,13 +34,19 @@
 #define __SCHAR_MAX__ 127
 #define __SHRT_MAX__ 32767
 #define __INT_MAX__ 2147483647
+#ifdef __WCC_LONG64__
+#define __LONG_MAX__ 9223372036854775807L
+#define __LONG_WIDTH__ 64
+#else
 #define __LONG_MAX__ 2147483647L
+#define __LONG_WIDTH__ 32
+#endif
 #define __LONG_LONG_MAX__ 9223372036854775807LL
 #define __INTMAX_MAX__ 9223372036854775807LL
-#define __SIZE_MAX__ 4294967295UL
-#define __PTRDIFF_MAX__ 2147483647L
-#define __INTPTR_MAX__ 2147483647L
-#define __UINTPTR_MAX__ 4294967295UL
+#define __SIZE_MAX__ 4294967295U
+#define __PTRDIFF_MAX__ 2147483647
+#define __INTPTR_MAX__ 2147483647
+#define __UINTPTR_MAX__ 4294967295U
 #define __WCHAR_MAX__ 2147483647
 #define __SIZEOF_SHORT__ 2
 #define __SIZEOF_FLOAT__ 4
@@ -39,7 +56,6 @@
 #define __SIZEOF_WCHAR_T__ 4
 #define __SIZEOF_WINT_T__ 4
 #define __INT_WIDTH__ 32
-#define __LONG_WIDTH__ 32
 #define __LLONG_WIDTH__ 64
 #define __POINTER_WIDTH__ 32
 #define __BIGGEST_ALIGNMENT__ 16
@@ -116,7 +132,7 @@
 #define __has_declspec_attribute(x) 0
 
 /* Builtin functions. wcc_builtin.c has the ones that are instructions. */
-#define __builtin_offsetof(type, member) ((unsigned long)&((type *)0)->member)
+#define __builtin_offsetof(type, member) ((__wcc_size_t)&((type *)0)->member)
 #define __builtin_constant_p(x) 0
 #define __builtin_choose_expr(cond, a, b) ((cond) ? (a) : (b))
 #define __builtin_types_compatible_p(a, b) _Generic(*(a *)0, b: 1, default: 0)
@@ -124,7 +140,7 @@
 #define __builtin_assume(x) ((void)0)
 #define __builtin_assume_aligned(p, ...) ((void *)(p))
 #define __builtin_expect_with_probability(x, y, z) __builtin_expect(x, y)
-#define __builtin_object_size(p, type) ((type) & 2 ? 0UL : ~0UL)
+#define __builtin_object_size(p, type) ((type) & 2 ? (__wcc_size_t)0 : ~(__wcc_size_t)0)
 #define __builtin_dynamic_object_size(p, type) __builtin_object_size(p, type)
 #define __builtin_return_address(n) ((void *)0)
 #define __builtin_frame_address(n) ((void *)0)
@@ -196,36 +212,42 @@ static inline unsigned long long __builtin_rotateleft64(unsigned long long x, un
 #define __builtin_rotateright16(x, n) __builtin_rotateleft16(x, -(n))
 #define __builtin_rotateright32(x, n) __builtin_rotateleft32(x, -(n))
 #define __builtin_rotateright64(x, n) __builtin_rotateleft64(x, -(n))
+#ifdef __WCC_LONG64__
+#define __builtin_labs(x) __wcc_llabs(x)
+#define __builtin_ffsl(x) __builtin_ffsll(x)
+#define __builtin_parityl(x) __builtin_parityll(x)
+#else
+#define __builtin_labs(x) __wcc_abs(x)
+#endif
 
 /* The C library has these functions. A program can use them with no header. */
 #define __WCC_LIBC(proto, call) ({ extern proto; call; })
 #define __builtin_abort abort
 #define __builtin_exit(...) __WCC_LIBC(void exit(int), exit(__VA_ARGS__))
-#define __builtin_malloc(...) __WCC_LIBC(void *malloc(unsigned long), malloc(__VA_ARGS__))
-#define __builtin_calloc(...) __WCC_LIBC(void *calloc(unsigned long, unsigned long), calloc(__VA_ARGS__))
-#define __builtin_realloc(...) __WCC_LIBC(void *realloc(void *, unsigned long), realloc(__VA_ARGS__))
+#define __builtin_malloc(...) __WCC_LIBC(void *malloc(__wcc_size_t), malloc(__VA_ARGS__))
+#define __builtin_calloc(...) __WCC_LIBC(void *calloc(__wcc_size_t, __wcc_size_t), calloc(__VA_ARGS__))
+#define __builtin_realloc(...) __WCC_LIBC(void *realloc(void *, __wcc_size_t), realloc(__VA_ARGS__))
 #define __builtin_free(...) __WCC_LIBC(void free(void *), free(__VA_ARGS__))
 #define __builtin_memcpy memcpy
 #define __builtin_memmove memmove
 #define __builtin_memset memset
 #define __builtin_memcmp memcmp
-#define __builtin_memchr(...) __WCC_LIBC(void *memchr(const void *, int, unsigned long), memchr(__VA_ARGS__))
+#define __builtin_memchr(...) __WCC_LIBC(void *memchr(const void *, int, __wcc_size_t), memchr(__VA_ARGS__))
 #define __builtin_strlen strlen
 #define __builtin_strcpy(...) __WCC_LIBC(char *strcpy(char *, const char *), strcpy(__VA_ARGS__))
-#define __builtin_strncpy(...) __WCC_LIBC(char *strncpy(char *, const char *, unsigned long), strncpy(__VA_ARGS__))
+#define __builtin_strncpy(...) __WCC_LIBC(char *strncpy(char *, const char *, __wcc_size_t), strncpy(__VA_ARGS__))
 #define __builtin_strcat(...) __WCC_LIBC(char *strcat(char *, const char *), strcat(__VA_ARGS__))
 #define __builtin_strcmp(...) __WCC_LIBC(int strcmp(const char *, const char *), strcmp(__VA_ARGS__))
-#define __builtin_strncmp(...) __WCC_LIBC(int strncmp(const char *, const char *, unsigned long), strncmp(__VA_ARGS__))
+#define __builtin_strncmp(...) __WCC_LIBC(int strncmp(const char *, const char *, __wcc_size_t), strncmp(__VA_ARGS__))
 #define __builtin_strchr(...) __WCC_LIBC(char *strchr(const char *, int), strchr(__VA_ARGS__))
 #define __builtin_strrchr(...) __WCC_LIBC(char *strrchr(const char *, int), strrchr(__VA_ARGS__))
 #define __builtin_strstr(...) __WCC_LIBC(char *strstr(const char *, const char *), strstr(__VA_ARGS__))
 #define __builtin_printf(...) __WCC_LIBC(int printf(const char *, ...), printf(__VA_ARGS__))
 #define __builtin_sprintf(...) __WCC_LIBC(int sprintf(char *, const char *, ...), sprintf(__VA_ARGS__))
-#define __builtin_snprintf(...) __WCC_LIBC(int snprintf(char *, unsigned long, const char *, ...), snprintf(__VA_ARGS__))
+#define __builtin_snprintf(...) __WCC_LIBC(int snprintf(char *, __wcc_size_t, const char *, ...), snprintf(__VA_ARGS__))
 #define __builtin_puts(...) __WCC_LIBC(int puts(const char *), puts(__VA_ARGS__))
 #define __builtin_putchar(...) __WCC_LIBC(int putchar(int), putchar(__VA_ARGS__))
 #define __builtin_abs(x) __wcc_abs(x)
-#define __builtin_labs(x) __wcc_abs(x)
 #define __builtin_llabs(x) __wcc_llabs(x)
 #define __builtin_fmin(...) __WCC_LIBC(double fmin(double, double), fmin(__VA_ARGS__))
 #define __builtin_fmax(...) __WCC_LIBC(double fmax(double, double), fmax(__VA_ARGS__))

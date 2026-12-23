@@ -35,9 +35,12 @@ notes of its release.
   a compiler of its own in `mix.exs` that runs make (siphash). esqlite and
   picosat_elixir have a NIF at the edge too. `beam.com` keeps no build of
   picosat_elixir, so its version is free, and `beam.com` is about 77 KB smaller.
+- C code that needs a `long` of 64 bits, as Linux and macOS have it, gives
+  the same results at the edge (siphash). A `long` has 32 bits there, so
+  `beam.com` compiles such code with a `long` of 64 bits.
 - A warning names the C code that does not work at the edge as it does on
   a computer: a function that does not exist there, and a value of 64 bits
-  in a `long`, which has 32 bits there.
+  in a `long` that has 32 bits there.
 - `beam.com mix` on Windows sets `MAKE` for `elixir_make`, as on the other
   systems. Before, a dep with `elixir_make`, such as exqlite, stopped
   with `"make" not found in the path`.

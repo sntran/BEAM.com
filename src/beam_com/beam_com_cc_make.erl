@@ -70,23 +70,32 @@ build(#{root := Root0} = What, Arch, Tree0) ->
                 {ok, Libs} ->
                     {ok, Libs, none};
                 none ->
-                    _ = file:del_dir_r(Tree),
-                    ok = filelib:ensure_path(Tree),
-                    Work = work_dir(Tree),
-                    Result = try make(What#{root := Root}, Arch, Links, Files, Work)
-                             after
-                                 Work =:= Tree orelse file:del_dir_r(Work)
-                             end,
-                    case Result of
-                        {0, Libs, Note} ->
+                    Make = fun(Long) ->
+                                   new_make(What#{root := Root}, Arch, Links, Files, Tree, Long)
+                           end,
+                    case long(Make(false), Make) of
+                        {0, Libs, _, Notes} ->
                             ok = file:write_file(Last, term_to_binary({Key, Libs})),
-                            {ok, Libs, Note};
-                        {_, [_ | _] = Libs, Text} ->
+                            {ok, Libs, note(Notes)};
+                        {_, [_ | _] = Libs, Text, _} ->
                             {ok, Libs, Text};
-                        {_, [], Text} ->
+                        {_, [], Text, _} ->
                             {error, Text}
                     end
             end
+    end.
+
+%% The C code is for a long of 64 bits (beam_com_cc:is_long/1): the result of
+%% a second run, which gives it one, when that run is as good as the first.
+long({Status, Libs, _, Notes} = Result, Make) ->
+    case beam_com_cc:is_long(Notes) andalso Make("64") of
+        {Status64, [_ | _] = Libs64, _, _} = Result64 when Status64 =:= 0; Status =/= 0 ->
+            case [Name || {Name, _} <- Libs, not lists:keymember(Name, 1, Libs64)] of
+                [] -> Result64;
+                _ -> Result
+            end;
+        _ ->
+            Result
     end.
 
 %% The libraries of the last run that worked, when it had the same Key.
@@ -99,9 +108,20 @@ last(File, Key) ->
         error:_ -> none
     end.
 
-%% The run in the directory Work: {Status, Libraries, Text}. Status 0: it
-%% worked, and Text is what does not work at the edge, or none.
-make(#{root := Root} = What, Arch, Links, Files, Work) ->
+%% make/6 in a new copy.
+new_make(What, Arch, Links, Files, Tree, Long) ->
+    _ = file:del_dir_r(Tree),
+    ok = filelib:ensure_path(Tree),
+    Work = work_dir(Tree),
+    try make(What, Arch, Links, Files, Work, Long)
+    after
+        Work =:= Tree orelse file:del_dir_r(Work)
+    end.
+
+%% The run in the directory Work: {Status, Libraries, Text, Notes}. Status 0:
+%% it worked, else Text is the error. Notes: what the compiler says about the
+%% edge. Long: "64" for a long of 64 bits at the edge, or false.
+make(#{root := Root} = What, Arch, Links, Files, Work, Long) ->
     Src = filename:join(Work, maps:get(name, What, filename:basename(Root))),
     %% The build path of Mix, with the application in lib/NAME.
     Build = filename:join(Work, "mix_build"),
@@ -111,7 +131,7 @@ make(#{root := Root} = What, Arch, Links, Files, Work) ->
     %% The compiler writes what does not work at the edge into this file
     %% too: a task of Mix can hide the output of make.
     Notes = filename:join(Work, "notes"),
-    Env = [{"BEAM_COM_CC_NOTES", Notes}
+    Env = [{"BEAM_COM_CC_NOTES", Notes}, {"BEAM_COM_CC_LONG", Long}
            | env(Arch, Links, App, [{N, replace(V, Paths)} || {N, V} <- maps:get(env, What, [])])],
     ok = filelib:ensure_path(filename:join(App, "priv")),
     ok = copy(Files, Root, Src),
@@ -125,16 +145,17 @@ make(#{root := Root} = What, Arch, Links, Files, Work) ->
                 run(filename:join(Links, "make"), ["-k"] ++ shell(Links) ++ Args, Env,
                     replace(Cwd, Paths))
         end,
+    Lines = case file:read_file(Notes) of
+                {ok, Bin} -> Bin;
+                {error, enoent} -> <<>>
+            end,
     case libraries([filename:join(Src, "priv"), filename:join(App, "priv")], Arch) of
-        Libs when Status =:= 0, Libs =/= [] ->
-            {0, Libs, note(file:read_file(Notes))};
-        [] when Status =:= 0, is_map_key(mix, What) ->
-            %% The compiler of mix.exs makes something else.
-            {0, [], none};
-        [] when Status =:= 0 ->
-            {1, [], ["make made no NIF library in priv/", last_line(Text)]};
+        [] when Status =:= 0, not is_map_key(mix, What) ->
+            {1, [], ["make made no NIF library in priv/", last_line(Text)], Lines};
         Libs ->
-            {Status, Libs, message(Text)}
+            %% No library with the status 0: the compiler of mix.exs makes
+            %% something else.
+            {Status, Libs, message(Text), Lines}
     end.
 
 %% The directory for make: Tree, or a new directory for temporary files
@@ -302,13 +323,11 @@ is_library(_, _) -> false.
 %% --- the messages ---------------------------------------------------------------
 
 %% What does not work at the edge in the C code (beam_com_cc:note/1), or none.
-note({ok, Lines}) ->
+note(Lines) ->
     case beam_com_cc:note(Lines) of
         none -> none;
         Note -> ["the C code ", Note]
-    end;
-note({error, enoent}) ->
-    none.
+    end.
 
 %% The first error of a compiler, else the last line of make that names a
 %% problem.

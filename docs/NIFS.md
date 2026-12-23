@@ -402,10 +402,23 @@ Cloudflare Workers, `beam.com --nif-modules` puts it into the Worker.
 In a Makefile, `cc` and `ar` are then the ones of `wcc`, and `uname -m`
 gives `wasm32`. The macro `__wasm32__` tells the code which CPU it has:
 `long`, `size_t` and a pointer have 32 bits, as in each compiler for
-WebAssembly on the edge. Caution: C code that puts a value of 64 bits into
-a `long` gives wrong results there. siphash 3.2.0 is such a package. The
-compiler looks for such code, and a warning names the package and the
-line. Use `uint64_t` and `enif_make_uint64()` in your own code.
+WebAssembly on the edge.
+
+Some C code works only when a `long` has 64 bits, as on Linux and macOS.
+siphash 3.2.0 is such a package: it puts a value of 64 bits into a `long`.
+`beam.com` finds such code, and compiles it again with a `long` of 64
+bits (`wcc -mlong64`), so its results are the ones of a computer. `size_t`
+and a pointer keep 32 bits, and also the `long` in the headers of the C
+library and of Erlang. For `enif_get_long()`, `enif_make_ulong()`,
+`strtoul()` and `labs()`, for example, the compiler takes the function for
+64 bits.
+
+Caution: a `long` that goes to `printf()`, or to another function of the C
+library with a `long`, has 32 bits there. When the code does not compile
+with a `long` of 64 bits, for example because it uses a `size_t *` as an
+`unsigned long *`, it gets 32 bits. In both cases, a warning names the
+package and the line. In your own code, use `uint64_t` and
+`enif_make_uint64()`.
 
 Erlang processes, `gen_tcp` and `ssl` work at the edge, because the
 runtime of `beam.com` makes them with the functions of the host

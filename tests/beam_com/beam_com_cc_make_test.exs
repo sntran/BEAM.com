@@ -355,9 +355,14 @@ defmodule BeamComCcMakeTest do
       assert File.read!(Path.join(ctx.tree, "pkg/shell")) =~ "/cc-sh/sh"
       System.put_env(old)
 
-      # The task hides the warnings of the compiler.
+      # The task hides the warnings of the compiler. This code needs a long
+      # of 64 bits, and the second make gives it one.
       nif = String.replace(@nif, "VALUE", "(int)(unsigned long)(argc * 5ULL)")
       ctx.write.(%{"pkg/x.c" => nif})
+      assert {:ok, [{~c"x", _}], :none} = ctx.build.(what, ~c"wasm32")
+
+      # With a long of 64 bits, this code does not compile.
+      ctx.write.(%{"pkg/x.c" => nif <> "size_t n; unsigned long *p = &n;\n"})
       assert {:ok, [{~c"x", _}], note} = ctx.build.(what, ~c"wasm32")
 
       assert IO.iodata_to_binary(note) =~

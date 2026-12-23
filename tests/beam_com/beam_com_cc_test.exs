@@ -591,27 +591,48 @@ defmodule BeamComCcTest do
       assert byte_size(wasm) - byte_size(small) < 300
     end
 
-    # C code for 64-bit systems only: siphash 3.2.0 of Hex.
-    test "names a long that must have 64 bits", ctx do
+    # C code for a long of 64 bits, as siphash 3.2.0 of Hex: it gets one.
+    # tests/programs/c_src_check checks the values.
+    test "a long of 64 bits, for the C code that needs it", ctx do
       ctx.code.()
-
-      ctx.write.(%{
-        "c_src/sum.c" =>
-          "#include \"add.h\"\n" <>
-            "int sum(int a, int b) {\n" <>
-            "  unsigned long long x = a;\n" <>
-            "  return (int)(((unsigned long)(x << 32) >> 32) + b);\n}\n"
-      })
-
       :beam_com_cc.edge(:optional)
-      nifs = fn -> :beam_com_cc.nifs(:cc_app, ctx.dir, %{dep: true}) end
 
-      assert capture_io(:stderr, fn -> assert List.keymember?(nifs.(), ~c"add.wasm", 0) end) =~
-               "warning: the C code of cc_app puts a value of 64 bits into a long, " <>
-                 "which has 32 bits at the edge (sum.c:4)."
+      build = fn sum ->
+        ctx.write.(%{"c_src/sum.c" => "#include \"add.h\"\n#include <stdio.h>\n" <> sum})
 
-      :beam_com_cc.edge(:none)
-      assert capture_io(:stderr, fn -> refute List.keymember?(nifs.(), ~c"add.wasm", 0) end) == ""
+        capture_io(:stderr, fn ->
+          assert List.keymember?(
+                   :beam_com_cc.nifs(:cc_app, ctx.dir, %{dep: true}),
+                   ~c"add.wasm",
+                   0
+                 )
+        end)
+      end
+
+      shift = "  unsigned long x = (unsigned long)((unsigned long long)a << 32);\n"
+
+      assert build.("int sum(int a, int b) {\n" <> shift <> "  return (int)(x >> 32) + b;\n}\n") ==
+               ""
+
+      # With a long of 32 bits, these two cases are the same one: an error.
+      assert build.(
+               "int sum(int a, int b) {\n" <>
+                 shift <>
+                 "  switch (x) { case 1: return 1; case 0x100000001: return 2; }\n  return a + b;\n}\n"
+             ) == ""
+
+      # The C library takes a long of printf() with 32 bits. size_t has 32
+      # bits, so the second code does not compile with a long of 64 bits.
+      for {code, line} <- [
+            {"  printf(\"%lu\", x);\n", 5},
+            {"  size_t n = 1; unsigned long *p = &n;\n  b += (int)*p;\n", 4}
+          ] do
+        assert build.(
+                 "int sum(int a, int b) {\n" <> shift <> code <> "  return a + b + (int)x;\n}\n"
+               ) =~
+                 "warning: the C code of cc_app puts a value of 64 bits into a long, " <>
+                   "which has 32 bits at the edge (sum.c:#{line})."
+      end
     end
 
     test "with the variable of the tools of Elixir", ctx do

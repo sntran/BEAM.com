@@ -31,6 +31,9 @@ main(_) ->
                                {5, "builtin functions", 2273979450},
                                {6, "thread-local data", 384914735},
                                {7, "copies", 2945444918}]],
+    %% -1443109011459 and 18446744073709551615 need 64 bits.
+    check("a long of 64 bits", {8370998365875931619, -1443109011459, 18446744073709551615}
+          =:= long_nif:run(16#7000000001, 18446744073709551614)),
     %% The WebAssembly in the native beam.com has no exceptions.
     [check("setjmp", [70, 0, -1, 603, 178, 102, 42, 1000] =:= jump_nif:run())
      || lists:prefix(Cpu, erlang:system_info(system_architecture))],

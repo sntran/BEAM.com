@@ -20,8 +20,13 @@ typedef short atomic_short;
 typedef unsigned short atomic_ushort;
 typedef int atomic_int;
 typedef unsigned int atomic_uint;
+#ifdef __WCC_LONG64__
+typedef long long atomic_long;
+typedef unsigned long long atomic_ulong;
+#else
 typedef long atomic_long;
 typedef unsigned long atomic_ulong;
+#endif
 typedef long long atomic_llong;
 typedef unsigned long long atomic_ullong;
 typedef int_least8_t atomic_int_least8_t;

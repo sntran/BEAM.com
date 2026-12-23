@@ -1180,7 +1180,7 @@ index b3f40296b1..f3c92932f2 100644
    assign_symbol_index();
    assign_function_index(decls);
 diff --git a/src/wcc/wcc_builtin.c b/src/wcc/wcc_builtin.c
-index c93dea02c3..ec82582fcb 100644
+index c93dea02c3..44f68d0289 100644
 --- a/src/wcc/wcc_builtin.c
 +++ b/src/wcc/wcc_builtin.c
 @@ -22,7 +22,7 @@
@@ -1336,7 +1336,32 @@ index c93dea02c3..ec82582fcb 100644
  }
  
  static Expr *proc_builtin_expect(const Token *ident) {
-@@ -520,7 +480,92 @@ static void gen_builtin_wasm_memory_grow(Expr *expr, enum BuiltinFunctionPhase p
+@@ -292,6 +252,8 @@ static Expr *proc_builtin_va_end(const Token *ident) {
+   return new_expr_cast(&tyVoid, ident, assign);
+ }
+ 
++static Expr *va_arg_of(const Token *ident, Expr *ap, Type *type);
++
+ static Expr *proc_builtin_va_arg(const Token *ident) {
+   consume(TK_LPAR, "`(' expected");
+   Expr *ap = parse_assign();
+@@ -302,6 +264,15 @@ static Expr *proc_builtin_va_arg(const Token *ident) {
+ 
+   used_as_value(ap);
+ 
++  // -mlong64: check_funcall_args() gives a `long' as 32 bits.
++  if (is_fixnum(type) && type->fixnum.kind == FX_LONG64) {
++    Type *passed = get_fixnum_type(FX_LONG, type->fixnum.is_unsigned, 0);
++    return make_cast(type, ident, va_arg_of(ident, ap, passed), false);
++  }
++  return va_arg_of(ident, ap, type);
++}
++
++static Expr *va_arg_of(const Token *ident, Expr *ap, Type *type) {
+   // (ap = ALIGN((size_t)ap, _Alignof(type)) + sizeof(type), *(type*)((size_t)ap - sizeof(type)))
+   Type *dst_type = type;
+   bool indirect = false;
+@@ -520,7 +491,93 @@ static void gen_builtin_wasm_memory_grow(Expr *expr, enum BuiltinFunctionPhase p
    }
  }
  
@@ -1415,6 +1440,7 @@ index c93dea02c3..ec82582fcb 100644
 +}
 +
  void install_builtins(void) {
++  const enum FixnumKind kLong = cc_flags.long64 != NULL ? FX_LONG64 : FX_LONG;
 +  for (int i = 0; i < (int)ARRAY_SIZE(kOpBuiltins); ++i) {
 +    static BuiltinFunctionProc p_op = &gen_op_builtin;
 +    const char *types = kOpBuiltins[i].types;
@@ -1429,7 +1455,40 @@ index c93dea02c3..ec82582fcb 100644
    static BuiltinExprProc p_function_name = &proc_builtin_function_name;
    add_builtin_expr_ident("__FUNCTION__", &p_function_name);
    add_builtin_expr_ident("__func__", &p_function_name);
-@@ -646,14 +691,4 @@ void install_builtins(void) {
+@@ -567,8 +624,8 @@ void install_builtins(void) {
+     add_builtin_function("__builtin_clz", type, &p_clz, true);
+ 
+     Vector *paramsl = new_vector();
+-    vec_push(paramsl, get_fixnum_type(FX_LONG, true, 0));
+-    Type *typel = new_func_type(get_fixnum_type(FX_LONG, false, 0), paramsl, false);
++    vec_push(paramsl, get_fixnum_type(kLong, true, 0));
++    Type *typel = new_func_type(get_fixnum_type(kLong, false, 0), paramsl, false);
+     add_builtin_function("__builtin_clzl", typel, &p_clz, true);
+ 
+     Vector *paramsll = new_vector();
+@@ -584,8 +641,8 @@ void install_builtins(void) {
+     add_builtin_function("__builtin_ctz", type, &p_ctz, true);
+ 
+     Vector *paramsl = new_vector();
+-    vec_push(paramsl, get_fixnum_type(FX_LONG, true, 0));
+-    Type *typel = new_func_type(get_fixnum_type(FX_LONG, false, 0), paramsl, false);
++    vec_push(paramsl, get_fixnum_type(kLong, true, 0));
++    Type *typel = new_func_type(get_fixnum_type(kLong, false, 0), paramsl, false);
+     add_builtin_function("__builtin_ctzl", typel, &p_ctz, true);
+ 
+     Vector *paramsll = new_vector();
+@@ -601,8 +658,8 @@ void install_builtins(void) {
+     add_builtin_function("__builtin_popcount", type, &p_popcount, true);
+ 
+     Vector *paramsl = new_vector();
+-    vec_push(paramsl, get_fixnum_type(FX_LONG, true, 0));
+-    Type *typel = new_func_type(get_fixnum_type(FX_LONG, false, 0), paramsl, false);
++    vec_push(paramsl, get_fixnum_type(kLong, true, 0));
++    Type *typel = new_func_type(get_fixnum_type(kLong, false, 0), paramsl, false);
+     add_builtin_function("__builtin_popcountl", typel, &p_popcount, true);
+ 
+     Vector *paramsll = new_vector();
+@@ -646,14 +703,4 @@ void install_builtins(void) {
      Type *type = new_func_type(rettype, params, false);
      add_builtin_function("__builtin_longjmp", type, &p_longjmp, true);
    }
