@@ -5057,58 +5057,81 @@ static int so_raw_exec(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, uint64_t
     return 0;
 }
 
+/* The code of the entry of .eh_frame at P, when it is a function. */
+static int so_raw_fde(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, const uint8_t *p,
+                      const uint8_t *end)
+{
+    uint32_t len = get32(p), id, clen;
+    const uint8_t *body = p + 4, *next, *cie, *q;
+    uint64_t start, size;
+    int enc, z;
+    if (len < 4 || len > (size_t)(end - body))
+        return 1;
+    next = body + len;
+    id = get32(body);
+    if (!id || id > (size_t)(body - (s->base + s->lo))) /* a CIE */
+        return 1;
+    cie = body - id;
+    clen = get32(cie);
+    if (clen >= 6 && clen <= (size_t)(end - cie - 4) && get32(cie + 4) == 0 &&
+        so_raw_cie(cie + 4, cie + 4 + clen, &enc, &z) &&
+        (q = so_raw_ptr(body + 4, next, enc, &start)) &&
+        so_raw_ptr(q, next, enc & 0x0f, &size) && size && so_raw_exec(s, ph, phnum, start, size)) {
+        uint8_t *f = (uint8_t *)(uintptr_t)start;
+        if (so_raw_wanted() && !so_raw_code(s, f, f + size))
+            return 0;
+#if defined(__x86_64__)
+        if (s->fs_wanted) {
+            /* The augmentation data of an FDE has the address of the
+             * landing pads, or 0. */
+            uint64_t aug = 0;
+            int pads = 0;
+            const uint8_t *d = so_raw_ptr(q, next, enc & 0x0f, &size);
+            if (z && d && (d = so_raw_uleb(d, next, &aug)) && aug <= (uint64_t)(next - d))
+                for (; aug; aug--)
+                    pads |= *d++ != 0;
+            if (!so_fs_code(s, f, f + size, pads))
+                return 0;
+        }
+#endif
+    }
+    return 1;
+}
+
 static int so_raw_scan(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, const bcn_phdr *ehfp)
 {
-    const uint8_t *hdr, *p, *end;
+    const uint8_t *hdr, *p, *end = s->base + s->hi;
+    uint64_t i, n;
     int32_t rel;
     if (!ehfp || ehfp->p_memsz < 8 || !so_in(s, ehfp->p_vaddr, 8))
         return 1;
     hdr = s->base + ehfp->p_vaddr;
     if (hdr[0] != 1 || hdr[1] != 0x1b)
         return 1;
+    /* The index of .eh_frame_hdr has each function: (address, entry), as
+     * offsets from the header. In a library of TinyCC, .eh_frame has the
+     * end mark of each object file, so a walk stops at the first one. */
+    if (hdr[2] == 0x03 && hdr[3] == 0x3b && so_in(s, ehfp->p_vaddr, 12) && (n = get32(hdr + 8)) &&
+        so_in(s, ehfp->p_vaddr, 12 + n * 8)) {
+        for (i = 0; i < n; i++) {
+            memcpy(&rel, hdr + 12 + i * 8 + 4, 4);
+            p = hdr + rel;
+            if (p >= s->base + s->lo && p < end && end - p >= 8 && !so_raw_fde(s, ph, phnum, p, end))
+                return 0;
+        }
+        return 1;
+    }
     memcpy(&rel, hdr + 4, 4);
     p = hdr + 4 + rel;
-    end = s->base + s->hi;
     if (p < s->base + s->lo || p > end)
         return 1;
     while (end - p >= 8) {
-        uint32_t len = get32(p), id;
-        const uint8_t *body = p + 4, *next, *cie, *q;
-        uint64_t start, size;
-        int enc, z;
-        if (len == 0 || len == 0xffffffffu || len < 4 || len > (size_t)(end - body))
+        uint32_t len = get32(p);
+        if (len < 4 || len == 0xffffffffu || len > (size_t)(end - p - 4))
             break;
-        next = body + len;
-        id = get32(body);
-        if (id && id <= (size_t)(body - (s->base + s->lo))) { /* an FDE */
-            uint32_t clen;
-            cie = body - id;
-            clen = get32(cie);
-            if (clen >= 6 && clen <= (size_t)(end - cie - 4) && get32(cie + 4) == 0 &&
-                so_raw_cie(cie + 4, cie + 4 + clen, &enc, &z) &&
-                (q = so_raw_ptr(body + 4, next, enc, &start)) &&
-                so_raw_ptr(q, next, enc & 0x0f, &size) && size &&
-                so_raw_exec(s, ph, phnum, start, size)) {
-                uint8_t *f = (uint8_t *)(uintptr_t)start;
-                if (so_raw_wanted() && !so_raw_code(s, f, f + size))
-                    return 0;
-#if defined(__x86_64__)
-                if (s->fs_wanted) {
-                    /* The augmentation data of an FDE has the address of
-                     * the landing pads, or 0. */
-                    uint64_t aug = 0;
-                    int pads = 0;
-                    const uint8_t *d = so_raw_ptr(q, next, enc & 0x0f, &size);
-                    if (z && d && (d = so_raw_uleb(d, next, &aug)) && aug <= (uint64_t)(next - d))
-                        for (; aug; aug--)
-                            pads |= *d++ != 0;
-                    if (!so_fs_code(s, f, f + size, pads))
-                        return 0;
-                }
-#endif
-            }
-        }
-        p = next;
+        if (!so_raw_fde(s, ph, phnum, p, end))
+            return 0;
+        p += 4 + len;
     }
     return 1;
 }
@@ -5116,15 +5139,33 @@ static int so_raw_scan(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, const bc
 /* The headers declare it only with _GNU_SOURCE. */
 void *memmem(const void *, size_t, const void *, size_t);
 
+#if defined(__aarch64__)
+/* 1 when the C compiler in beam.com made the library (beam_com_cc.erl). */
+static int so_is_ours(const uint8_t *bytes, size_t size)
+{
+    return memmem(bytes, size, "beam_com_no_x18", 15) != NULL;
+}
+
+/* 1 when x28 is the thread pointer of the library, in place of tpidr_el0:
+ * macOS has no thread pointer in tpidr_el0. The code of TinyCC does not
+ * change x28, so x28 is the one of the program. BEAM_COM_NIF_FS=stub does
+ * it also on Linux, for the tests, as on x86_64 (so_fs_wanted()). */
+static int so_x28_wanted(const uint8_t *bytes, size_t size)
+{
+    const char *e = getenv("BEAM_COM_NIF_FS");
+    return IsXnu() || (e && !strcmp(e, "stub") && so_is_ours(bytes, size));
+}
+#endif
+
 /* 1 when BYTES is an ELF shared object of Linux for this CPU. */
 static int bcn_is_so(const uint8_t *bytes, size_t size)
 {
     const bcn_ehdr *eh = (const bcn_ehdr *)bytes;
 #if defined(__aarch64__)
     /* The code uses x18, which macOS reserves. On Windows, the stubs keep
-     * it (so_win()). A library of the C compiler in beam.com has the name
-     * beam_com_no_x18: TinyCC does not use x18 (beam_com_cc.erl). */
-    if (!IsLinux() && !IsWindows() && !memmem(bytes, size, "beam_com_no_x18", 15))
+     * it (so_win()). TinyCC does not use x18, and a library of the C
+     * compiler in beam.com has the name beam_com_no_x18. */
+    if (!IsLinux() && !IsWindows() && !so_is_ours(bytes, size))
         return 0;
 #endif
     return size >= sizeof(*eh) && !memcmp(bytes, "\177ELF", 4) && bytes[4] == 2 && bytes[5] == 1 &&
@@ -5401,6 +5442,11 @@ struct bcn_module *bcn_load_so(const uint8_t *bytes, size_t size, bcn_lookup_fn 
     for (i = 0; i < eh->e_phnum; i++)
         if (ph[i].p_type == BCN_PT_LOAD && (ph[i].p_flags & BCN_PF_X) && ph[i].p_filesz)
             so_morph_guard(s.base + ph[i].p_vaddr, (size_t)ph[i].p_filesz);
+#elif defined(__aarch64__)
+    if (so_x28_wanted(bytes, size))
+        for (i = 0; i < eh->e_phnum; i++)
+            if (ph[i].p_type == BCN_PT_LOAD && (ph[i].p_flags & BCN_PF_X))
+                tls_morph(s.base + ph[i].p_vaddr, (size_t)ph[i].p_filesz);
 #endif
     if (so_raw_wanted() || s.fs_wanted) {
         int r;

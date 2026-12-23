@@ -258,5 +258,6 @@ For a restart with no failed request, see the spike
   The builder checks the signature of npm and the SHA-512 of
   `esbuild.exe`, as the esbuild package does (see "Phoenix in one file"
   in [`ELIXIR.md`](ELIXIR.md)).
-- **NIFs.** A package with C code works only when `beam.com` has its NIF
-  (see [`NIFS.md`](NIFS.md)).
+- **NIFs.** `beam.com` compiles the C code of a package itself. C++ and
+  Rust code need a precompiled library, or a NIF that `beam.com` has (see
+  [`NIFS.md`](NIFS.md)).

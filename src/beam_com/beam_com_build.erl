@@ -26,7 +26,7 @@
          parents/1, keep/3, nif_libs/1, slashes/2, generate/2, native/2,
          base_kind/1, check_base/2,
          tool/2, main/3, with_main/2, priv_files/1, extract/3, hash/1, platform_file/1,
-         platform_apps/1, nif_platforms/1, app_names/1, deps/2, copy_priv/2,
+         platform_apps/1, nif_platforms/1, nif_edge/1, app_names/1, deps/2, copy_priv/2,
          without_docs/3,
          with_extract/2, compile_all/2, first_names/1, mix_release/3, why/1,
          install_dep/3,
@@ -129,7 +129,8 @@ mix_release(Input, Output, Opts) ->
                       [beam_com:name(), Input, why(Reasons)]),
             Out = temp_dir("mix_release"),
             {Out, beam_com_mix:release(Input, #{out => Out,
-                                                nif_platforms => nif_platforms(Opts)})}
+                                                nif_platforms => nif_platforms(Opts),
+                                                nif_edge => nif_edge(Opts)})}
     end.
 
 %% The options of the build (and the escript of mix.exs) that only the
@@ -178,9 +179,11 @@ build_input(Input, Output, Opts, ExtraApps, Base, Root) ->
     %% build of each platform, and runs on each system (beam_com_rustler:
     %% platforms/1).
     beam_com_rustler:platforms(nif_platforms(Opts)),
+    beam_com_cc:edge(nif_edge(Opts)),
     try build(Input, Output, Opts, ExtraApps, Base, Root, DepsLib)
     after
         beam_com_rustler:platforms(host),
+        beam_com_cc:edge(none),
         [code:del_path(P) || P <- code:get_path(), lists:prefix(DepsLib, P)],
         file:del_dir_r(DepsLib)
     end.
@@ -190,6 +193,19 @@ build_input(Input, Output, Opts, ExtraApps, Base, Root) ->
 %% project, and a file for WebAssembly).
 nif_platforms(#{target := ?WASM}) -> host;
 nif_platforms(Opts) -> maps:get(nif_platforms, Opts, all).
+
+%% The C code for WebAssembly (beam_com_cc:edge/1): wanted for a file or a
+%% directory of only the edge, optional for the edge part of a program of
+%% -o, and none for the run of a project (nif_platforms is host then) or
+%% when the program has no edge part.
+nif_edge(#{target := ?WASM}) -> wanted;
+nif_edge(#{edge_only := true}) -> wanted;
+nif_edge(Opts) ->
+    case maps:get(edge, Opts, true) andalso maps:get(nif_platforms, Opts, all) =:= all
+        andalso beam_com_wasm:edge_runtime(maps:get(root, Opts, ?ROOT)) =/= none of
+        true -> optional;
+        false -> none
+    end.
 
 build(Input, Output, Opts, ExtraApps0, Base0, Root, DepsLib) ->
     Wasm = maps:get(target, Opts, none) =:= ?WASM,

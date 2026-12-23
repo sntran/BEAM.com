@@ -28,7 +28,7 @@
 %% arguments and the environment.
 -module(beam_com_wasm).
 
--export([release_dir/2, write/3, overlay/4]).
+-export([release_dir/2, write/3, overlay/4, edge_nifs/0, edge_runtime/1]).
 -export([sqlite_shim/1, wasm_shim/0, nif_modules/2]).
 
 -ifdef(TEST).
@@ -38,7 +38,7 @@
          with_nifs/2, with_nifs/3,
          nif_files/1, nif_module/1,
          page_files/3, page_env/1, page_worker/1, host_worker/2, static_files/2, write_page/2,
-         edge_runtime/1, runtime_id/1, apps/1]).
+         runtime_id/1, apps/1, has_wasm/2]).
 -endif.
 
 %% The chunks of a .beam file in a release: the loader, the line numbers and
@@ -73,7 +73,8 @@ write(Output, #{name := Name, vsn := Vsn, files := Files00} = Rel0, Opts) ->
     end,
     Apps = apps(Files0),
     [warn(Quiet, "warning: ~p has a NIF that the WebAssembly runtime does not have", [A])
-     || A <- lists:usort(Apps), lists:member(A, native_nifs() -- runtime_nifs(Runtime))],
+     || A <- lists:usort(Apps), lists:member(A, native_nifs() -- runtime_nifs(Runtime)),
+        not has_wasm(A, Files0)],
     Files1 = with_cacerts(with_wasm(with_sqlite(with_host(without_native(Files0), Root), Root)), Opts),
     Env = maps:get(build_env, Opts, []),
     Meta = meta(Rel#{apps => Apps, cacerts => lists:keymember(?CACERTS, 1, Files1),
@@ -252,6 +253,28 @@ runtime_nifs(Runtime) ->
                                   [N | _] <- [string:lexemes(L, " ")]];
         {error, _} -> []
     end.
+
+%% The applications whose NIFs the edge has without a library of the
+%% release: beam_com_cc does not compile their C code for the edge.
+edge_nifs() ->
+    Priv = persistent_term:get({beam_com_mix, priv}, beam_com_make:priv()),
+    [exqlite, wasm]
+        ++ [A || {A, _} <- beam_com_make:file_nifs(filename:join(Priv, "edge"))]
+        ++ try runtime_nifs(runtime_dir("/zip"))
+           catch throw:{error, _, _} -> []
+           end.
+
+%% The release has a NIF library in WebAssembly of the application App.
+has_wasm(App, Files) ->
+    lists:any(fun({P, _}) ->
+                      case filename:split(P) of
+                          ["lib", Dir, "priv" | [_ | _] = Rest] ->
+                              filename:extension(lists:last(Rest)) =:= ".wasm"
+                                  andalso element(1, beam_com_build:split_dir(Dir)) =:= App;
+                          _ ->
+                              false
+                      end
+              end, Files).
 
 %% The files of a release directory, and the applications of its .rel
 %% file that are not in its lib/ (a release without ERTS can leave out

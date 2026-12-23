@@ -840,10 +840,26 @@ if [ -d examples ]; then
     # port_specs. Then the program of -o of the same project, made once on
     # Linux for x86_64 in the job build (build.yml), with the libraries of
     # both CPUs.
-    c_src_want='^c_src_check: a resource: ok$@@^c_src_check: the C library on [a-z0-9_]*: ok$@@^c_src_check: badarg: ok$@@^c_src_check: 50 processes: ok$@@^c_src_check: jiffy: .*: ok$@@^c_src_check: b64fast: ok$@@^c_src_check: ok$'
+    c_src_want='^c_src_check: a resource: ok$@@^c_src_check: the C library on [a-z0-9_]*: ok$@@^c_src_check: badarg: ok$@@^c_src_check: the C language: builtin functions: ok$@@^c_src_check: the C language: thread-local data: ok$@@^c_src_check: 50 processes: ok$@@^c_src_check: jiffy: .*: ok$@@^c_src_check: b64fast: ok$@@^c_src_check: ok$'
     if [ -n "$nif_deps" ]; then
         net_check beam.com "$c_src_want" tests/programs/c_src_check --main c_src_check
-        [ ! -f "$dir/c_src_check.com" ] || check c_src_check.com "$c_src_want"
+        if [ -f "$dir/c_src_check.com" ]; then
+            check c_src_check.com "$c_src_want"
+            # The thread-local data as on Windows and macOS.
+            if [ "$(uname -s)" = Linux ]; then
+                export BEAM_COM_NIF_FS=stub
+                check c_src_check.com "$c_src_want"
+                unset BEAM_COM_NIF_FS
+            fi
+        fi
+        # The other compiler, for the edge: this system makes the program,
+        # and the WebAssembly in beam.com runs its libraries.
+        net_check beam.com '^  edge: [0-9]* files' tests/programs/c_src_check --main c_src_check \
+            -o "$dir/c_edge_check.com"
+        export BEAM_COM_NIF_NATIVE=0
+        check c_edge_check.com "$c_src_want@@^c_src_check: the C library on wasm32: ok\$"
+        unset BEAM_COM_NIF_NATIVE
+        rm -f "$dir/c_edge_check.com"
     fi
     # The same for C code with a Makefile: the project uses elixir_make,
     # and its packages use elixir_make or a hook of rebar3. The make and

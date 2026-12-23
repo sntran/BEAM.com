@@ -72,7 +72,7 @@ reasons(Dir, Config) ->
 %% release. Opts: out (the directory of the release, else a new
 %% temporary directory), nif_platforms (all, the default: the release
 %% gets the precompiled NIFs of each platform, see platform_builds/0; or
-%% host), and exe (the path of this executable, for the tests). On an
+%% host), nif_edge (none, the default, or as beam_com_cc:edge/1), and exe (the path of this executable, for the tests). On an
 %% error, this function closes the port (the child then stops, see
 %% watch_input/2) and removes Out.
 release(Dir0, Opts) ->
@@ -88,23 +88,23 @@ release(Dir0, Opts) ->
               #{exe := E} -> E;
               _ -> beam_com_build:executable()
           end,
-    Platforms = maps:get(nif_platforms, Opts, all),
+    Nifs = [{"BEAM_COM_NIF_PLATFORMS", atom_to_list(maps:get(nif_platforms, Opts, all))},
+            {"BEAM_COM_NIF_EDGE", atom_to_list(maps:get(nif_edge, Opts, none))}],
     try
-        release(Dir0, Dir, Out, Exe, Platforms)
+        release(Dir0, Dir, Out, Exe, Nifs)
     catch
         Class:Reason:Stack ->
             _ = file:del_dir_r(Out),
             erlang:raise(Class, Reason, Stack)
     end.
 
-release(Dir0, Dir, Out, Exe, Platforms) ->
+release(Dir0, Dir, Out, Exe, Nifs) ->
     %% Not through /bin/sh: the sh of NetBSD and OpenBSD cannot start an
     %% APE file, and the execve() of this executable can.
     Port = open_port({spawn_executable, Exe},
                      [{args, ["elixir", "-e", ":beam_com_mix.child()"]},
                       {env, child_env(Dir, Out, os:getenv("MIX_ENV"))
-                           ++ cache_env(os:getenv("BEAM_COM_CACHE"))
-                           ++ [{"BEAM_COM_NIF_PLATFORMS", atom_to_list(Platforms)}]},
+                           ++ cache_env(os:getenv("BEAM_COM_CACHE")) ++ Nifs},
                       {cd, Dir}, exit_status, stderr_to_stdout, binary]),
     Status = try relay(Port)
              after
@@ -435,7 +435,8 @@ start_hook(Priv) ->
     persistent_term:put({?MODULE, priv}, Priv),
     persistent_term:put({?MODULE, linked}, linked_apps()),
     [{module, M} = code:ensure_loaded(M)
-     || M <- [?MODULE, beam_com, beam_com_cc, beam_com_cc_make, beam_com_make, beam_com_rustler]],
+     || M <- [?MODULE, beam_com, beam_com_cc, beam_com_cc_make, beam_com_make, beam_com_rustler,
+             beam_com_wasm, beam_com_build]],
     ok.
 
 %% The packages whose NIF is linked into beam.com.

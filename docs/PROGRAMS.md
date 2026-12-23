@@ -146,8 +146,10 @@ and compiled into the program, as rebar3 does, without rebar3:
   `warnings_as_errors`), and their warnings are not shown. A package
   can use the parse transforms and the headers (`include_lib`) of the
   packages that it needs.
-- **Not supported:** other sources (for example `hg`), NIFs (C code)
-  and rebar3 plugins or hooks. Elixir packages (Mix) are supported: see
+- **C code** of a package with `port_specs` or a hook that runs make is
+  supported ("C code of a project" in [`NIFS.md`](NIFS.md)).
+- **Not supported:** other sources (for example `hg`), and other rebar3
+  plugins or hooks. Elixir packages (Mix) are supported: see
   [`ELIXIR.md`](ELIXIR.md).
 
 ### Git deps

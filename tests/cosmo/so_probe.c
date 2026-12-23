@@ -1340,6 +1340,30 @@ static long ep_fill(int fd)
     return sum;
 }
 
+/* FD (the data 10) is full, and its peer closed the other half. The epoll
+ * E gives no EPOLLHUP, and an EPOLLOUT only when FD takes data: macOS can
+ * move some more data to the peer after the close. The count of the bytes
+ * that FD took, or -1. */
+static long ep_half(int e, int fd)
+{
+    long sum = 0, r;
+    int i, out = ep_out10;
+    for (i = 0; i < 20; i++) {
+        ep_out10 = 0;
+        if (ep_wait(0, e, 10, EP_HUP, 50) != 0)
+            return -1;
+        if (!ep_out10) {
+            ep_out10 = out;
+            return sum;
+        }
+        if ((r = ep_fill(fd)) <= 0)
+            return -1;
+        sum += r;
+        out = 0;
+    }
+    return -1;
+}
+
 /* Reads SUM bytes of FD, with the wait of EV for each EAGAIN. */
 static int ep_take(int e, int fd, uint64_t data, long sum)
 {
@@ -1423,9 +1447,12 @@ static term ep2(env_t *env, int argc, const term *argv)
     if (n > 0 && !ep_out10) {
         /* 8: the peer closes its half: EPOLLRDHUP and the end of the data,
          * and the other half still sends. */
+        long more = -1;
         if (!shutdown(sv[1], 1) && ep_wait(0, e, 10, EP_RDHUP, 5000) == 1 &&
-            recv(sv[0], b, sizeof(b), 0) == 0 && ep_wait(0, e, 10, EP_OUT | EP_HUP, 50) == 0)
+            recv(sv[0], b, sizeof(b), 0) == 0 && (more = ep_half(e, sv[0])) >= 0) {
             ok |= 8;
+            n += more;
+        }
         if (ep_take(e, sv[1], 11, n) && (ep_out10 || ep_wait(0, e, 10, EP_OUT, 5000) == 1) &&
             send(sv[0], b, 6, 0) == 6 && ep_take(e, sv[1], 11, 6))
             ok |= 4;

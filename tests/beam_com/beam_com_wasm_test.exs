@@ -1129,6 +1129,22 @@ defmodule BeamComWasmTest do
     assert [:bcrypt_elixir, :argon2_elixir] == :beam_com_wasm.runtime_nifs(dir)
   end
 
+  test "edge_nifs/0: the packages that need no C compiler for the edge" do
+    assert [] == [:exqlite, :wasm, :lazy_html] -- :beam_com_wasm.edge_nifs()
+  end
+
+  test "has_wasm/2" do
+    files = [
+      {~c"lib/a-1/priv/x/a.wasm", ""},
+      {~c"lib/b-1/priv/b.so", ""},
+      {~c"lib/b-1/b.wasm", ""}
+    ]
+
+    assert :beam_com_wasm.has_wasm(:a, files)
+    refute :beam_com_wasm.has_wasm(:b, files)
+    refute :beam_com_wasm.has_wasm(:c, files)
+  end
+
   # The boot script of a release "app" 1, with kernel, stdlib and app, and
   # the commands after_stdlib between stdlib and app.
   defp boot(after_stdlib \\ []) do

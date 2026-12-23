@@ -94,6 +94,10 @@
 #   TINYCC           0: leave out the C compiler and the make of the C code
 #                    of NIFs (lib/beam_com/priv/cc/ in the zip, about 2.4 MB;
 #                    docs/NIFS.md, "C code of a project"; default 1).
+#   XCC              0: leave out the C compiler that makes WebAssembly, for
+#                    the edge (lib/beam_com/priv/cc/wcc in the zip, about
+#                    1.1 MB). It needs TINYCC=1, for its make (default: the
+#                    value of WASM).
 #   WASM             1: link WebAssembly (WAMR) into beam.com, and put the
 #                    wasm application in the zip (default 1)
 #   WAMR_VERSION     WAMR git tag without "WAMR-" (default 2.4.5)
@@ -217,6 +221,8 @@ LIBSTDCXX_ARM64_SHA256=${LIBSTDCXX_ARM64_SHA256:-ff869a25039a2c2d53f6a4509dbdc98
 # The C compiler for the C code of NIFs (stage_tcc, scripts/tcc_pins.sh).
 TINYCC=${TINYCC:-1}
 WASM=${WASM:-1}
+# The C compiler for the edge (stage_xcc, scripts/xcc_pins.sh).
+XCC=${XCC:-$WASM}
 WAMR_VERSION=${WAMR_VERSION:-2.4.5}
 WAMR_COMMIT=${WAMR_COMMIT:-25bd7eb63e828e4bd242cc9b38d260b4b31c6605}
 ELIXIR=${ELIXIR:-1}
@@ -1595,7 +1601,8 @@ step_files() {
         wasm_runtime) echo "wasm/erts c_src/erts_wasm c_src/wasm patches/otp patches/wamr" ;;
         bundle) echo "src priv licenses c_src/cosmo/*.inetrc c_src/wasm/include LICENSE NOTICE
                       scripts/nif_object.sh scripts/enif_dylib.sh c_src/cosmo/beam_com_enif_dylib.c
-                      scripts/tcc.sh scripts/tcc_pins.sh scripts/tcc_source.sh patches/tinycc c_src/tcc" ;;
+                      scripts/tcc.sh scripts/tcc_pins.sh scripts/tcc_source.sh patches/tinycc c_src/tcc
+                      scripts/xcc.sh scripts/xcc_pins.sh patches/xcc c_src/wcc" ;;
         *) echo "step_files: no step $1" >&2
            return 1 ;;
     esac
@@ -2113,6 +2120,25 @@ stage_tcc() {
     cp -p "$d"/out/tcc-* "$COSMOCC/bin/make" "$STAGE/lib/beam_com/priv/cc/"
 }
 
+# The C compiler for the edge, wcc of xcc with wasi-libc (scripts/xcc.sh),
+# in the same folder. It builds again only when its inputs change.
+stage_xcc() {
+    [ "$XCC" = 1 ] && [ "$TINYCC" = 1 ] || return 0
+    d=$BUILD/xcc
+    # The integer types of wasm32 come first (erl_int_sizes_config.h).
+    inc="$ROOT/c_src/wasm/include $ERL_TOP/erts/emulator/beam $ERL_TOP/erts/include"
+    key=$(cat "$ROOT"/scripts/xcc*.sh "$ROOT"/patches/xcc/* $(find "$ROOT/c_src/wcc" -type f | LC_ALL=C sort) \
+              "$ROOT/c_src/wasm/include/erl_int_sizes_config.h" "$ERL_TOP"/erts/emulator/beam/erl_nif*.h | sha256sum)
+    if [ "$(cat "$d/stamp" 2>/dev/null)" != "$key $COSMOCC_VERSION" ]; then
+        log "Building xcc"
+        rm -rf "$d/out"
+        sh "$ROOT/scripts/xcc.sh" "$COSMOCC" "$inc" "$d" "$d/out"
+        echo "$key $COSMOCC_VERSION" > "$d/stamp"
+    fi
+    mkdir -p "$STAGE/lib/beam_com/priv/cc"
+    cp -p "$d/out/wcc" "$STAGE/lib/beam_com/priv/cc/"
+}
+
 # The helper dylib of macOS for the NIF dylibs that dyld loads on Apple
 # silicon (scripts/enif_dylib.sh, c_src/cosmo/beam_com_enif_dylib.c), in
 # the folder nif/macos of the stage. With no clang or ld64.lld, beam.com
@@ -2325,6 +2351,7 @@ step_bundle() {
     mkdir -p "$STAGE/lib/beam_com/priv"
     stage_file_nifs
     stage_tcc
+    stage_xcc
     # The NIF libraries in WebAssembly for the edge part of a program
     # (scripts/lazy_html.sh, beam_com_wasm:with_nifs/2).
     cp -R "$ROOT/priv/edge" "$STAGE/lib/beam_com/priv/"
@@ -2515,6 +2542,9 @@ step_test() {
         unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/tcc-aarch64$'
         unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/make$'
         unzip -l "$OUT" | grep -q ' licenses/lgpl-2.1.txt$'
+    fi
+    if [ "$XCC" = 1 ] && [ "$TINYCC" = 1 ]; then
+        unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/wcc$'
     fi
     if unzip -l "$BUILD/hashsum.com" | grep -q ' nif/\| lib/beam_com/priv/cc/'; then
         echo "$BUILD/hashsum.com keeps nif/ of $OUT" >&2

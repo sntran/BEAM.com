@@ -316,7 +316,8 @@ C code yourself.
 and `tests/programs/c_make_check` is one with Makefiles: its own, and the
 ones of brotli, lz4, cmark and sha3. CI runs them on each system. CI also
 makes the programs of `-o` one time, on Linux for x86_64 with no compiler
-and no make in `PATH`, and runs them on each system.
+and no make in `PATH`, and runs them on each system, and at the edge in
+Node.js.
 
 The compiler is the commit of `scripts/tcc_pins.sh` with the patches of
 `patches/tinycc`, built by `scripts/tcc.sh` with `cosmocc`. The make is
@@ -372,6 +373,60 @@ The limits:
 
 When the Makefile does not work with these tools, `beam.com mix` runs the
 `make` of the system, as Mix does. Its library is for this computer only.
+
+### C code at the edge
+
+The edge part of a program of `-o`, and `--target wasm32`, get the same C
+code in WebAssembly. `beam.com` has a second compiler for it, `wcc`, and
+gives it the same sources, flags and Makefiles. The library is
+`priv/NAME.wasm`, beside `priv/NAME.x86_64.so` and `priv/NAME.aarch64.so`.
+You do not have to change the project, and the computer needs no compiler.
+"At the edge" below tells how each host gets the library: for
+Cloudflare Workers, `beam.com --nif-modules` puts it into the Worker.
+
+In a Makefile, `cc` and `ar` are then the ones of `wcc`, and `uname -m`
+gives `wasm32`. The macro `__wasm32__` tells the code which CPU it has:
+`long`, `size_t` and a pointer have 32 bits.
+
+Erlang processes, `gen_tcp` and `ssl` work at the edge, because the
+runtime of `beam.com` makes them with the functions of the host
+([`WORKERS.md`](WORKERS.md)). C code does not get these functions. It asks
+an operating system, and at the edge it has only WASI, which cannot start
+a thread or a program and cannot open a connection:
+
+- `fork()`, `socket()` and `connect()` do not exist, so such code does not
+  compile. Then the program of `-o` has no library for the edge, with a
+  warning that names the first error, and the native part stays as it is.
+  For `--target wasm32`, an error in the C code of the project stops the
+  build, and for a dep it is a warning.
+- `pthread_create()` compiles and gives the error `ENOTSUP` when the code
+  calls it. `enif_thread_create()` also fails.
+- `signal()` compiles, and no signal comes from outside the library.
+
+`beam.com` does not compile the C code for the edge when:
+
+- `priv/` of the project has its own `NAME.wasm`.
+- The runtime has the NIF: `bcrypt_elixir`, `argon2_elixir` and
+  `exqlite`.
+- The build has no edge part (`--no-edge`), or `beam.com` runs the project.
+- A package of `elixir_make` has a precompiled library: its Makefile does
+  not run. With `ELIXIR_MAKE_FORCE_BUILD=1`, it runs.
+
+The compiler knows C11 and most extensions of GCC. It has no `asm`, no
+vector types, no `__int128`, no computed `goto`, and `long double` is a
+`double`. The C library is wasi-libc. `setjmp()` uses the exceptions of
+WebAssembly, and it does not work in the condition of a loop. A call with
+other argument types than the function has is an error at the link, because
+the engine would refuse the library.
+
+The compiler does not optimize much, but the engine does. Measured in
+Node.js against `clang -O2`: the same time for jiffy and b64fast, 1.8
+times for brotli, 4.4 times for lz4 and 5.4 times for sha3.
+
+The compiler is xcc, the commit of `scripts/xcc_pins.sh` with the patches
+of `patches/xcc`, built by `scripts/xcc.sh` with `cosmocc`. It adds about
+1.1 MB to `beam.com`, and a program of `-o` does not have it. A build of
+`beam.com` with `XCC=0` leaves it out.
 
 ## Native NIF objects
 
@@ -1030,10 +1085,11 @@ FreeBSD. So off Linux, the loader changes each such instruction before
 any code of the library runs (`so_raw_scan()` of
 `c_src/cosmo/beam_com_nif_so.c`):
 
-- The unwind table gives the start and the size of each function. On
-  x86_64, the length decoder of XED (in libcosmo) reads each instruction
-  of a function that has the bytes `0f 05`, and each `syscall` becomes
-  `ud2`. The same bytes inside another instruction do not change.
+- The unwind table, with its index (`.eh_frame_hdr`), gives the start and
+  the size of each function. On x86_64, the length decoder of XED (in
+  libcosmo) reads each instruction of a function that has the bytes
+  `0f 05`, and each `syscall` becomes `ud2`. The same bytes inside another
+  instruction do not change.
 - x86_64: the `SIGILL` of a changed instruction goes to
   `so_sig_entry()`. It runs the call with the functions of the program,
   puts the result of Linux (or a negative error number of Linux) in
@@ -1212,6 +1268,13 @@ With `BEAM_COM_NIF_DEBUG`, the line `nif_tls:` gives the count of the
 instructions and of the stubs. `BEAM_COM_NIF_FS=stub` does this also on
 Linux, for the tests. `forms()` of `tests/cosmo/so_probe_ie.c` checks 12
 forms of instructions.
+
+A library of the C compiler in `beam.com` uses `%fs` only to read the
+thread pointer, so it needs no stub. Its aarch64 file reads the thread
+pointer from `tpidr_el0`, which has no thread pointer on macOS. That code
+does not change `x28`, where the program keeps its thread pointer, so the
+loader makes each of these instructions read `x28` there.
+`BEAM_COM_NIF_FS=stub` does this also on Linux.
 
 ### Libraries that write code
 
@@ -1430,6 +1493,11 @@ A call into the library costs about 0.2 µs with the AOT file, and each
 A call of a native NIF costs about 20 ns.
 
 ## Make the `.wasm` file
+
+For a project with C code, `beam.com` makes this file itself ("C code at
+the edge", above). Make it with another compiler for C++ or Rust, or for
+code that needs the optimizer of that compiler. `beam.com` then uses your
+file.
 
 1. Get the headers. `beam.com --nif-include` writes `erl_nif.h` and the
    files that it includes (with the C types of wasm32) to the cache of
@@ -1682,7 +1750,8 @@ and `.dll`, and the builds of the platforms of a precompiled NIF
 (`beam_com-PLATFORM`). `native_file/1` of `beam_com_wasm` and
 `native()` of `app.com.js` have the rule. A package with only a native
 NIF (vix, rusty_csv, ex_pdfium) has no NIF at the edge. lazy_html has
-one: `beam.com` gives it ("C++ (lazy_html)", above).
+one: `beam.com` gives it ("C++ (lazy_html)", above). A package with C
+code has one too: `beam.com` compiles it ("C code at the edge", above).
 
 - **Workers.** A Worker cannot compile WebAssembly at run time. So
   `beam.com --nif-modules app.com .` writes each NIF library of the

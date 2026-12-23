@@ -4965,6 +4965,100 @@ them, and the precompiled libraries of GCC do not, so the loader of
 `beam.com` did not have them. `c_src/tcc/small.c` puts them into
 `libtcc1.a`.
 
+### T4. `__sync_add_and_fetch` and `__atomic_exchange_n` are not there
+
+GCC and Clang have the functions `__sync_*` and `__atomic_*_n` with no
+header. TinyCC has the functions without `_n`, which take pointers, and
+three of the others in `stdatomic.h`. The package cache_tab calls
+`__sync_add_and_fetch`.
+
+Workaround: `patches/tinycc/0003-sync-builtins.patch` defines them in
+`include/tccdefs.h`.
+
+### T5. A `__thread` variable of a shared object for arm64 is in the program
+
+With `-shared`, the code of arm64 reads a `__thread` variable at a fixed
+offset from the thread pointer (the local exec model). That offset is
+right only in the program. So a NIF library read and wrote the first
+bytes of the thread-local data of `beam.com`, with no error, and on macOS
+it stopped with a SIGSEGV at 0x10.
+
+Workaround: `patches/tinycc/0004-thread-local.patch` gets the offset from
+the GOT (the initial exec model), as x86_64 does. The same change is a
+fix upstream.
+
+The patch also changes the code of x86_64, which is correct: `%fs` is
+only in the instruction that reads the thread pointer, so the loader
+needs no stub on Windows and macOS ("Thread-local data on Windows and
+macOS" in [`NIFS.md`](NIFS.md)).
+
+## xcc
+
+The C compiler that makes WebAssembly for the edge (`scripts/xcc.sh`):
+`wcc` of [xcc](https://github.com/tyfkda/xcc), commit f4f2af4
+(2026-12-21), built with `cosmocc`. Random programs found most of these
+items: expressions, structures and csmith programs, each compared with
+clang for wasm32. The workarounds are in `patches/xcc`.
+
+### XC1. A value of a small type leaves its range
+
+`++` of an `unsigned char` in memory, `u8 x = a + b` and a shift of a
+`short` kept bits above the type, so the next comparison was wrong.
+SQLite reported "database disk image is malformed" for this reason.
+
+Workaround: `0003-wasm-code.patch` brings the value into its range after
+each operation, and `0001-front-end.patch` does the same for constants.
+
+### XC2. The types of the arithmetic
+
+The usual arithmetic conversions of C were not complete: an `unsigned`
+and a `long long`, a comparison of a signed with an unsigned value, the
+result of `? :`, and `x * 0.0`, which is not 0 for each `x`.
+
+Workaround: `0001-front-end.patch` has one function for the conversions.
+
+### XC3. The layout of bit fields
+
+A bit field did not share the bytes of a field of another type, `#pragma
+pack` had no effect, and `aligned` worked only for a structure. Thus a
+structure was not the same as in the other objects.
+
+Workaround: `0001-front-end.patch` follows the ABI of clang. A bit field
+of more than 57 bits that starts in a byte of a packed structure is an
+error.
+
+### XC4. `-NEG` with `#define NEG -1` is `--1`
+
+The preprocessor writes text, and it put no space between two tokens.
+
+Workaround: `0002-preprocessor.patch` writes a space where two tokens
+would be another token.
+
+### XC5. `goto`
+
+`wcc` had only a `goto` out of blocks, and a `case` in the loop of its
+`switch` was an error (Duff's device).
+
+Workaround: `0003-wasm-code.patch` gives a function with another `goto` a
+loop with a `br_table` over its labels.
+
+### XC6. The linker takes only its own objects
+
+The linker stopped at the sections, the alignments and the element
+segments of an object of LLVM. It also gave a module that the engine
+refuses when a call and a function have different types.
+
+Workaround: `0004-linker.patch`. Now the C library comes from `wcc` too.
+
+### XC7. `longjmp` after `if (setjmp(env)) return -1;`
+
+`wcc` put a `try` around one branch of the `if` only, so a `longjmp` from
+the code after the `if`, the usual form, was an exception that nothing
+caught. A `setjmp` in another statement was an error.
+
+Workaround: `c_src/wcc/traverse_setjmp.c`. A function with `setjmp` has the
+loop of XC5 with a `try` in it, and `longjmp` jumps to a label.
+
 ## OpenSSL
 
 Seen with OpenSSL 4.0.3, built with its assembly code by `step_openssl`

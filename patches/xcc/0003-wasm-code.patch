@@ -1,0 +1,969 @@
+diff --git a/src/wcc/gen_wasm.c b/src/wcc/gen_wasm.c
+index 8a213af9ea..dcd95978ee 100644
+--- a/src/wcc/gen_wasm.c
++++ b/src/wcc/gen_wasm.c
+@@ -20,6 +20,8 @@ int cur_depth;
+ static int break_depth;
+ static int continue_depth;
+ 
++static void gen_dispatch_jump(int label);
++
+ static void gen_compare_expr(enum ExprKind kind, Expr *lhs, Expr *rhs, bool needval) {
+   assert(lhs->type->kind == rhs->type->kind || !needval);
+   assert(is_prim_type(lhs->type) || !needval);
+@@ -360,12 +362,20 @@ static void gen_for(Stmt *stmt) {
+ }
+ 
+ static void gen_break(void) {
++  if (break_depth < 0) {
++    gen_dispatch_jump(~break_depth);
++    return;
++  }
+   assert(cur_depth > break_depth);
+   ADD_CODE(OP_BR);
+   ADD_ULEB128(cur_depth - break_depth - 1);
+ }
+ 
+ static void gen_continue(void) {
++  if (continue_depth < 0) {
++    gen_dispatch_jump(~continue_depth);
++    return;
++  }
+   assert(cur_depth > continue_depth);
+   ADD_CODE(OP_BR);
+   ADD_ULEB128(cur_depth - continue_depth - 1);
+@@ -441,7 +451,8 @@ static void gen_if(Stmt *stmt, bool is_last) {
+       assert(finfo != NULL);
+       Expr *inlining = finfo->inlining;
+       const Type *rettype = inlining != NULL ? inlining->type : curfunc->type->func.ret;
+-      wt = get_func_ret_wtype(rettype);
++      wt = inlining != NULL && rettype->kind == TY_STRUCT ? WT_I32 /*Pointer*/
++                                                          : get_func_ret_wtype(rettype);
+     } else {
+       is_last = false;
+     }
+@@ -489,6 +500,8 @@ void gen_expr_stmt(Expr *expr) {
+ }
+ 
+ static void gen_asm(Stmt *stmt) {
++  if (stmt->asm_.templates == NULL || stmt->asm_.templates->len == 0)
++    return;  // __asm__("" ...): only a rule for the optimizer of another compiler.
+   if (stmt->asm_.templates == NULL || stmt->asm_.templates->len != 1 ||
+       stmt->asm_.outputs != NULL || stmt->asm_.inputs != NULL) {
+     parse_error(PE_NOFATAL, stmt->token, "unsupported inline asm");
+@@ -532,6 +545,10 @@ static void gen_goto(Stmt *stmt) {
+   assert(curfunc->label_table != NULL);
+   GotoLabel *goto_label = table_get(curfunc->label_table, stmt->goto_.label->ident);
+   assert(goto_label != NULL);
++  if (((FuncExtra*)curfunc->extra)->dispatch_pc != NULL) {
++    gen_dispatch_jump(goto_label->id);
++    return;
++  }
+   assert(cur_depth > goto_label->depth);
+   ADD_CODE(OP_BR);
+   ADD_ULEB128(cur_depth - goto_label->depth - 1);
+@@ -572,6 +589,388 @@ void gen_stmts(Vector *stmts, bool is_last) {
+   }
+ }
+ 
++// Dispatch loop: a function with a goto that is not a branch out of a block.
++//
++// The function becomes a list of segments. Each label starts a segment:
++//
++//   loop
++//     block $labelN .. block $label1 block $entry
++//       local.get $pc  br_table $entry $label1 .. $labelN
++//     end  <segment of the entry>
++//     end  <segment of label 1>
++//     ..
++//   end
++//
++// A jump forward is a branch to the end of the block of the label. A jump
++// back sets $pc and continues the loop. A statement with no label inside
++// keeps its blocks and loops.
++
++typedef struct {
++  enum { DI_STMT, DI_EXPR, DI_LABEL, DI_JUMP, DI_COND, DI_SWITCH } kind;
++  Stmt *stmt;
++  Expr *expr;
++  bool tf;
++  int label;
++  Scope *scope;
++  int break_depth, continue_depth;
++} DispatchItem;
++
++static struct {
++  Vector *items;     // <DispatchItem*>
++  Vector *switches;  // <Stmt*>  Flattened.
++  Vector *pos;       // <int>  Position of each label, from 1.
++  int depth;         // Of the loop.
++  int base;          // Of the blocks of the labels.
++  int current;       // Position of the current segment.
++} dispatch;
++
++static int dispatch_new_label(void) {
++  vec_push(dispatch.pos, INT2VOIDP(0));
++  return dispatch.pos->len - 1;
++}
++
++static DispatchItem *dispatch_push(int kind, int label) {
++  DispatchItem *item = calloc_or_die(sizeof(*item));
++  item->kind = kind;
++  item->label = label;
++  item->scope = curscope;
++  item->break_depth = break_depth;
++  item->continue_depth = continue_depth;
++  vec_push(dispatch.items, item);
++  return item;
++}
++
++static int dispatch_goto_label(Stmt *label) {
++  GotoLabel *goto_label = table_get(curfunc->label_table, label->token->ident);
++  assert(goto_label != NULL);
++  return goto_label->id;
++}
++
++// Whether a case of a switch is inside a loop or a branch of the switch.
++static bool has_inner_case(Stmt *swtch) {
++  Vector *cases = swtch->switch_.cases;
++  for (int i = 0; i < cases->len; ++i) {
++    Stmt *c = cases->data[i];
++    for (Stmt *p = c->parent; p != NULL && p != swtch; p = p->parent) {
++      if (p->kind != ST_CASE && p->kind != ST_BLOCK)
++        return true;
++    }
++  }
++  return false;
++}
++
++static bool has_label(Stmt *stmt) {
++  if (stmt == NULL)
++    return false;
++  switch (stmt->kind) {
++  case ST_LABEL:  return true;
++  case ST_BLOCK:
++    for (int i = 0; i < stmt->block.stmts->len; ++i) {
++      if (has_label(stmt->block.stmts->data[i]))
++        return true;
++    }
++    return false;
++  case ST_CASE:
++    for (int i = 0; i < dispatch.switches->len; ++i) {
++      if (dispatch.switches->data[i] == stmt->case_.swtch)
++        return true;
++    }
++    return has_label(stmt->case_.stmt);
++  case ST_IF:  return has_label(stmt->if_.tblock) || has_label(stmt->if_.fblock);
++  case ST_SWITCH:  return has_inner_case(stmt) || has_label(stmt->switch_.body);
++  case ST_WHILE: case ST_DO_WHILE:  return has_label(stmt->while_.body);
++  case ST_FOR:  return has_label(stmt->for_.body);
++  default:  return false;
++  }
++}
++
++static void flatten_stmt(Stmt *stmt);
++
++static void flatten_loop_body(Stmt *body, int brk, int cont) {
++  int save_break = break_depth, save_continue = continue_depth;
++  break_depth = ~brk;
++  if (cont >= 0)
++    continue_depth = ~cont;
++  flatten_stmt(body);
++  break_depth = save_break;
++  continue_depth = save_continue;
++}
++
++static void flatten_cond(Expr *cond, bool tf, int label) {
++  while (cond->kind == EX_EXPECT)
++    cond = cond->bop.lhs;
++  DispatchItem *item = dispatch_push(DI_COND, label);
++  item->expr = cond;
++  item->tf = tf;
++}
++
++static void flatten_stmt(Stmt *stmt) {
++  if (stmt == NULL)
++    return;
++  if (!has_label(stmt)) {
++    dispatch_push(DI_STMT, 0)->stmt = stmt;
++    return;
++  }
++
++  switch (stmt->kind) {
++  case ST_BLOCK:
++    {
++      Scope *bak_curscope = curscope;
++      if (stmt->block.scope != NULL)
++        curscope = stmt->block.scope;
++      for (int i = 0; i < stmt->block.stmts->len; ++i)
++        flatten_stmt(stmt->block.stmts->data[i]);
++      curscope = bak_curscope;
++    }
++    break;
++  case ST_LABEL:
++    dispatch_push(DI_LABEL, dispatch_goto_label(stmt));
++    flatten_stmt(stmt->label.stmt);
++    break;
++  case ST_CASE:
++    dispatch_push(DI_LABEL, stmt->case_.block_index);
++    flatten_stmt(stmt->case_.stmt);
++    break;
++  case ST_IF:
++    {
++      int lelse = dispatch_new_label();
++      flatten_cond(stmt->if_.cond, false, lelse);
++      flatten_stmt(stmt->if_.tblock);
++      if (stmt->if_.fblock != NULL) {
++        int lend = dispatch_new_label();
++        dispatch_push(DI_JUMP, lend);
++        dispatch_push(DI_LABEL, lelse);
++        flatten_stmt(stmt->if_.fblock);
++        dispatch_push(DI_LABEL, lend);
++      } else {
++        dispatch_push(DI_LABEL, lelse);
++      }
++    }
++    break;
++  case ST_WHILE:
++    {
++      int brk = dispatch_new_label(), cont = dispatch_new_label();
++      dispatch_push(DI_LABEL, cont);
++      flatten_cond(stmt->while_.cond, false, brk);
++      flatten_loop_body(stmt->while_.body, brk, cont);
++      dispatch_push(DI_JUMP, cont);
++      dispatch_push(DI_LABEL, brk);
++    }
++    break;
++  case ST_DO_WHILE:
++    {
++      int top = dispatch_new_label(), brk = dispatch_new_label(), cont = dispatch_new_label();
++      dispatch_push(DI_LABEL, top);
++      flatten_loop_body(stmt->while_.body, brk, cont);
++      dispatch_push(DI_LABEL, cont);
++      flatten_cond(stmt->while_.cond, true, top);
++      dispatch_push(DI_LABEL, brk);
++    }
++    break;
++  case ST_FOR:
++    {
++      int top = dispatch_new_label(), brk = dispatch_new_label(), cont = dispatch_new_label();
++      if (stmt->for_.pre != NULL)
++        dispatch_push(DI_EXPR, 0)->expr = stmt->for_.pre;
++      dispatch_push(DI_LABEL, top);
++      if (stmt->for_.cond != NULL)
++        flatten_cond(stmt->for_.cond, false, brk);
++      flatten_loop_body(stmt->for_.body, brk, cont);
++      dispatch_push(DI_LABEL, cont);
++      if (stmt->for_.post != NULL)
++        dispatch_push(DI_EXPR, 0)->expr = stmt->for_.post;
++      dispatch_push(DI_JUMP, top);
++      dispatch_push(DI_LABEL, brk);
++    }
++    break;
++  case ST_SWITCH:
++    {
++      int brk = dispatch_new_label();
++      Vector *cases = stmt->switch_.cases;
++      for (int i = 0; i < cases->len; ++i)
++        ((Stmt*)cases->data[i])->case_.block_index = dispatch_new_label();
++      vec_push(dispatch.switches, stmt);
++      dispatch_push(DI_SWITCH, brk)->stmt = stmt;
++      flatten_loop_body(stmt->switch_.body, brk, -1);
++      dispatch_push(DI_LABEL, brk);
++    }
++    break;
++  default:  assert(false); break;
++  }
++}
++
++// Relative depth of the block of a label that follows.
++static int dispatch_depth(int label) {
++  int pos = VOIDP2INT(dispatch.pos->data[label]);
++  assert(pos > dispatch.current);
++  return cur_depth - (dispatch.base + (dispatch.pos->len - 1 - pos)) - 1;
++}
++
++static void gen_dispatch_jump(int label) {
++  int pos = VOIDP2INT(dispatch.pos->data[label]);
++  if (pos > dispatch.current) {
++    ADD_CODE(OP_BR);
++    ADD_ULEB128(dispatch_depth(label));
++  } else {
++    VarInfo *pc = ((FuncExtra*)curfunc->extra)->dispatch_pc;
++    ADD_CODE(OP_I32_CONST);
++    ADD_LEB128(pos);
++    ADD_CODE(OP_LOCAL_SET);
++    ADD_ULEB128(pc->local.vreg->prim.local_index);
++    ADD_CODE(OP_BR);
++    ADD_ULEB128(cur_depth - dispatch.depth - 1);
++  }
++}
++
++static void gen_dispatch_switch(Stmt *stmt, int brk) {
++  Expr *value = stmt->switch_.value;
++  if (value->kind == EX_COMMA) {
++    gen_expr(value, false);
++    value = value->bop.rhs;
++  }
++  assert(is_const(value) || value->kind == EX_VAR);
++  Vector *cases = stmt->switch_.cases;
++  for (int i = 0; i < cases->len; ++i) {
++    Stmt *c = cases->data[i];
++    c->case_.block_index = dispatch_depth(c->case_.block_index);
++  }
++  gen_switch_dispatching(stmt, value, cases, dispatch_depth(brk));
++}
++
++int get_label_position(const GotoLabel *label) {
++  return VOIDP2INT(dispatch.pos->data[label->id]);
++}
++
++// longjmp to this function: take back the stack pointer, the value and the
++// label from env (see traverse_setjmp.c).
++static void gen_catch_longjmp(void) {
++  FuncExtra *extra = curfunc->extra;
++  Scope *top = curfunc->scopes->data[0];
++  uint32_t env = extra->jmp_env->local.vreg->prim.local_index;
++  ADD_CODE(OP_CATCH);
++  gen_tag_index(register_longjmp_tag());
++  ADD_CODE(OP_LOCAL_TEE);
++  ADD_ULEB128(env);
++  ADD_CODE(OP_I32_LOAD, 2, 0);
++  gen_lval(new_expr_variable(extra->jmp_frame->ident->ident, extra->jmp_frame->type, NULL, top));
++  ADD_CODE(OP_I32_NE,
++           OP_IF, WT_VOID,
++           OP_RETHROW, 1,
++           OP_END);
++  ADD_CODE(OP_LOCAL_GET);
++  ADD_ULEB128(env);
++  ADD_CODE(OP_I32_LOAD, 2, 4);
++  ADD_CODE(OP_LOCAL_SET);
++  ADD_ULEB128(extra->jmp_value->local.vreg->prim.local_index);
++  ADD_CODE(OP_LOCAL_GET);
++  ADD_ULEB128(env);
++  ADD_CODE(OP_I32_LOAD, 2, 8);
++  ADD_CODE(OP_LOCAL_SET);
++  ADD_ULEB128(extra->dispatch_pc->local.vreg->prim.local_index);
++  Expr *spvar = get_sp_var();
++  Expr *address = new_expr_bop(EX_ADD, &tySize, NULL,
++                               new_expr_variable(extra->jmp_env->ident->ident, &tySize, NULL, top),
++                               new_expr_fixlit(&tySize, NULL, 12));
++  gen_expr_stmt(new_expr_bop(EX_ASSIGN, &tyVoid, NULL, spvar,
++                             new_expr_unary(EX_DEREF, spvar->type, NULL,
++                                            new_expr_cast(ptrof(spvar->type), NULL, address))));
++  ADD_CODE(OP_BR, 1);  // The loop.
++}
++
++static void gen_dispatch(Function *func) {
++  Scope *bak_curscope = curscope;
++  dispatch.items = new_vector();
++  dispatch.switches = new_vector();
++  dispatch.pos = new_vector();
++  dispatch_new_label();  // Entry.
++  if (func->label_table != NULL) {
++    const Name *name;
++    GotoLabel *goto_label;
++    for (int it = 0; (it = table_iterate(func->label_table, it, &name, (void**)&goto_label)) != -1; )
++      goto_label->id = dispatch_new_label();
++  }
++  flatten_stmt(func->body_block);
++
++  Vector *items = dispatch.items;
++  int count = 0;
++  for (int i = 0; i < items->len; ++i) {
++    DispatchItem *item = items->data[i];
++    if (item->kind == DI_LABEL)
++      dispatch.pos->data[item->label] = INT2VOIDP(++count);
++  }
++  if (count != dispatch.pos->len - 1) {
++    parse_error(PE_NOFATAL, func->ident, "a label inside an expression is not supported");
++    return;
++  }
++
++  VarInfo *pc = ((FuncExtra*)func->extra)->dispatch_pc;
++  dispatch.depth = cur_depth;
++  dispatch.current = 0;
++  bool has_setjmp = ((FuncExtra*)func->extra)->setjmps != NULL;
++  ADD_CODE(OP_LOOP, WT_VOID);
++  ++cur_depth;
++  if (has_setjmp) {
++    ADD_CODE(OP_TRY, WT_VOID);
++    ++cur_depth;
++  }
++  dispatch.base = cur_depth;
++  for (int i = 0; i <= count; ++i) {
++    ADD_CODE(OP_BLOCK, WT_VOID);
++    ++cur_depth;
++  }
++  ADD_CODE(OP_LOCAL_GET);
++  ADD_ULEB128(pc->local.vreg->prim.local_index);
++  ADD_CODE(OP_BR_TABLE);
++  ADD_ULEB128(count);
++  for (int i = 0; i <= count; ++i)
++    ADD_ULEB128(i);
++  ADD_CODE(OP_END);
++  --cur_depth;
++
++  int save_break = break_depth, save_continue = continue_depth;
++  for (int i = 0; i < items->len; ++i) {
++    DispatchItem *item = items->data[i];
++    curscope = item->scope;
++    break_depth = item->break_depth;
++    continue_depth = item->continue_depth;
++    switch (item->kind) {
++    case DI_STMT:  gen_stmt(item->stmt, false); break;
++    case DI_EXPR:  gen_expr_stmt(item->expr); break;
++    case DI_LABEL:
++      ADD_CODE(OP_END);
++      --cur_depth;
++      ++dispatch.current;
++      break;
++    case DI_JUMP:  gen_dispatch_jump(item->label); break;
++    case DI_COND:
++      gen_cond(item->expr, item->tf, true);
++      if (VOIDP2INT(dispatch.pos->data[item->label]) > dispatch.current) {
++        ADD_CODE(OP_BR_IF);
++        ADD_ULEB128(dispatch_depth(item->label));
++      } else {
++        ADD_CODE(OP_IF, WT_VOID);
++        ++cur_depth;
++        gen_dispatch_jump(item->label);
++        ADD_CODE(OP_END);
++        --cur_depth;
++      }
++      break;
++    case DI_SWITCH:  gen_dispatch_switch(item->stmt, item->label); break;
++    }
++  }
++  break_depth = save_break;
++  continue_depth = save_continue;
++  curscope = bak_curscope;
++  if (has_setjmp) {
++    gen_catch_longjmp();
++    ADD_CODE(OP_END);
++    --cur_depth;
++  }
++  ADD_CODE(OP_END);
++  --cur_depth;
++  assert(cur_depth == dispatch.depth);
++}
++
+ int get_funparam_index(Function *func, const Name *name) {
+   const Vector *params = func->params;
+   for (int i = 0, param_count = params->len; i < param_count; ++i) {
+@@ -826,6 +1225,12 @@ static inline void gen_func_body(Function *func, Expr *bpvar, Expr *lspvar) {
+     ADD_CODE(OP_BLOCK, wt);
+     cur_depth += 1;
+   }
++  if (((FuncExtra*)func->extra)->dispatch_pc != NULL) {
++    gen_dispatch(func);
++    if (functype->func.ret->kind != TY_VOID)
++      ADD_CODE(OP_UNREACHABLE);
++    return;
++  }
+   gen_stmt(func->body_block, true);
+ 
+   {
+diff --git a/src/wcc/gen_wasm_expr.c b/src/wcc/gen_wasm_expr.c
+index bf1d1f4658..bd349dc653 100644
+--- a/src/wcc/gen_wasm_expr.c
++++ b/src/wcc/gen_wasm_expr.c
+@@ -75,6 +75,8 @@ void gen_store(const Type *type) {
+   }
+ }
+ 
++static void gen_cast_to(const Type *dst, Type *src);
++
+ static void gen_arith(enum ExprKind kind, const Type *type) {
+   assert(is_number(type) || ptr_or_array(type));
+   int index = 0;
+@@ -104,6 +106,14 @@ static void gen_arith(enum ExprKind kind, const Type *type) {
+   assert(EX_ADD <= kind && kind <= EX_RSHIFT);
+   assert(kOpTable[u][index][kind - EX_ADD] != OP_NOP);
+   ADD_CODE(kOpTable[u][index][kind - EX_ADD]);
++
++  // A value of a small type must fit in the type.
++  if (type->kind == TY_FIXNUM && type_size(type) < I32_SIZE) {
++    switch (kind) {
++    case EX_MOD: case EX_BITAND: case EX_BITOR: case EX_RSHIFT:  break;
++    default:  gen_cast_to(type, &tyInt); break;
++    }
++  }
+ }
+ 
+ static void gen_cast_to_i(const Type *dst, Type *src) {
+@@ -147,13 +157,16 @@ static void gen_cast_to_i(const Type *dst, Type *src) {
+   case TY_FLONUM:
+     {
+       static const unsigned char OpTable[][4] = {
+-        { OP_I32_TRUNC_F32_S, OP_I32_TRUNC_F64_S, OP_I64_TRUNC_F32_S, OP_I64_TRUNC_F64_S },
+-        { OP_I32_TRUNC_F32_U, OP_I32_TRUNC_F64_U, OP_I64_TRUNC_F32_U, OP_I64_TRUNC_F64_U },
++        // The forms with no trap (0xFC): i32.trunc_sat_f32_s, ...
++        { 0, 2, 4, 6 },
++        { 1, 3, 5, 7 },
+       };
+       int d = type_size(dst);
+       int index = (d > I32_SIZE ? 2 : 0) + (src->flonum.kind >= FL_DOUBLE ? 1 : 0);
+       bool du = is_unsigned(dst);
+-      ADD_CODE(OpTable[du][index]);
++      ADD_CODE(OP_0xFC, OpTable[du][index]);
++      if (d < I32_SIZE)
++        gen_cast_to_i(dst, &tyInt);
+     }
+     break;
+   default:  assert(!"Cast not handled"); break;
+diff --git a/src/wcc/traverse.c b/src/wcc/traverse.c
+index b3f40296b1..f5f997064e 100644
+--- a/src/wcc/traverse.c
++++ b/src/wcc/traverse.c
+@@ -549,7 +549,8 @@ static void traverse_switch(Stmt *stmt) {
+ }
+ 
+ static void traverse_case(Stmt *stmt) {
+-  if (branching_stmt->kind != ST_SWITCH)
++  if (branching_stmt->kind != ST_SWITCH &&
++      (curfunc == NULL || ((FuncExtra*)curfunc->extra)->dispatch_pc == NULL))
+     parse_error(PE_NOFATAL, stmt->token, "case/default inside branch not supported");
+   traverse_stmt(stmt->case_.stmt);
+ }
+@@ -706,7 +707,7 @@ static void traverse_stmt(Stmt *stmt) {
+   case ST_BREAK:  break;
+   case ST_CONTINUE:  break;
+   case ST_GOTO:  break;  // goto is handled after all labels are processed.
+-  case ST_LABEL:  assert(false); break;
++  case ST_LABEL:  traverse_stmt(stmt->label.stmt); break;  // With the dispatch loop.
+   case ST_VARDECL:  traverse_vardecl(stmt->vardecl); break;
+   case ST_ASM:  break;
+   }
+@@ -722,7 +723,7 @@ static void traverse_stmts(Vector *stmts) {
+   assert(stmts != NULL);
+   for (int i = 0, len = stmts->len; i < len; ++i) {
+     Stmt *stmt = stmts->data[i];
+-    if (stmt->kind == ST_LABEL) {
++    if (stmt->kind == ST_LABEL && ((FuncExtra*)curfunc->extra)->dispatch_pc == NULL) {
+       i = traverse_label(stmt, stmts, i);
+       len = stmts->len;
+       continue;
+@@ -788,6 +789,90 @@ static void traverse_gotos(Function *func) {
+   }
+ }
+ 
++// Whether `stmt' has a case of a switch that is outside of `stmt'.
++static bool has_free_case(Stmt *stmt, Stmt *top) {
++  if (stmt == NULL)
++    return false;
++  switch (stmt->kind) {
++  case ST_BLOCK:
++    for (int i = 0; i < stmt->block.stmts->len; ++i) {
++      if (has_free_case(stmt->block.stmts->data[i], top))
++        return true;
++    }
++    return false;
++  case ST_CASE:
++    return is_ancestor(top->parent, stmt->case_.swtch) != top ||
++           has_free_case(stmt->case_.stmt, top);
++  case ST_IF:
++    return has_free_case(stmt->if_.tblock, top) || has_free_case(stmt->if_.fblock, top);
++  case ST_SWITCH:  return has_free_case(stmt->switch_.body, top);
++  case ST_WHILE: case ST_DO_WHILE:  return has_free_case(stmt->while_.body, top);
++  case ST_FOR:  return has_free_case(stmt->for_.body, top);
++  case ST_LABEL:  return has_free_case(stmt->label.stmt, top);
++  default:  return false;
++  }
++}
++
++// WebAssembly has blocks and loops only. A goto to a label that follows an
++// ancestor of the goto is a branch out of a block (see
++// `enclose_stmts_for_label'). A function with another goto, or with a case
++// inside a loop of its switch, needs the dispatch loop (see `gen_dispatch').
++static bool need_dispatch(Function *func, Stmt *stmt) {
++  if (stmt == NULL)
++    return false;
++  switch (stmt->kind) {
++  case ST_BLOCK:
++    for (int i = 0; i < stmt->block.stmts->len; ++i) {
++      Stmt *s = stmt->block.stmts->data[i];
++      if (s != NULL && s->kind == ST_LABEL) {
++        for (int j = 0; j < i; ++j) {
++          Stmt *prev = stmt->block.stmts->data[j];
++          if (prev != NULL && has_free_case(prev, prev))
++            return true;
++        }
++      }
++      if (need_dispatch(func, s))
++        return true;
++    }
++    return false;
++  case ST_CASE:
++    for (Stmt *p = stmt->parent; p != NULL && p != stmt->case_.swtch; p = p->parent) {
++      if (p->kind != ST_CASE && p->kind != ST_BLOCK && p->kind != ST_LABEL)
++        return true;
++    }
++    return need_dispatch(func, stmt->case_.stmt);
++  case ST_IF:
++    return need_dispatch(func, stmt->if_.tblock) || need_dispatch(func, stmt->if_.fblock);
++  case ST_SWITCH:  return need_dispatch(func, stmt->switch_.body);
++  case ST_WHILE: case ST_DO_WHILE:  return need_dispatch(func, stmt->while_.body);
++  case ST_FOR:  return need_dispatch(func, stmt->for_.body);
++  case ST_LABEL:
++    return stmt->parent == NULL || stmt->parent->kind != ST_BLOCK ||
++           need_dispatch(func, stmt->label.stmt);
++  case ST_GOTO:
++    {
++      GotoLabel *goto_label = table_get(func->label_table, stmt->goto_.label->ident);
++      if (goto_label == NULL || goto_label->label_stmt == NULL)
++        return false;
++      Stmt *label = goto_label->label_stmt;
++      if (label->parent == NULL || label->parent->kind != ST_BLOCK)
++        return true;
++      Stmt *block = is_ancestor(label->parent, stmt);
++      if (block == NULL)
++        return true;
++      Vector *stmts = label->parent->block.stmts;
++      for (int i = 0; i < stmts->len; ++i) {
++        if (stmts->data[i] == block)
++          return block == label;
++        if (stmts->data[i] == label)
++          return true;
++      }
++      return true;
++    }
++  default:  return false;
++  }
++}
++
+ static void traverse_defun(Function *func) {
+   VarInfo *funcvi = scope_find(global_scope, func->ident->ident, NULL);
+   if (!(funcvi->storage & VS_USED) && is_function_omitted(funcvi, func->attributes))
+@@ -831,8 +916,12 @@ static void traverse_defun(Function *func) {
+ 
+   register_func_info(func->ident->ident, func, NULL, 0);
+   curfunc = func;
++  modify_ast_for_setjmp(&func->body_block);
++  if (extra->setjmps != NULL || need_dispatch(func, func->body_block))
++    extra->dispatch_pc = scope_add(func->scopes->data[0], alloc_dummy_ident(), &tySize, VS_USED);
+   traverse_stmt(func->body_block);
+-  traverse_gotos(func);
++  if (extra->dispatch_pc == NULL)
++    traverse_gotos(func);
+   curfunc = NULL;
+ 
+   // Static variables are traversed through global variables.
+@@ -893,7 +982,7 @@ static bool detect_compile_unit_sp(Function *func) {
+     return true;
+   FuncExtra *extra = func->extra;
+   assert(extra != NULL);
+-  if (extra->setjmp_count > 0)
++  if (extra->setjmps != NULL)
+     return true;
+   if (finfo->lspname != NULL)
+     return true;
+@@ -1186,27 +1275,26 @@ void traverse_ast(Vector *decls) {
+     traverse_decl(decl);
+   }
+ 
+-  compile_unit_flag |= detect_compile_unit_flags(decls);
+-
+-  add_builtins(compile_unit_flag);
+-
+-  // traverse_ast_for_setjmp();
+-  for (int i = 0, len = decls->len; i < len; ++i) {
+-    Declaration *decl = decls->data[i];
+-    if (decl->kind != DCL_DEFUN)
+-      continue;
+-    Function *func = decl->defun.func;
+-    VarInfo *funcvi = scope_find(global_scope, func->ident->ident, NULL);
+-    if (!(funcvi->storage & VS_USED) && is_function_omitted(funcvi, func->attributes))
++  // An alias is a symbol of this file, also when no code here uses it.
++  for (int i = 0; i < global_scope->vars->len; ++i) {
++    VarInfo *varinfo = global_scope->vars->data[i];
++    VarInfo *target = (VarInfo*)varinfo->global.alias;
++    if ((varinfo->storage & (VS_ENUM_MEMBER | VS_TYPEDEF)) || target == NULL)
+       continue;
+-    int count = ((FuncExtra*)func->extra)->setjmp_count;
+-    if (count > 0) {
+-      curfunc = func;
+-      modify_ast_for_setjmp(count);
+-      curfunc = NULL;
++    const Name *name = varinfo->ident->ident;
++    if (varinfo->type->kind == TY_FUNC) {
++      register_func_info(name, NULL, varinfo, FF_REFERRED);
++      register_func_info(target->ident->ident, NULL, target, FF_REFERRED);
++    } else {
++      if (get_gvar_info_from_name(name) == NULL)
++        register_gvar_info(name, varinfo)->flag |= GVF_UNRESOLVED;
+     }
+   }
+ 
++  compile_unit_flag |= detect_compile_unit_flags(decls);
++
++  add_builtins(compile_unit_flag);
++
+   assign_indirect_function_index();
+   assign_symbol_index();
+   assign_function_index(decls);
+diff --git a/src/wcc/wcc_builtin.c b/src/wcc/wcc_builtin.c
+index c93dea02c3..ec82582fcb 100644
+--- a/src/wcc/wcc_builtin.c
++++ b/src/wcc/wcc_builtin.c
+@@ -22,7 +22,7 @@
+ 
+ extern int cur_depth;
+ 
+-static TagInfo *register_longjmp_tag(void) {
++TagInfo *register_longjmp_tag(void) {
+   static const char kTagName[] = "__c_longjmp";
+   // Exception type: (jmp_buf *env)
+   Vector *params = new_vector();
+@@ -33,19 +33,53 @@ static TagInfo *register_longjmp_tag(void) {
+   return getsert_tag(name, typeindex);
+ }
+ 
++void gen_tag_index(TagInfo *ti) {
++  FuncExtra *extra = curfunc->extra;
++  RelocInfo *ri = calloc_or_die(sizeof(*ri));
++  ri->type = R_WASM_TAG_INDEX_LEB;
++  ri->offset = extra->code->len;
++  ri->addend = 0;
++  ri->index = ti->symbol_index;
++  vec_push(extra->reloc_code, ri);
++  ADD_VARUINT32(ti->index);
++}
++
++// setjmp(env): env[0] = the address of a variable of this function, env[2] =
++// the position of the label, env[3] = the stack pointer.  The value is 0.
+ static void gen_builtin_setjmp(Expr *expr, enum BuiltinFunctionPhase phase) {
++  FuncExtra *extra = curfunc->extra;
++  SetjmpInfo *info = NULL;
++  for (int i = 0; extra->setjmps != NULL && i < extra->setjmps->len; ++i) {
++    SetjmpInfo *p = extra->setjmps->data[i];
++    if (p->call == expr)
++      info = p;
++  }
+   if (phase == BFP_TRAVERSE) {
+-    FuncExtra *extra = curfunc->extra;
+-    assert(extra != NULL);
+-    ++extra->setjmp_count;
+-
+     register_longjmp_tag();
++    if (info == NULL)
++      parse_error(PE_NOFATAL, expr->token, "setjmp in the condition of a loop or in an expression of this form is not supported");
+     return;
+   }
++  if (info == NULL)
++    return;
+ 
+-  UNUSED(expr);
+-  // Handled by traverse.
+-  assert(!"Unexpected");
++  uint32_t env = extra->jmp_env->local.vreg->prim.local_index;
++  gen_expr(expr->funcall.args->data[0], true);
++  ADD_CODE(OP_LOCAL_TEE);
++  ADD_ULEB128(env);
++  gen_lval(new_expr_variable(extra->jmp_frame->ident->ident, extra->jmp_frame->type, NULL,
++                             curfunc->scopes->data[0]));
++  ADD_CODE(OP_I32_STORE, 2, 0);
++  ADD_CODE(OP_LOCAL_GET);
++  ADD_ULEB128(env);
++  ADD_CODE(OP_I32_CONST);
++  ADD_LEB128(get_label_position(info->label));
++  ADD_CODE(OP_I32_STORE, 2, 8);
++  ADD_CODE(OP_LOCAL_GET);
++  ADD_ULEB128(env);
++  gen_expr(get_sp_var(), true);
++  ADD_CODE(OP_I32_STORE, 2, 12);
++  ADD_CODE(OP_I32_CONST, 0);
+ }
+ 
+ static void gen_builtin_longjmp(Expr *expr, enum BuiltinFunctionPhase phase) {
+@@ -99,81 +133,7 @@ static void gen_builtin_longjmp(Expr *expr, enum BuiltinFunctionPhase phase) {
+   gen_expr(env, true);
+   TagInfo *ti = register_longjmp_tag();
+   ADD_CODE(OP_THROW);
+-  FuncExtra *extra = curfunc->extra;
+-  DataStorage *code = extra->code;
+-  RelocInfo *ri = calloc_or_die(sizeof(*ri));
+-  ri->type = R_WASM_TAG_INDEX_LEB;
+-  ri->offset = code->len;
+-  ri->addend = 0;
+-  ri->index = ti->symbol_index;
+-  vec_push(extra->reloc_code, ri);
+-
+-  ADD_VARUINT32(ti->index);
+-}
+-
+-static void gen_builtin_try_catch_longjmp(Expr *expr, enum BuiltinFunctionPhase phase) {
+-  if (phase != BFP_GEN)
+-    return;
+-
+-  assert(expr->kind == EX_FUNCALL);
+-  Vector *args = expr->funcall.args;
+-  if (args->len != 3)
+-    error("__builtin_try_catch_longjmp requires 3 arguments");
+-
+-  ADD_CODE(OP_BLOCK, WT_VOID); {
+-    ADD_CODE(OP_LOOP, WT_VOID); {
+-      cur_depth += 3;
+-      ADD_CODE(OP_TRY, WT_VOID); {
+-        Expr *try_block_expr = args->data[2];
+-        assert(try_block_expr->kind == EX_BLOCK);
+-        gen_stmt(try_block_expr->block, false);
+-        ADD_CODE(OP_BR, 2);
+-      }
+-      ADD_CODE(OP_CATCH); {
+-        TagInfo *ti = register_longjmp_tag();
+-        FuncExtra *extra = curfunc->extra;
+-        DataStorage *code = extra->code;
+-        RelocInfo *ri = calloc_or_die(sizeof(*ri));
+-        ri->type = R_WASM_TAG_INDEX_LEB;
+-        ri->offset = code->len;
+-        ri->addend = 0;
+-        ri->index = ti->symbol_index;
+-        vec_push(extra->reloc_code, ri);
+-
+-        ADD_VARUINT32(ti->index);
+-
+-        // Assume env has no side effect.
+-        Expr *env = args->data[0];
+-        gen_expr(env, true);
+-        ADD_CODE(OP_I32_NE,
+-                 OP_IF, WT_VOID,
+-                 OP_RETHROW, 1,
+-                 OP_END);
+-        Expr *var = args->data[1];
+-        assert(var != NULL && var->kind == EX_VAR);
+-
+-        const VarInfo *varinfo = scope_find(var->var.scope, var->var.name, NULL);
+-        if (!(varinfo->storage & VS_REF_TAKEN) && !is_global_datasec_var(varinfo, var->var.scope)) {
+-          gen_expr(env, true);
+-          ADD_CODE(OP_I32_LOAD, 2, 4);
+-          gen_set_to_var(var);
+-        } else {
+-          gen_lval(var);
+-          gen_expr(env, true);
+-          ADD_CODE(OP_I32_LOAD, 2, 4);
+-          gen_store(var->type);
+-        }
+-
+-        // Restore stack pointer: sp = *env;
+-        const Token *token = expr->token;
+-        Expr *spvar = get_sp_var();
+-        gen_expr(new_expr_bop(EX_ASSIGN, &tyVoid, token, spvar,
+-                              new_expr_unary(EX_DEREF, spvar->type, token, env)), false);
+-      } ADD_CODE(OP_END);
+-      ADD_CODE(OP_BR, 0);  // loop.
+-      cur_depth -= 3;
+-    } ADD_CODE(OP_END);
+-  } ADD_CODE(OP_END);
++  gen_tag_index(ti);
+ }
+ 
+ static Expr *proc_builtin_expect(const Token *ident) {
+@@ -520,7 +480,92 @@ static void gen_builtin_wasm_memory_grow(Expr *expr, enum BuiltinFunctionPhase p
+   }
+ }
+ 
++// Functions that are one instruction. types: the result and the parameters:
++// d = double, f = float, p = void*, i = int, z = size_t, v = void.
++static const struct {
++  const char *name;
++  const char *types;
++  unsigned char code[4];
++  int len;
++} kOpBuiltins[] = {
++  {"__builtin_fabs", "dd", {0x99}, 1},
++  {"__builtin_ceil", "dd", {0x9b}, 1},
++  {"__builtin_floor", "dd", {0x9c}, 1},
++  {"__builtin_trunc", "dd", {0x9d}, 1},
++  {"__builtin_nearbyint", "dd", {0x9e}, 1},
++  {"__builtin_rint", "dd", {0x9e}, 1},
++  {"__builtin_roundeven", "dd", {0x9e}, 1},
++  {"__builtin_sqrt", "dd", {0x9f}, 1},
++  {"__builtin_copysign", "ddd", {0xa6}, 1},
++  {"__builtin_wasm_min_f64", "ddd", {0xa4}, 1},
++  {"__builtin_wasm_max_f64", "ddd", {0xa5}, 1},
++  {"__builtin_fabsl", "dd", {0x99}, 1},
++  {"__builtin_ceill", "dd", {0x9b}, 1},
++  {"__builtin_floorl", "dd", {0x9c}, 1},
++  {"__builtin_truncl", "dd", {0x9d}, 1},
++  {"__builtin_nearbyintl", "dd", {0x9e}, 1},
++  {"__builtin_rintl", "dd", {0x9e}, 1},
++  {"__builtin_sqrtl", "dd", {0x9f}, 1},
++  {"__builtin_copysignl", "ddd", {0xa6}, 1},
++  {"__builtin_fabsf", "ff", {0x8b}, 1},
++  {"__builtin_ceilf", "ff", {0x8d}, 1},
++  {"__builtin_floorf", "ff", {0x8e}, 1},
++  {"__builtin_truncf", "ff", {0x8f}, 1},
++  {"__builtin_nearbyintf", "ff", {0x90}, 1},
++  {"__builtin_rintf", "ff", {0x90}, 1},
++  {"__builtin_roundevenf", "ff", {0x90}, 1},
++  {"__builtin_sqrtf", "ff", {0x91}, 1},
++  {"__builtin_copysignf", "fff", {0x98}, 1},
++  {"__builtin_wasm_min_f32", "fff", {0x96}, 1},
++  {"__builtin_wasm_max_f32", "fff", {0x97}, 1},
++  {"__builtin_trap", "v", {OP_UNREACHABLE}, 1},
++  {"__builtin_unreachable", "v", {OP_UNREACHABLE}, 1},
++  {"__wcc_memory_copy", "vppz", {OP_0xFC, OPFC_MEMORY_COPY, 0, 0}, 4},
++  {"__wcc_memory_fill", "vpiz", {OP_0xFC, OPFC_MEMORY_FILL, 0}, 3},
++};
++
++static Type *op_builtin_type(char c) {
++  switch (c) {
++  case 'd': return &tyDouble;
++  case 'f': return &tyFloat;
++  case 'p': return &tyVoidPtr;
++  case 'i': return &tyInt;
++  case 'z': return &tySize;
++  default: return &tyVoid;
++  }
++}
++
++static void gen_op_builtin(Expr *expr, enum BuiltinFunctionPhase phase) {
++  if (phase != BFP_GEN)
++    return;
++  assert(expr->kind == EX_FUNCALL);
++  Expr *func = expr->funcall.func;
++  assert(func->kind == EX_VAR);
++  for (int i = 0; i < (int)ARRAY_SIZE(kOpBuiltins); ++i) {
++    if (!equal_name(func->var.name, alloc_cname(kOpBuiltins[i].name)))
++      continue;
++    Vector *args = expr->funcall.args;
++    for (int j = 0; j < args->len; ++j)
++      gen_expr(args->data[j], true);
++    for (int j = 0; j < kOpBuiltins[i].len; ++j)
++      ADD_CODE(kOpBuiltins[i].code[j]);
++    return;
++  }
++  assert(false);
++}
++
+ void install_builtins(void) {
++  for (int i = 0; i < (int)ARRAY_SIZE(kOpBuiltins); ++i) {
++    static BuiltinFunctionProc p_op = &gen_op_builtin;
++    const char *types = kOpBuiltins[i].types;
++    Vector *params = new_vector();
++    for (const char *p = types + 1; *p != '\0'; ++p)
++      vec_push(params, op_builtin_type(*p));
++    add_builtin_function(kOpBuiltins[i].name, new_func_type(op_builtin_type(types[0]), params, false),
++                         &p_op, true);
++  }
++
++
+   static BuiltinExprProc p_function_name = &proc_builtin_function_name;
+   add_builtin_expr_ident("__FUNCTION__", &p_function_name);
+   add_builtin_expr_ident("__func__", &p_function_name);
+@@ -646,14 +691,4 @@ void install_builtins(void) {
+     Type *type = new_func_type(rettype, params, false);
+     add_builtin_function("__builtin_longjmp", type, &p_longjmp, true);
+   }
+-  {
+-    static BuiltinFunctionProc p_try_catch_longjmp = &gen_builtin_try_catch_longjmp;
+-    Type *rettype = &tyInt;
+-    Vector *params = new_vector();
+-    vec_push(params, &tyVoidPtr);  // jmpbuf
+-    vec_push(params, &tyInt);      // r
+-    vec_push(params, &tyVoid);     // try_block_expr
+-    Type *type = new_func_type(rettype, params, false);
+-    add_builtin_function("__builtin_try_catch_longjmp", type, &p_try_catch_longjmp, true);
+-  }
+ }

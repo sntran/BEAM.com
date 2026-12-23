@@ -128,6 +128,22 @@ beam.com contains it; a custom build with TINYCC=0 does not have it)
   program: libtcc1.c and atomic.S have the GNU GPL with an exception for
   the link, and lib-arm64.c has a permission for each use.
 
+xcc, a commit of its branch main (the C compiler of the C code of NIFs
+for the edge, lib/beam_com/priv/cc/wcc; only beam.com contains it; a
+custom build with XCC=0 does not have it)
+  Copyright 2024 tyfkda.
+  MIT License (licenses/xcc.txt).
+  The commit is XCC_COMMIT of scripts/xcc_pins.sh, and the changes are the
+  files of patches/xcc and c_src/wcc.
+  https://github.com/tyfkda/xcc
+  The zip of the compiler has the headers erl_nif.h of Erlang/OTP, as
+  above, and the headers and the library of wasi-libc wasi-sdk-32: Apache
+  License 2.0 with LLVM exceptions (licenses/llvm.txt), with parts of musl
+  (MIT License, licenses/musl.txt), of cloudlibc (BSD License,
+  licenses/cloudlibc.txt) and of dlmalloc (public domain). A library that
+  the compiler makes contains parts of wasi-libc.
+  https://github.com/WebAssembly/wasi-libc
+
 GNU Make 4.4.1 with the changes of Cosmopolitan (the make of the C code
 of NIFs, lib/beam_com/priv/cc/make; only beam.com contains it; a custom
 build with TINYCC=0 does not have it)

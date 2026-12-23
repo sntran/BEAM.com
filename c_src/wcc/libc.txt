@@ -1,0 +1,55 @@
+# The files of wasi-libc in the C library of wcc (scripts/xcc.sh), of its
+# CMakeLists.txt for wasip1 with one thread and no complex numbers:
+#   DIR *          each C file of the folder
+#   DIR ! A B      each C file, but not A.c and B.c
+#   DIR A B        only A.c and B.c
+dlmalloc/src dlmalloc
+libc-bottom-half/clocks *
+libc-bottom-half/cloudlibc/src/libc/dirent *
+libc-bottom-half/cloudlibc/src/libc/errno *
+libc-bottom-half/cloudlibc/src/libc/fcntl *
+libc-bottom-half/cloudlibc/src/libc/poll *
+libc-bottom-half/cloudlibc/src/libc/sched *
+libc-bottom-half/cloudlibc/src/libc/stdio *
+libc-bottom-half/cloudlibc/src/libc/stdlib *
+libc-bottom-half/cloudlibc/src/libc/sys/ioctl *
+libc-bottom-half/cloudlibc/src/libc/sys/select *
+libc-bottom-half/cloudlibc/src/libc/sys/socket *
+libc-bottom-half/cloudlibc/src/libc/sys/stat *
+libc-bottom-half/cloudlibc/src/libc/sys/time *
+libc-bottom-half/cloudlibc/src/libc/sys/uio *
+libc-bottom-half/cloudlibc/src/libc/time *
+libc-bottom-half/cloudlibc/src/libc/unistd *
+libc-bottom-half/getpid *
+libc-bottom-half/mman *
+libc-bottom-half/signal *
+libc-bottom-half/sources ! accept bind complex-builtins connect descriptor_table file file_utils getsockpeername listen netdb recv send shutdown socket sockets_utils sockopt tcp udp wasip2 wasip2_stdio wasip3 wasip3_block_on wasip3_stdio
+libc-bottom-half/sources/math *
+libc-top-half/musl/src/conf *
+libc-top-half/musl/src/ctype *
+libc-top-half/musl/src/dirent alphasort versionsort
+libc-top-half/musl/src/env ! __environ __libc_start_main __reset_tls secure_getenv
+libc-top-half/musl/src/errno strerror
+libc-top-half/musl/src/exit ! _Exit abort abort_lock
+libc-top-half/musl/src/fcntl creat
+libc-top-half/musl/src/fenv ! __flt_rounds
+libc-top-half/musl/src/internal defsysinfo floatscan intscan libc shgetc
+libc-top-half/musl/src/legacy getpagesize
+libc-top-half/musl/src/locale ! bind_textdomain_codeset dcngettext textdomain
+libc-top-half/musl/src/math ! __fpclassify __fpclassifyf __fpclassifyl __signbit __signbitf __signbitl ceil ceilf copysign copysignf fabs fabsf floor floorf fmax fmaxf fmin fminf nearbyint nearbyintf rint rintf sqrt sqrtf trunc truncf
+libc-top-half/musl/src/misc a64l basename dirname ffs ffsl ffsll fmtmsg getdomainname gethostid getopt getopt_long getsubopt nftw realpath uname
+libc-top-half/musl/src/multibyte *
+libc-top-half/musl/src/network htonl htons in6addr_any in6addr_loopback inet_addr inet_aton inet_legacy inet_ntoa inet_ntop inet_pton ntohl ntohs
+libc-top-half/musl/src/prng *
+libc-top-half/musl/src/regex *
+libc-top-half/musl/src/search *
+libc-top-half/musl/src/signal psignal
+libc-top-half/musl/src/stat futimesat
+libc-top-half/musl/src/stdio ! __lockfile flockfile ftrylockfile funlockfile gets pclose popen remove rename tempnam tmpfile tmpnam
+libc-top-half/musl/src/stdlib *
+libc-top-half/musl/src/string *
+libc-top-half/musl/src/thread/common *
+libc-top-half/musl/src/thread/single-threaded *
+libc-top-half/musl/src/time ! __map_file clock clock_getcpuclockid clock_getres clock_gettime clock_nanosleep clock_settime gettimeofday nanosleep time timer_create timer_delete timer_getoverrun timer_gettime timer_settime times utime
+libc-top-half/musl/src/unistd gethostname posix_close
+libc-top-half/sources *

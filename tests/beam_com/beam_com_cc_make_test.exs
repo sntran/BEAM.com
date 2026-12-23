@@ -255,6 +255,7 @@ defmodule BeamComCcMakeTest do
       "priv/arm.so" => elf.(3, 183),
       "priv/program.so" => elf.(2, 62),
       "priv/mac.so" => <<0xFEEDFACF::32-little>>,
+      "priv/edge.so" => <<0, "asm", 1::32-little>>,
       "priv/a.txt" => elf.(3, 62)
     })
 
@@ -266,6 +267,7 @@ defmodule BeamComCcMakeTest do
 
     assert [~c"a", ~c"sub/b"] == names.(~c"x86_64")
     assert [~c"arm"] == names.(~c"aarch64")
+    assert [~c"edge"] == names.(~c"wasm32")
   end
 
   describe "replace/2" do
