@@ -85,14 +85,14 @@ a report to rustler.
 
 ## fine and lazy_html (`patches/fine/`, `patches/lazy_html/`)
 
-The build of BEAM.com does not use them. They are for users who build
-lazy_html as a NIF library in WebAssembly ([`docs/NIFS.md`](../docs/NIFS.md),
-"C++"), and for a report to fine.
+`scripts/lazy_html.sh` uses them, for the NIF libraries in WebAssembly of
+lazy_html (`priv/edge/nifs/`, for the edge; [`docs/NIFS.md`](../docs/NIFS.md),
+"C++"). They are also for a report to fine.
 
 | Patch | File | What it does | Items |
 |---|---|---|---|
 | `fine/0001-no-exceptions.patch` | `c_include/fine.hpp` | With `FINE_NO_EXCEPTIONS`, fine raises a pending error when the NIF function returns, with no C++ exception. | F1 |
-| `lazy_html/0001-no-exceptions.patch` | `c_src/lazy_html.cpp` | Each `throw` returns the pending error of fine. | F1 |
+| `lazy_html/VERSION/0001-no-exceptions.patch` (0.1.16, 0.1.17) | `c_src/lazy_html.cpp` | Each `throw` returns the pending error of fine. | F1 |
 
 ## WAMR (`patches/wamr/`)
 

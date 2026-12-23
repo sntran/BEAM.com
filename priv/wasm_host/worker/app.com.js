@@ -134,7 +134,21 @@ async function entryData(span, base, e, unzip = inflate) {
 }
 
 const EDGE = '.wasm/';
-const inRelease = (name) => name.startsWith('lib/') || name.startsWith('releases/') || name.startsWith(EDGE);
+
+// A file of lib/APP-VSN/priv for a CPU: a NIF library or a library of
+// Linux, macOS or Windows (NAME.so, NAME.so.N, NAME.dylib, NAME.dll), a
+// native NIF object, an AOT file, or a file of the build of a platform of
+// a precompiled NIF (a folder beam_com-PLATFORM). The runtime runs only
+// the .wasm file of a NIF library and no code of a CPU, so the release
+// has none of them (native_file/1 of beam_com_wasm has the same rule).
+const NATIVE = /\.(so(\.[0-9]+)*|dylib|dll|x86_64\.o|aarch64\.o|x86_64\.aot|aarch64\.aot)$/;
+export function native(name) {
+  const parts = name.split('/');
+  if (parts[0] !== 'lib' || parts[2] !== 'priv' || parts.length < 4) return false;
+  return NATIVE.test(parts[parts.length - 1]) || parts.slice(3, -1).some((d) => d.startsWith('beam_com-'));
+}
+
+const inRelease = (name) => (name.startsWith('lib/') && !native(name)) || name.startsWith('releases/') || name.startsWith(EDGE);
 
 export async function appRelease(read, size, options = {}) {
   const { meta, files } = await appFiles(read, size, { ...options, statics: false });

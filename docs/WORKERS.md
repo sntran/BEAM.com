@@ -78,7 +78,7 @@ the WebAssembly runtime. The native run never reads `.wasm/`.
 | The other entries | The modules in the place of NIFs (exqlite, wasm), `etc/cacerts.pem` of `--cacerts`, and the files of a Mix release that the native file changes. |
 
 The runtime reads `lib/` and `releases/` of the zip, with the files of
-`.wasm/` in their place (`app-com.js` of the npm package):
+`.wasm/` in their place (`app.com.js` of the npm package):
 
 - It reads three parts of the file: the end, the central directory, and
   the span of the release. The edge part is at the end of that span. So a
@@ -103,7 +103,7 @@ sure that each `.beam` of the release is a module after one gunzip at
 most.
 
 The identity of a runtime is the SHA-256 of the output of `sha256sum
-app-com.js beam.mjs beam.wasm worker.js`. The npm package has it as the
+app.com.js beam.mjs beam.wasm worker.js`. The npm package has it as the
 module `runtime-id.js`, and `.wasm/.release.json` of a native file holds
 the identity of the runtime of the build. A host gives
 the identity of its runtime to the loader, and does not calculate a hash
@@ -187,7 +187,7 @@ made the file:
   [`tests/host/boot_app_com.mjs`](../tests/host/boot_app_com.mjs).
 
 The host makes no copy of the release. The files of the VM are views of
-the bytes of `app.com` (`appFiles` of `app-com.js`): the zip stores each
+the bytes of `app.com` (`appFiles` of `app.com.js`): the zip stores each
 `.beam` file as a gzip file, which ERTS loads. A Worker holds the file as
 a Data module, and it counts in the 128 MB of an isolate. The native
 part of the file (about 25 MB for ERTS of x86_64 and aarch64) stays in
@@ -354,7 +354,7 @@ INPUT -o DIR --target wasm32` is a site with its own copy of the runtime,
 so it needs no CDN (see "A static site for any app").
 
 The npm package `beam.com` has the runtime (`beam.wasm`, `worker.js`,
-`app-com.js` and `runtime-id.js`), the Node.js host, and `npx beam.com`.
+`app.com.js` and `runtime-id.js`), the Node.js host, and `npx beam.com`.
 The package does not hold `beam.com`: `npx beam.com` downloads the file
 of the GitHub release of the same version at its first run, and checks
 its SHA-256. `package.json` is at the root of this repository.
@@ -591,6 +591,12 @@ Object. Migrations run at the boot.
 Caution: D1 and the storage of a Durable Object do not let SQL control a
 transaction. `BEGIN`, `COMMIT` and `ROLLBACK` are accepted, but each
 statement commits alone, and a rollback does not undo.
+
+A text parameter that is not UTF-8 goes to the host as a BLOB, because a
+string of JavaScript cannot hold its bytes. The same bytes come back, and
+a search with them finds the row. But `typeof()` gives `blob`, and a
+`STRICT` table refuses it in a `TEXT` column. SQL that is not UTF-8 gives
+an error.
 
 ## Snapshots
 
@@ -1349,7 +1355,7 @@ gets `release.bin` with one request, so each static host can serve it.
 | `404.html` | The page of GitHub Pages for a path with no file. It sends a link to a page of the app to `index.html`. |
 | `worker.js` | `worker.js` with the imports of `browser/`, because a module Web Worker has no import map. |
 | `browser.js`, `browser/`, `beam.mjs`, `beam.wasm` | The runtime. |
-| `app-com.js`, `runtime-id.js` | The reader of a native `app.com`, for a page that starts `main.js` with the option `app`. |
+| `app.com.js`, `runtime-id.js` | The reader of a native `app.com`, for a page that starts `main.js` with the option `app`. |
 | `app/static.json`, `app/...` | The files of `priv/static` of the app. The site serves them, not the VM. A file that the release has only as `PATH.gz` becomes `PATH`. |
 | `licenses/` | The license texts of the software in `beam.wasm`. |
 | `.nojekyll` | GitHub Pages runs no Jekyll ("Deploy from a branch"). |

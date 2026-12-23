@@ -2852,6 +2852,40 @@ promise `sendfd` and `recvmsg` under `recvfd`. Under `--allow-net`
 without `--allow-run`, these calls of the NIF thus give `eperm`
 (`docs/SANDBOX.md`). This is not a fault.
 
+### C80. `readdir()` stops the program for a directory with large offsets
+
+**Status:** open in 4.0.2-patched.9 (`libc/stdio/dirstream.c`), FreeBSD
+and NetBSD.
+
+**Symptom.** On FreeBSD 15.1 with ZFS,
+`file:list_dir("/etc/ssl/certs")` stopped the VM (`SIGILL`):
+
+```
+libc/stdio/dirstream.c:462: unassert(seeky <= INT_MAX) failed
+```
+
+The directory has 120 names. Another directory with 3,000 names gave no
+error. A NIF library that reads the root certificates of the system
+(rustls, in explorer) stopped the VM in the same way.
+
+**Cause.** `readdir_unix()` calls `lseek(fd, 0, SEEK_CUR)` before each
+`getdents()` on FreeBSD and NetBSD, and it keeps the offset in the high
+32 bits of the position for `telldir()`. It thus asserts that the offset
+is `INT_MAX` or less. An offset of a directory of ZFS is a value of the
+file system, not a count of bytes, and it can be larger.
+
+**Workaround in BEAM.com.** The emulator is linked with
+`-Wl,--wrap=lseek` (`DIR_WRAPS` of `scripts/steps.sh`).
+`__wrap_lseek()` of `c_src/cosmo/beam_com.c` gives `INT_MAX` for a larger
+offset of a directory on these systems. Only `telldir()` and `seekdir()`
+use the value, and the emulator does not call them.
+`tests/programs/list_dir_check.erl` lists the directories of the
+certificates and a directory with 3,000 files.
+
+**Possible upstream fix.** Keep the offset of the kernel in a field of
+its own, and give `telldir()` the index of a saved position, as the libc
+of FreeBSD does.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
@@ -3719,6 +3753,39 @@ gives one warning: `encode_ioctl_bvalue` is not used.
 the name.
 
 **Possible upstream fix.** The same.
+
+### O32. `init` waits for itself when a program stops the system in its start
+
+**Status:** OTP 29.1.2 (`lib/kernel/src/error_handler.erl` and
+`erts/preloaded/src/init.erl`). Seen on Linux with beam.com, and
+a test of CI stopped in the same way on NetBSD and macOS. Not tested with
+a usual build of Erlang/OTP.
+
+**Cause.** In interactive mode, the VM can wait for ever after
+`init:stop/0`. An application that calls `init:stop/0` (`System.stop/0` of
+Elixir) in its start shows it. Approximately 45 % of the runs of a small
+Mix release with `RELEASE_MODE=interactive` do not end.
+
+1. `init` gets `{stop, Reason}` while the boot process runs, and stops
+   the kernel processes.
+2. The boot process sends `{BootPid, progress, started}` to `init`. The
+   loop of the stop does not know this message, so `init` writes "init
+   got unexpected" to the log.
+3. The log needs a module that is not loaded: `io_lib_pretty`, or a
+   module of the Logger of Elixir. The code server has already stopped.
+4. `error_handler` then calls `init:ensure_loaded/1`, in the process
+   `init`. `init` sends itself a message and waits for its own reply.
+
+`SIGTERM` does not end the VM in this state. In the embedded mode
+of a usual release, all modules are loaded, so step 4 does not occur.
+
+**Workaround in BEAM.com.** `patches/otp/0012-init-stop-in-boot.patch`:
+in the process `init`, `error_handler` gives the error `undef`. The logger
+catches it, and the stop goes on. The test is
+`tests/programs/stop_check.erl`.
+
+**Possible upstream fix.** The same, and a clause for
+`{BootPid, progress, _}` in `shutdown_loop/4` of `init`.
 
 ## Emscripten
 
@@ -4791,7 +4858,7 @@ macOS and Windows).
 
 ### F1. A C++ NIF with exceptions does not build for wasm32-wasi
 
-**Status:** fine 0.2.0 and lazy_html 0.1.16, Zig 0.17.1. (fine 0.1.6
+**Status:** fine 0.2.0 and lazy_html 0.1.17, Zig 0.17.1. (fine 0.1.6
 and lazy_html 0.1.13 with Zig 0.17 and wasi-sdk 27 before.)
 
 **Symptom.** The link of a NIF library that throws (fine throws for
@@ -4801,7 +4868,7 @@ only in its classic interpreter, not in the fast interpreter or the AOT
 code that BEAM.com uses.
 
 **Workaround in BEAM.com.** [`patches/fine/0001-no-exceptions.patch`](../patches/fine/0001-no-exceptions.patch)
-and [`patches/lazy_html/0001-no-exceptions.patch`](../patches/lazy_html/0001-no-exceptions.patch):
+and [`patches/lazy_html/0.1.17/0001-no-exceptions.patch`](../patches/lazy_html/0.1.17/0001-no-exceptions.patch):
 with `-fno-exceptions -DFINE_NO_EXCEPTIONS`, an error is pending, the
 NIF function returns, and the wrapper of fine raises it
 ([`NIFS.md`](NIFS.md), "C++").

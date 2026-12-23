@@ -440,7 +440,7 @@ The other modules of the package:
 
 | Import | What |
 |---|---|
-| `beam.com/app-com` | The reader of an `app.com`, for any host: `appRelease(read, size, { runtime })`. |
+| `beam.com/app.com` | The reader of an `app.com`, for any host: `appRelease(read, size, { runtime })`. `beam.com/app-com` is the same module, for the code of 0.1.0-rc.8 and before. |
 | `beam.com/runtime-id` | The identity of this runtime, for `appRelease`. |
 | `beam.com/worker` | The runtime (`worker.js` of Cloudflare Workers). |
 | `beam.com/beam.wasm` | The VM: ERTS built for WebAssembly. |
@@ -503,8 +503,8 @@ the Erlang shell in your browser is at
 
 CI runs the tests on each system. See
 [`docs/PLATFORMS.md`](docs/PLATFORMS.md) for the details and the known
-limits. The main limits: a native NIF works only when it is linked into
-`beam.com` (another NIF can be a `.wasm` file: see
+limits. The main limits: a package with a NIF needs a precompiled NIF
+library, because `beam.com` has no compiler of C or Rust (see
 [`docs/NIFS.md`](docs/NIFS.md)), and Hex packages are the only
 dependencies of a build (no git dependencies).
 

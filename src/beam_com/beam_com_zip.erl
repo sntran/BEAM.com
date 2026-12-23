@@ -196,7 +196,7 @@ gzip(_) -> false.
 
 %% A .beam file becomes a gzip file (ERTS loads a gzip .beam file), and
 %% gzip/1 then stores it. The WebAssembly runtime uses the stored bytes of
-%% the zip with no copy (app-com.js of wasm_host). The code of kernel and
+%% the zip with no copy (app.com.js of wasm_host). The code of kernel and
 %% stdlib stays as it is (stored/1).
 gzip_beam(Name, Content) ->
     case binary:longest_common_suffix([Name, <<".beam">>]) =:= 5

@@ -357,6 +357,23 @@ jobs:
             ccache-cosmocc-${{ env.COSMOCC_VERSION }}-otp-${{ env.OTP_VERSION }}-
             ccache-cosmocc-${{ env.COSMOCC_VERSION }}-otp-
 
+      # clang and ld64.lld build the helper dylib of macOS for the NIF
+      # dylibs that dyld loads on Apple silicon (scripts/enif_dylib.sh).
+      # Without them, the build leaves the helper out.
+      - name: Install clang and lld
+        if: env.REUSE != '1' && env.REFUSED == ''
+        run: |
+          for try in 1 2; do
+            sudo timeout 120 apt-get update -q &&
+              sudo timeout 600 apt-get install -y -q -o Acquire::Retries=3 --no-install-recommends \
+                clang lld &&
+              break
+            echo "Try $try to install clang and lld failed."
+            [ "$try" = 2 ] && exit 1
+            sleep 10
+          done
+          command -v ld64.lld || ls /usr/bin/ld64.lld*
+
       - name: Install meson
         if: env.REUSE != '1' && env.REFUSED == '' && contains(env.EXTRA_NIFS, 'vix')
         run: |

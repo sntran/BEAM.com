@@ -638,11 +638,13 @@ defmodule BeamComTest do
       end
     end
 
-    # The NIF files of priv/nifs of this repository: lazy_html in
-    # WebAssembly. A program assembled from parts adds its native objects.
+    # This repository has no NIF files (priv/nifs). A release has the
+    # native NIF objects of HEX_FILE_NIFS, and a program assembled from
+    # parts adds its own: the step test of scripts/steps.sh checks them.
+    # beam.com has no lazy_html.
     test "the packages with NIF files in the zip" do
       {:ok, text} = output([~c"--version"])
-      assert text =~ ~r/^  NIF files   : .*lazy_html-0\.1\.16/m
+      refute text =~ "lazy_html"
     end
 
     test "--version with arguments" do

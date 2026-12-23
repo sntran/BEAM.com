@@ -20,9 +20,9 @@
 %%     functions of the two versions can be different).
 %%   - A package with NIF files in beam.com: the directory
 %%     priv/nifs/APP-VSN of beam_com holds files of the priv directory of
-%%     the package. They are a NIF library in WebAssembly (lazy_html,
-%%     scripts/lazy_html.sh), or native NIF objects (LIB.x86_64.o and
-%%     LIB.aarch64.o, a program assembled from parts, docs/NIFS.md). make
+%%     the package. They are a NIF library in WebAssembly, or native NIF
+%%     objects (LIB.x86_64.o and LIB.aarch64.o: picosat_elixir, or a
+%%     program assembled from parts, docs/NIFS.md). make
 %%     copies the files into the priv directory of the package, and
 %%     load_nif/2 then loads them. Of another version: an error. The
 %%     list of these packages comes from the directory, so a program
@@ -125,7 +125,7 @@ run(Args, App, Nifs, #{cwd := Cwd} = Env) ->
 %% makes the priv directory of a dep in the build path a link to the
 %% priv directory of its source (deps/APP/priv), and a write there
 %% changes the dep. Such a package gets an error, and no file changes.
-%% The Hex packages of today (lazy_html, vix) have no priv directory.
+%% The Hex package of today (picosat_elixir) has no priv directory.
 file_nif(Args, App, Vsns, #{app_path := AppPath, cwd := Cwd, priv := Priv}) ->
     Vsn = case dep_version(Cwd) of
               Other when is_list(Other) ->

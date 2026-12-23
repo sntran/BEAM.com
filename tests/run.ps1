@@ -296,6 +296,12 @@ if ((Test-Path (Join-Path $Dir "win_arm64_check.com")) -or (Skip "win_arm64_chec
     Check "win_arm64_check.com" "hello from the $half half on Windows@@all checks passed" @("one", "two words")
 }
 Check "beam.com" "cpu of the process=$cpu @@all checks passed" $vm
+# The registers x18 and tpidr_el0 on Windows on ARM64, for the loader of
+# the precompiled NIF libraries of Linux (tests/programs/win_arm64/regs.c).
+# The probe writes its answers to the log.
+if ($arm64 -and ((Test-Path (Join-Path $Dir "win_arm64_regs.com")) -or (Skip "win_arm64_regs.com: not in $Dir"))) {
+    Check "win_arm64_regs.com" '(?m)^regs: done' @()
+}
 if ($arm64) {
     # BEAM_COM_NATIVE=0: the x86_64 half, under the emulation of Windows.
     $env:BEAM_COM_NATIVE = "0"
@@ -375,6 +381,9 @@ if (Test-Path "examples") {
         Check "script_check.b.com" '(?m)^schedulers 1$' @("info")
         Remove-Item Env:ERL_FLAGS
     }
+    # init:stop/0, and then a message that init does not know
+    # (patches/otp/0012-init-stop-in-boot.patch).
+    Check "beam.com" '(?m)^stop_check: ok' @("tests/programs/stop_check.erl")
     # The peer module of OTP: the program starts its own file in erl mode
     # as a port program (posix_spawn(), C16 of docs/UPSTREAM.md), then the
     # exit status of a port program, os:cmd/1 with the sh of Git, findstr
@@ -407,6 +416,84 @@ if (Test-Path "examples") {
     # The socket NIF (C79, O31): TCP, UDP, the select messages, options,
     # and gen_tcp and gen_udp with {inet_backend, socket}.
     Check "beam.com" '(?m)^socket_check: open and close: ok@@(?m)^socket_check: tcp: connect, send and recv: ok@@(?m)^socket_check: nowait: the select messages of accept and recv: ok@@(?m)^socket_check: udp: sendto and recvfrom: ok@@(?m)^socket_check: msg: sendmsg and recvmsg: ok@@(?m)^socket_check: msg: the control message of recvttl: ok@@(?m)^socket_check: msg: sendmsg with a control message, .*: ok@@(?m)^socket_check: options: each value reads back: ok@@(?m)^socket_check: options: type: ok@@(?m)^socket_check: gen_tcp with inet_backend socket: ok@@(?m)^socket_check: gen_udp with inet_backend socket: ok@@(?m)^socket_check: ok' @("tests/programs/socket_check.erl")
+    # A precompiled NIF library from Hex (beam_com_nif_so.c): the builds
+    # of rusty_csv 0.5.0 for musl and glibc, for the CPU of the process.
+    # On arm64, the stubs of the loader keep x18 (the TEB). The program
+    # skips the build for macOS on each Windows.
+    foreach ($abi in @("musl", "gnu")) {
+        Check "beam.com" '(?m)^so_check: compile and load in [0-9]+ ms: ok@@(?m)^so_check: parse_string_parallel, 200000 rows: ok@@(?m)^so_check: 50 processes at a time: ok@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", $abi, (Join-Path $Dir "so-$abi")) -Net
+    }
+    Check "beam.com" '(?m)^so_check: darwin: .*: skip@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", "darwin", (Join-Path $Dir "so-darwin"))
+    # A precompiled NIF library of Rust that names much of the std of Rust
+    # for glibc: ex_keccak 0.7.8 for the CPU of the process.
+    Check "beam.com" '(?m)^keccak_check: Keccak-256 of two inputs: ok@@(?m)^keccak_check: 50 processes at a time: ok@@(?m)^keccak_check: ok' @("tests/programs/keccak_check.erl", "--", (Join-Path $Dir "keccak")) -Net
+    # A precompiled NIF of C from Hex: the build of exqlite 0.44.0
+    # (SQLite) for glibc and the CPU, with the shims of the C library.
+    Check "beam.com" '(?m)^exqlite_check: compile and load in [0-9]+ ms: ok@@(?m)^exqlite_check: two connections of a file and its lock: ok@@(?m)^exqlite_check: the WAL mode: ok@@(?m)^exqlite_check: 50 processes at a time: ok@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "linux", (Join-Path $Dir "exqlite-linux")) -Net
+    Check "beam.com" '(?m)^exqlite_check: darwin: .*: skip@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "darwin", (Join-Path $Dir "exqlite-darwin"))
+    # A Mix project with eight packages that have a NIF
+    # (tests/programs/nif_deps_check), with no custom build: the linked
+    # NIFs, the native NIF objects of picosat_elixir, and the precompiled
+    # NIF libraries of Linux of vix, rusty_csv and ex_pdfium.
+    $script:Limit = 600
+    Check "beam.com" '(?m)^nif_deps_check: esqlite: ok@@(?m)^nif_deps_check: exqlite: ok@@(?m)^nif_deps_check: bcrypt_elixir: ok@@(?m)^nif_deps_check: argon2_elixir: ok@@(?m)^nif_deps_check: picosat_elixir: ok@@(?m)^nif_deps_check: vix: ok@@(?m)^nif_deps_check: rusty_csv: ok@@(?m)^nif_deps_check: ex_pdfium: ok@@(?m)^nif_deps_check: 8 of 8 work' @("tests/programs/nif_deps_check") -Net
+    # The program of -o of the same project, made once on Linux for x86_64
+    # in the job build (build.yml), with the precompiled NIFs of each
+    # platform.
+    $script:Limit = 300
+    if ((Test-Path (Join-Path $Dir "nif_deps_check.com")) -or (Skip "nif_deps_check.com: not in $Dir")) {
+        Check "nif_deps_check.com" '(?m)^nif_deps_check: esqlite: ok@@(?m)^nif_deps_check: exqlite: ok@@(?m)^nif_deps_check: bcrypt_elixir: ok@@(?m)^nif_deps_check: argon2_elixir: ok@@(?m)^nif_deps_check: picosat_elixir: ok@@(?m)^nif_deps_check: vix: ok@@(?m)^nif_deps_check: rusty_csv: ok@@(?m)^nif_deps_check: ex_pdfium: ok@@(?m)^nif_deps_check: 8 of 8 work' @()
+    }
+    # A Mix project that Mix itself builds (config/runtime.exs), with
+    # tiktoken (which needs the package rustler), ex_ratatui and esqlite.
+    # No pattern for the line "Mix gets the deps" (see tests/run.sh).
+    $script:Limit = 600
+    Check "beam.com" '(?m)^nif_release_check: tiktoken: ok@@(?m)^nif_release_check: esqlite: ok@@(?m)^nif_release_check: ex_ratatui: ok' @("tests/programs/nif_release_check") -Net
+    Remove-Item "tests/programs/nif_release_check/_build", "tests/programs/nif_release_check/deps" -Recurse -Force -ErrorAction SilentlyContinue
+    # A Mix project with 17 popular packages that have a precompiled NIF
+    # (tests/programs/nif_top_check), and the program of -o of it from
+    # the job build. The program shows the line of each package, and then
+    # the count. wasmex runs with the epoll of the loader
+    # (c_src/cosmo/beam_com_nif_epoll.c), and on x64 explorer runs with the
+    # stubs for its thread-local data (docs/NIFS.md).
+    $top = '(?m)^nif_top_check: explorer: ok@@(?m)^nif_top_check: wasmex: ok@@(?m)^nif_top_check: 17 of 17 work'
+    $script:Limit = 1200
+    # An HTTPS request of the NIF library of explorer also works: the
+    # loader gives it the root certificates of Windows.
+    Check "beam.com" ($top + '@@(?m)^nif_top_check: explorer over HTTPS: ok') @("tests/programs/nif_top_check") -Net
+    if ((Test-Path (Join-Path $Dir "nif_top_check.com")) -or (Skip "nif_top_check.com: not in $Dir")) {
+        Check "nif_top_check.com" $top @()
+    }
+    $script:Limit = 120
+    # A small NIF library of Linux (tests/cosmo/so_probe.c, from build.yml)
+    # for the CPU of the process: on arm64, the stubs keep x18 (the TEB).
+    $soProbe = if ($arm64) { "so_probe.so" } else { "so_probe_x86_64.so" }
+    if ((Test-Path (Join-Path $Dir $soProbe)) -or (Skip "${soProbe}: not in $Dir")) {
+        Check "beam.com" '(?m)^so_probe_check: 1000 calls of the program: ok@@(?m)^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok@@(?m)^so_probe_check: qsort of 10000 integers: ok@@(?m)^so_probe_check: 1000 resources and their destructors: ok@@(?m)^so_probe_check: 1000 calls through enif_schedule_nif: ok@@(?m)^so_probe_check: 8 threads of enif_thread_create: ok@@(?m)^so_probe_check: setjmp and longjmp of the library, 3 forms: ok@@(?m)^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok@@(?m)^so_probe_check: nftw of 3 files and 2 folders: ok@@(?m)^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok@@(?m)^so_probe_check: 2 libraries in the folder of the NIF: ok@@(?m)^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok@@(?m)^so_probe_check: raw system calls of Linux \(31\): ok@@(?m)^so_probe_check: raw system calls of Linux for files \(524287\): ok@@(?m)^so_probe_check: epoll and eventfd of Linux \(9\): ok@@(?m)^so_probe_check: raw system calls of epoll and eventfd \(9\): ok@@(?m)^so_probe_check: more of epoll and eventfd \(4095\): ok@@(?m)^so_probe_check: 64 mappings of 4 GB with PROT_NONE \(127\): ok@@(?m)^so_probe_check: the network functions of Linux \(4095\): ok@@(?m)^so_probe_check: the root certificates of Windows: ok@@(?m)^so_probe_check: the settings of a terminal \(1\): ok@@(?m)^so_probe_check: handlers of SIGSEGV and SIGILL, and new code \(7\): ok@@(?m)^so_probe_check: a library that is not in the folder: an error that names it: ok@@(?m)^so_probe_check: the initial exec model of thread-local data: ok@@(?m)^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]+ frames: ok@@(?m)^so_probe_check: 50 processes at a time: ok@@(?m)^so_probe_check: ok' @("tests/programs/so_probe_check.erl", "--", $Dir)
+    }
+    # A NIF library of Linux in C++ with the libstdc++.so.6 of GCC in its
+    # folder (tests/cosmo/cxx_probe.cc, from build.yml), for the CPU of the
+    # process, and alone, with the libstdc++.so.6 of beam.com.
+    $cxxProbe = if ($arm64) { "cxx_probe-aarch64" } else { "cxx_probe-x86_64" }
+    if ((Test-Path (Join-Path $Dir $cxxProbe)) -or (Skip "${cxxProbe}: not in $Dir")) {
+        Check "beam.com" '(?m)^cxx_check: load with libstdc\+\+\.so\.6 of its folder: ok@@(?m)^cxx_check: 18 parts of libstdc\+\+: ok@@(?m)^cxx_check: 20 processes at a time: ok@@(?m)^cxx_check: ok' @("tests/programs/cxx_check.erl", "--", $Dir)
+        Check "beam.com" '(?m)^cxx_check: load with the libstdc\+\+\.so\.6 of beam\.com: ok@@(?m)^cxx_check: 18 parts of libstdc\+\+: ok@@(?m)^cxx_check: 20 processes at a time: ok@@(?m)^cxx_check: ok' @("tests/programs/cxx_check.erl", "--", "bundled", $Dir)
+    }
+    if ($arm64) {
+        # BEAM_COM_NATIVE=0: the x86_64 half, under the emulation of
+        # Windows, loads the x86_64 files of Linux (docs/NIFS.md).
+        $env:BEAM_COM_NATIVE = "0"
+        Check "beam.com" '(?m)^so_check: compile and load in [0-9]+ ms: ok@@(?m)^so_check: 50 processes at a time: ok@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", "gnu", (Join-Path $Dir "so-x64-gnu")) -Net
+        Check "beam.com" '(?m)^exqlite_check: compile and load in [0-9]+ ms: ok@@(?m)^exqlite_check: the WAL mode: ok@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "linux", (Join-Path $Dir "exqlite-x64")) -Net
+        if (Test-Path (Join-Path $Dir "so_probe_x86_64.so")) {
+            Check "beam.com" '(?m)^so_probe_check: setjmp and longjmp of the library, 3 forms: ok@@(?m)^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok@@(?m)^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok@@(?m)^so_probe_check: 2 libraries in the folder of the NIF: ok@@(?m)^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok@@(?m)^so_probe_check: raw system calls of Linux \(31\): ok@@(?m)^so_probe_check: raw system calls of Linux for files \(524287\): ok@@(?m)^so_probe_check: epoll and eventfd of Linux \(9\): ok@@(?m)^so_probe_check: raw system calls of epoll and eventfd \(9\): ok@@(?m)^so_probe_check: more of epoll and eventfd \(4095\): ok@@(?m)^so_probe_check: 64 mappings of 4 GB with PROT_NONE \(127\): ok@@(?m)^so_probe_check: the network functions of Linux \(4095\): ok@@(?m)^so_probe_check: the root certificates of Windows: ok@@(?m)^so_probe_check: the settings of a terminal \(1\): ok@@(?m)^so_probe_check: handlers of SIGSEGV and SIGILL, and new code \(7\): ok@@(?m)^so_probe_check: a library that is not in the folder: an error that names it: ok@@(?m)^so_probe_check: the initial exec model of thread-local data: ok@@(?m)^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]+ frames: ok@@(?m)^so_probe_check: ok' @("tests/programs/so_probe_check.erl", "--", $Dir)
+        }
+        if (Test-Path (Join-Path $Dir "cxx_probe-x86_64")) {
+            Check "beam.com" '(?m)^cxx_check: load with libstdc\+\+\.so\.6 of its folder: ok@@(?m)^cxx_check: 18 parts of libstdc\+\+: ok@@(?m)^cxx_check: 20 processes at a time: ok@@(?m)^cxx_check: ok' @("tests/programs/cxx_check.erl", "--", $Dir)
+            Check "beam.com" '(?m)^cxx_check: load with the libstdc\+\+\.so\.6 of beam\.com: ok@@(?m)^cxx_check: 18 parts of libstdc\+\+: ok@@(?m)^cxx_check: 20 processes at a time: ok@@(?m)^cxx_check: ok' @("tests/programs/cxx_check.erl", "--", "bundled", $Dir)
+        }
+        Remove-Item Env:BEAM_COM_NATIVE
+    }
     # 100 timers of 1 ms take less than 800 ms, not 1.5 s (C67).
     Check "beam.com" '(?m)^timer_check: 100 calls of timer:sleep\(1\) in [0-9]+ ms: ok@@(?m)^timer_check: 100 waits of receive after 1 in [0-9]+ ms: ok@@(?m)^timer_check: ok' @("tests/programs/timer_check.erl", "--", "800")
     # The removal of a directory with a file fails at once (C68).

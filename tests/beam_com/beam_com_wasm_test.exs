@@ -331,7 +331,7 @@ defmodule BeamComWasmTest do
     for d <- [priv, runtime], do: :ok = :filelib.ensure_path(d)
 
     for f <- [
-          ~c"app-com.js",
+          ~c"app.com.js",
           ~c"durable.js",
           ~c"global.js",
           ~c"durable-global.js",
@@ -393,14 +393,14 @@ defmodule BeamComWasmTest do
     assert "text" == get.(~c"licenses/otp/MIT.txt", plain)
     # The files of Deno and of a web page, next to worker.js, and the
     # reader of a native app.com (BEAM_APP of Deno).
-    assert "app-com.js" == get.(~c"app-com.js", plain)
+    assert "app.com.js" == get.(~c"app.com.js", plain)
     # The identity of the runtime, as a module (runtime_id_test_).
     id = :beam_com_wasm.runtime_id(plain)
 
     assert id ==
              :beam_com_wasm.runtime_id(
                [{~c"worker.js", worker_js}] ++
-                 for(f <- ~w(app-com.js beam.mjs beam.wasm)c, do: {f, f})
+                 for(f <- ~w(app.com.js beam.mjs beam.wasm)c, do: {f, f})
              )
 
     assert get.(~c"runtime-id.js", plain) =~ "\nexport default '#{id}';\n"
@@ -533,7 +533,7 @@ defmodule BeamComWasmTest do
         {~c"browser/none.js", "none.js"},
         {~c"beam.mjs", "beam.mjs"},
         {~c"beam.wasm", "beam.wasm"},
-        {~c"app-com.js", "app-com.js"},
+        {~c"app.com.js", "app.com.js"},
         {~c"runtime-id.js", "runtime-id.js"},
         {~c"licenses/NOTICE", "notice"},
         {~c"wrangler.jsonc", "{}"},
@@ -566,7 +566,7 @@ defmodule BeamComWasmTest do
                  ~c"browser.js",
                  ~c"browser/none.js",
                  ~c"beam.mjs",
-                 ~c"app-com.js",
+                 ~c"app.com.js",
                  ~c"runtime-id.js",
                  ~c"licenses/NOTICE",
                  ~c"app/static.json",
@@ -761,21 +761,90 @@ defmodule BeamComWasmTest do
     end
   end
 
-  test "without_aot/1 removes the AOT files of NIF libraries, and keeps the .wasm files" do
+  # The runtime runs no code of a CPU: release.bin has no native NIF
+  # library, object, AOT file, or build of a platform (a folder
+  # beam_com-PLATFORM of a program of -o).
+  test "without_native/1 removes the native files of priv, and keeps the .wasm files" do
     keep = [
       {~c"lib/my_nif-1.0.0/priv/my_nif.wasm", "wasm"},
       {~c"lib/my_nif-1.0.0/ebin/my_nif.beam", "beam"},
-      {~c"lib/other-1.0.0/data.x86_64.aot", "not in priv"}
+      {~c"lib/my_nif-1.0.0/priv/data.json", "data"},
+      {~c"lib/my_nif-1.0.0/priv/beam_com-x86_64-linux", "a file, not a folder"},
+      {~c"lib/my_nif-1.0.0/priv/libso.txt", "text"},
+      {~c"lib/other-1.0.0/data.x86_64.aot", "not in priv"},
+      {~c"releases/1.0.0/start.boot", "boot"}
     ]
 
     files =
       keep ++
         [
           {~c"lib/my_nif-1.0.0/priv/my_nif.x86_64.aot", "x86_64"},
-          {~c"lib/my_nif-1.0.0/priv/sub/my_nif.aarch64.aot", "aarch64"}
+          {~c"lib/my_nif-1.0.0/priv/sub/my_nif.aarch64.aot", "aarch64"},
+          {~c"lib/vix-0.44.0/priv/vix.so", "elf"},
+          {~c"lib/vix-0.44.0/priv/precompiled_libvips/lib/libvips-cpp.so.8.18.7", "elf"},
+          {~c"lib/vix-0.44.0/priv/beam_com-aarch64-darwin/precompiled_libvips/lib/x.dylib",
+           "macho"},
+          {~c"lib/vix-0.44.0/priv/beam_com-aarch64-linux/data.txt", "a build"},
+          {~c"lib/picosat_elixir-0.2.3/priv/picosat_nif.x86_64.o", "object"},
+          {~c"lib/picosat_elixir-0.2.3/priv/picosat_nif.aarch64.o", "object"},
+          {~c"lib/win-1.0.0/priv/native/win.dll", "pe"}
         ]
 
-    assert keep == :beam_com_wasm.without_aot(files)
+    assert keep == :beam_com_wasm.without_native(files)
+  end
+
+  # The NIF libraries in WebAssembly of beam.com (priv/edge/nifs) for the
+  # edge part of a program: lazy_html.
+  describe "with_nifs/2" do
+    @lazy ~c"lib/lazy_html-0.1.16"
+
+    for vsn <- ["0.1.16", "0.1.17"] do
+      test "lazy_html #{vsn} gets its file, and the other files stay" do
+        dir = ~c"lib/lazy_html-#{unquote(vsn)}"
+
+        files = [
+          {dir ++ ~c"/ebin/lazy_html.app", "app"},
+          {dir ++ ~c"/priv/liblazy_html.so", "elf"},
+          {~c"lib/other-1.0.0/ebin/other.app", "app"}
+        ]
+
+        assert [{name, data}] = :beam_com_wasm.with_nifs(files, false) -- files
+        assert name == dir ++ ~c"/priv/liblazy_html.wasm"
+        assert is_binary(:beam_com_wasm.nif_module(data))
+
+        path = "priv/edge/nifs/lazy_html-#{unquote(vsn)}/liblazy_html.wasm"
+        assert data == File.read!(Path.join([__DIR__, "..", "..", path]))
+      end
+    end
+
+    test "a program with no such package, and a package with its own .wasm file" do
+      for files <- [
+            [{~c"lib/other-1.0.0/ebin/other.app", "app"}],
+            [
+              {@lazy ++ ~c"/ebin/lazy_html.app", "app"},
+              {@lazy ++ ~c"/priv/liblazy_html.wasm", "own"}
+            ]
+          ] do
+        assert files == :beam_com_wasm.with_nifs(files, false)
+      end
+    end
+
+    test "another version gives a warning and no file" do
+      files = [{~c"lib/lazy_html-0.1.15/ebin/lazy_html.app", "app"}]
+
+      warning =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert files == :beam_com_wasm.with_nifs(files, false)
+        end)
+
+      assert warning =~
+               "lazy_html 0.1.15 has no NIF at the edge: use version 0.1.16 or 0.1.17"
+
+      assert "" ==
+               ExUnit.CaptureIO.capture_io(:stderr, fn ->
+                 assert files == :beam_com_wasm.with_nifs(files, true)
+               end)
+    end
   end
 
   describe "NIF libraries in WebAssembly for Workers" do
@@ -869,12 +938,12 @@ defmodule BeamComWasmTest do
   # The edge part of a native app.com (beam_com_build): the files of View
   # that the runtime changes or adds, under .wasm/.
   # The identity of a runtime is the SHA-256 of the output of
-  # "sha256sum app-com.js beam.mjs beam.wasm worker.js": a person can
+  # "sha256sum app.com.js beam.mjs beam.wasm worker.js": a person can
   # calculate it again with the shell. Each file here holds its own name.
   test "runtime_id_test_" do
-    files = for f <- ~w(worker.js beam.wasm app-com.js beam.mjs)c, do: {f, List.to_string(f)}
+    files = for f <- ~w(worker.js beam.wasm app.com.js beam.mjs)c, do: {f, List.to_string(f)}
 
-    assert "8202813e4be300cab28f6919fed813c06bb603967052a5e3cfc04fdaff402afe" ==
+    assert "e7330b831136fc52f4ab252e2c00a2d9605a4ce361d52ca18f04307d3438549d" ==
              :beam_com_wasm.runtime_id(files)
 
     # A change of each file is another runtime.
@@ -903,7 +972,7 @@ defmodule BeamComWasmTest do
       :ok = :filelib.ensure_path(:filename.join(host, ~c"worker"))
       :ok = :filelib.ensure_path(:filename.join(host, ~c"runtime"))
       :ok = :file.write_file(:filename.join([host, ~c"worker", ~c"worker.js"]), "worker")
-      :ok = :file.write_file(:filename.join([host, ~c"worker", ~c"app-com.js"]), "reader")
+      :ok = :file.write_file(:filename.join([host, ~c"worker", ~c"app.com.js"]), "reader")
       :ok = :file.write_file(:filename.join([host, ~c"runtime", ~c"beam.wasm"]), "runtime")
       :ok = :file.write_file(:filename.join([host, ~c"runtime", ~c"beam.mjs"]), "loader")
       mod = :"Elixir.Exqlite.Sqlite3NIF"
@@ -959,7 +1028,7 @@ defmodule BeamComWasmTest do
       assert meta["runtime"] ==
                :beam_com_wasm.runtime_id([
                  {~c"worker.js", "worker"},
-                 {~c"app-com.js", "reader"},
+                 {~c"app.com.js", "reader"},
                  {~c"beam.mjs", "loader"},
                  {~c"beam.wasm", "runtime"}
                ])

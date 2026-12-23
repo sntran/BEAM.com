@@ -70,9 +70,9 @@ argon2_elixir 5.0.0 (its NIF, for phx.gen.auth --hashing-lib argon2)
   Samuel Neves, under CC0 1.0 or the Apache License 2.0.
   https://github.com/riverrun/argon2_elixir
 
-lazy_html 0.1.16, fine 0.2.0 and lexbor (the NIF library in WebAssembly
-of lazy_html in lib/beam_com/priv/nifs; only a program with lazy_html
-0.1.16 contains it)
+lazy_html 0.1.16 and 0.1.17, fine 0.2.0 and lexbor (the NIF libraries in
+WebAssembly of lazy_html in lib/beam_com/priv/edge/nifs; only the edge
+part of a program with one of these versions contains one)
   lazy_html and fine: Apache License 2.0 (LICENSE).
   https://github.com/dashbitco/lazy_html https://github.com/elixir-nx/fine
   lexbor: Copyright 2018-2020 Alexander Borisov. Apache License 2.0
@@ -88,6 +88,27 @@ The Public Suffix List (lib/beam_com/priv/public_suffix_list.dat, for
 the warning of --allow-net=*.DOMAIN; only beam.com contains it)
   Mozilla Public License 2.0 (licenses/mpl-2.0.txt).
   https://publicsuffix.org
+
+The C++ runtime of GCC 16.2.0, libstdc++ (nif/x86_64/libstdc++.so.6
+and nif/aarch64/libstdc++.so.6, for the precompiled NIFs of C++ for
+Linux; a program keeps it only when it has such a NIF; a custom build
+with LIBSTDCXX=0 does not have it)
+  Copyright Free Software Foundation, Inc.
+  GNU General Public License 3.0 (licenses/gpl-3.0.txt) with the GCC
+  Runtime Library Exception 3.1 (licenses/gcc-exception-3.1.txt).
+  The files are the libraries of the Ubuntu packages
+  libstdc++6-amd64-cross and libstdc++6-arm64-cross, version
+  16.2.0-8ubuntu1cross1, without changes. Their source is the Ubuntu
+  source package gcc-16-cross 16ubuntu2, which builds the source
+  package gcc-16 16.2.0-8ubuntu1. Each GitHub release of BEAM.com with
+  this libstdc++ has the files of these source packages as assets:
+  gcc-16_16.2.0-8ubuntu1.dsc, gcc-16_16.2.0.orig.tar.gz,
+  gcc-16_16.2.0-8ubuntu1.debian.tar.xz, gcc-16-cross_16ubuntu2.dsc and
+  gcc-16-cross_16ubuntu2.tar.xz.
+  https://github.com/sntran/BEAM.com/releases
+  https://launchpad.net/ubuntu/+source/gcc-16-cross/16ubuntu2
+  https://launchpad.net/ubuntu/+source/gcc-16/16.2.0-8ubuntu1
+  https://gcc.gnu.org
 
 The WebAssembly runtime (beam.wasm and beam.mjs in the zip, for
 --target wasm32)

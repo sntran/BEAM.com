@@ -20,7 +20,7 @@ trap 'rm -rf "$BUILD"' EXIT
 sh "$BEAM_COM" "$HERE" -o "$BUILD/out" --target wasm32
 rm -f "$HERE/rebar.lock"
 mkdir -p "$OUT"
-rm -f "$OUT/app.com" "$OUT/app-com.js" "$OUT/runtime-id.js"
+rm -f "$OUT/app.com" "$OUT/app.com.js" "$OUT/runtime-id.js"
 cd "$BUILD/out/page"
 cp -R release.bin browser browser.js worker.js beam.mjs beam.wasm licenses "$OUT/"
 sed 's/^<html lang="en">$/<html lang="en" data-beam="page">/' "$HERE/priv/index.html" > "$OUT/index.html"

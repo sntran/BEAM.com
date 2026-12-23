@@ -12,7 +12,7 @@
 -export([start/2, stop/1, main/1, init/1, extract/1, env/1, epipe/2]).
 
 -ifdef(TEST).
--export([extract/2, watch/2]).
+-export([extract/2, watch/2, platform/0, platform_file/2]).
 -endif.
 
 %% The exit status of a program whose standard output has no reader, as
@@ -132,13 +132,19 @@ extract(Entries) ->
 %% a tool that reads a data file) cannot read /zip. The builder lists
 %% the applications whose priv has an executable file, or that
 %% --extract-priv names, as {App, Vsn, Hash, Executables}. The files are
-%% copied once to CACHE/priv/HASH/APP-VSN/priv (read-only; executable
-%% where they were), and the code path of App points there, so that
-%% code:priv_dir(App) is that directory. The code stays in /zip: the
-%% ebin/ of /zip stays in the code path, after the empty one.
+%% copied once to CACHE/priv/HASH/PLATFORM/APP-VSN/priv (read-only;
+%% executable where they were), and the code path of App points there,
+%% so that code:priv_dir(App) is that directory. The code stays in /zip:
+%% the ebin/ of /zip stays in the code path, after the empty one.
+%%
+%% A program of -o has the precompiled NIFs of each platform: the build
+%% of a platform is in a folder beam_com-PLATFORM beside the NIF
+%% (beam_com_rustler:platforms/1). The copy has only the folders of this
+%% system (platform/0), and the loader of beam.com takes the NIF there
+%% first (c_src/cosmo/beam_com_nif.c).
 extract({App, Vsn, Hash, Executables}, Cache) ->
     Name = atom_to_list(App) ++ "-" ++ Vsn,
-    Dir = filename:join([Cache, "priv", Hash, Name]),
+    Dir = filename:join([Cache, "priv", Hash, platform(), Name]),
     Priv = filename:join(Dir, "priv"),
     ZipEbin = code:lib_dir(App) ++ "/ebin",
     From = filename:join(code:lib_dir(App), "priv"),
@@ -157,7 +163,9 @@ copy(From, Dir, Executables) ->
     Tmp = Dir ++ ".tmp." ++ os:getpid(),
     TmpPriv = filename:join(Tmp, "priv"),
     ok = filelib:ensure_path(TmpPriv),
-    Files = [F || F <- filelib:wildcard("**", From), filelib:is_regular(filename:join(From, F))],
+    Platform = platform(),
+    Files = [F || F <- filelib:wildcard("**", From), filelib:is_regular(filename:join(From, F)),
+                  platform_file(F, Platform)],
     [begin
          Target = filename:join(TmpPriv, F),
          ok = filelib:ensure_dir(Target),
@@ -180,6 +188,24 @@ copy(From, Dir, Executables) ->
             _ = file:del_dir_r(Tmp),
             ok
     end.
+
+%% The platform of the precompiled NIFs that this system loads, as the
+%% loader of beam.com finds it (bcn_platform() of
+%% c_src/cosmo/beam_com_nif.c): aarch64-darwin on Apple silicon,
+%% aarch64-linux on another system on aarch64 (Linux, Windows), and
+%% x86_64-linux on each system on x86_64.
+platform() ->
+    case {erlang:system_info(system_architecture), os:type()} of
+        {"aarch64" ++ _, {unix, darwin}} -> "aarch64-darwin";
+        {"aarch64" ++ _, _} -> "aarch64-linux";
+        _ -> "x86_64-linux"
+    end.
+
+%% False for a file in the folder of the build of another platform.
+platform_file(File, Platform) ->
+    lists:all(fun("beam_com-" ++ P) -> P =:= Platform;
+                 (_) -> true
+              end, tl(lists:reverse(filename:split(File)))).
 
 cache_dir() ->
     case os:getenv("BEAM_COM_CACHE") of

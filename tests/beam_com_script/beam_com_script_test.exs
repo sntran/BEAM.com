@@ -28,6 +28,14 @@ defmodule BeamComScriptTest do
       :ok = :filelib.ensure_path(:filename.join([lib, ~c"priv", ~c"sub"]))
       :ok = :file.write_file(:filename.join([lib, ~c"priv", ~c"run.sh"]), "#!/bin/sh\necho run\n")
       :ok = :file.write_file(:filename.join([lib, ~c"priv", ~c"sub", ~c"data.txt"]), "data")
+
+      # The builds of a precompiled NIF in a program of -o.
+      for p <- [~c"x86_64-linux", ~c"aarch64-linux", ~c"aarch64-darwin"] do
+        file = :filename.join([lib, ~c"priv", ~c"native", ~c"beam_com-" ++ p, ~c"libn.so"])
+        :ok = :filelib.ensure_dir(file)
+        :ok = :file.write_file(file, p)
+      end
+
       true = :code.add_pathz(ebin)
 
       on_exit(fn ->
@@ -44,8 +52,18 @@ defmodule BeamComScriptTest do
       cache = :filename.join(dir, ~c"cache")
       zip_ebin = :code.lib_dir(:xapp) ++ ~c"/ebin"
       :ok = :beam_com_script.extract({:xapp, ~c"1.2", ~c"abc", [~c"run.sh"]}, cache)
-      priv = :filename.join([cache, ~c"priv", ~c"abc", ~c"xapp-1.2", ~c"priv"])
+      platform = :beam_com_script.platform()
+      priv = :filename.join([cache, ~c"priv", ~c"abc", platform, ~c"xapp-1.2", ~c"priv"])
       assert priv == :code.priv_dir(:xapp)
+
+      # Only the build of this platform.
+      assert [~c"beam_com-" ++ platform] ==
+               :filelib.wildcard(~c"beam_com-*", :filename.join(priv, ~c"native"))
+
+      assert {:ok, :erlang.list_to_binary(platform)} ==
+               :file.read_file(
+                 :filename.join([priv, ~c"native", ~c"beam_com-" ++ platform, ~c"libn.so"])
+               )
 
       assert {:ok, "#!/bin/sh\necho run\n"} ==
                :file.read_file(:filename.join(priv, ~c"run.sh"))
@@ -64,7 +82,11 @@ defmodule BeamComScriptTest do
       # The original ebin stays in the code path (for the code).
       assert zip_ebin in :code.get_path()
       # No temporary directory is left.
-      assert [] == :filelib.wildcard(:filename.join([cache, ~c"priv", ~c"abc", ~c"*.tmp.*"]))
+      assert [] ==
+               :filelib.wildcard(
+                 :filename.join([cache, ~c"priv", ~c"abc", platform, ~c"*.tmp.*"])
+               )
+
       # A second start uses the copy: a change to the source is not seen.
       :ok = :file.write_file(:filename.join([zip_ebin, ~c"..", ~c"priv", ~c"run.sh"]), "changed")
       :ok = :beam_com_script.extract({:xapp, ~c"1.2", ~c"abc", [~c"run.sh"]}, cache)
@@ -89,8 +111,26 @@ defmodule BeamComScriptTest do
           else: System.delete_env("BEAM_COM_CACHE")
       end
 
-      assert :filename.join([cache, ~c"priv", ~c"def", ~c"xapp-1.2", ~c"priv"]) ==
+      assert :filename.join([
+               cache,
+               ~c"priv",
+               ~c"def",
+               :beam_com_script.platform(),
+               ~c"xapp-1.2",
+               ~c"priv"
+             ]) ==
                :code.priv_dir(:xapp)
+    end
+
+    test "platform_file/2: only the folders beam_com-PLATFORM of other platforms are out" do
+      f = &:beam_com_script.platform_file(&1, ~c"aarch64-linux")
+      assert f.(~c"native/libn.so")
+      assert f.(~c"native/beam_com-aarch64-linux/libn.so")
+      assert f.(~c"beam_com-aarch64-linux/precompiled_libvips/lib/libvips.so.42")
+      refute f.(~c"native/beam_com-x86_64-linux/libn.so")
+      refute f.(~c"beam_com-aarch64-darwin/precompiled_libvips/lib/libvips.42.dylib")
+      # A file with the name of a folder stays.
+      assert f.(~c"beam_com-x86_64-linux")
     end
   end
 

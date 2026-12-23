@@ -12,6 +12,7 @@
  * are. */
 #include <cosmo.h>
 #include <errno.h>
+#include <libc/dce.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
@@ -27,22 +28,29 @@
 #include <unistd.h>
 
 
+/* The error numbers of Cosmopolitan for this system, and of Linux. */
+static const struct { const errno_t *host; int linux; } errno_map[] = {
+  {&EPERM, 1},    {&ENOENT, 2},   {&ESRCH, 3},      {&EINTR, 4},     {&EIO, 5},
+  {&ENXIO, 6},    {&E2BIG, 7},    {&ENOEXEC, 8},    {&EBADF, 9},     {&ECHILD, 10},
+  {&EAGAIN, 11},  {&ENOMEM, 12},  {&EACCES, 13},    {&EFAULT, 14},   {&EBUSY, 16},
+  {&EEXIST, 17},  {&EXDEV, 18},   {&ENODEV, 19},    {&ENOTDIR, 20},  {&EISDIR, 21},
+  {&EINVAL, 22},  {&ENFILE, 23},  {&EMFILE, 24},    {&ENOTTY, 25},   {&EFBIG, 27},
+  {&ENOSPC, 28},  {&ESPIPE, 29},  {&EROFS, 30},     {&EMLINK, 31},   {&EPIPE, 32},
+  {&EDOM, 33},    {&ERANGE, 34},  {&EDEADLK, 35},   {&ENAMETOOLONG, 36},
+  {&ENOSYS, 38},  {&ENOTEMPTY, 39}, {&ELOOP, 40},   {&EOVERFLOW, 75},
+  {&ENOTSUP, 95}, {&EADDRINUSE, 98}, {&ECONNREFUSED, 111},
+  {&ETIMEDOUT, 110}, {&EINPROGRESS, 115},
+  {&ETXTBSY, 26},  {&EILSEQ, 84},  {&ENOTSOCK, 88}, {&EDESTADDRREQ, 89}, {&EMSGSIZE, 90},
+  {&EPROTOTYPE, 91}, {&ENOPROTOOPT, 92}, {&EPROTONOSUPPORT, 93}, {&EOPNOTSUPP, 95},
+  {&EAFNOSUPPORT, 97}, {&EADDRNOTAVAIL, 99}, {&ENETDOWN, 100}, {&ENETUNREACH, 101},
+  {&ECONNABORTED, 103}, {&ECONNRESET, 104}, {&ENOBUFS, 105}, {&EISCONN, 106},
+  {&ENOTCONN, 107}, {&EHOSTUNREACH, 113}, {&EALREADY, 114}, {&ESTALE, 116}, {&ECANCELED, 125},
+};
+
 /* errno: the value of Cosmopolitan for this system, as a number of Linux. */
 static int linux_errno(int e) {
-  static const struct { const errno_t *host; int linux; } map[] = {
-      {&EPERM, 1},    {&ENOENT, 2},   {&ESRCH, 3},      {&EINTR, 4},     {&EIO, 5},
-      {&ENXIO, 6},    {&E2BIG, 7},    {&ENOEXEC, 8},    {&EBADF, 9},     {&ECHILD, 10},
-      {&EAGAIN, 11},  {&ENOMEM, 12},  {&EACCES, 13},    {&EFAULT, 14},   {&EBUSY, 16},
-      {&EEXIST, 17},  {&EXDEV, 18},   {&ENODEV, 19},    {&ENOTDIR, 20},  {&EISDIR, 21},
-      {&EINVAL, 22},  {&ENFILE, 23},  {&EMFILE, 24},    {&ENOTTY, 25},   {&EFBIG, 27},
-      {&ENOSPC, 28},  {&ESPIPE, 29},  {&EROFS, 30},     {&EMLINK, 31},   {&EPIPE, 32},
-      {&EDOM, 33},    {&ERANGE, 34},  {&EDEADLK, 35},   {&ENAMETOOLONG, 36},
-      {&ENOSYS, 38},  {&ENOTEMPTY, 39}, {&ELOOP, 40},   {&EOVERFLOW, 75},
-      {&ENOTSUP, 95}, {&EADDRINUSE, 98}, {&ECONNREFUSED, 111},
-      {&ETIMEDOUT, 110}, {&EINPROGRESS, 115},
-  };
-  for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
-    if (*map[i].host == e) return map[i].linux;
+  for (size_t i = 0; i < sizeof(errno_map) / sizeof(errno_map[0]); i++)
+    if (*errno_map[i].host == e) return errno_map[i].linux;
   return e;
 }
 
@@ -57,6 +65,37 @@ int *beam_rs___errno_location(void) {
 }
 
 static void set_linux_errno(int linux) { last_errno = *__errno_location() = linux; }
+
+/* A system call of Linux, with the numbers of Linux of this CPU, for a
+ * Linux host only (IsLinux()): the result, or -1 and errno. */
+static long linux_syscall(long n, long a, long b, long c, long d, long e, long f) {
+  long r;
+#if defined(__x86_64__)
+  register long r10 __asm__("r10") = d;
+  register long r8 __asm__("r8") = e;
+  register long r9 __asm__("r9") = f;
+  __asm__ volatile("syscall"
+                   : "=a"(r)
+                   : "0"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
+                   : "rcx", "r11", "memory");
+#else
+  register long x8 __asm__("x8") = n;
+  register long x0 __asm__("x0") = a;
+  register long x1 __asm__("x1") = b;
+  register long x2 __asm__("x2") = c;
+  register long x3 __asm__("x3") = d;
+  register long x4 __asm__("x4") = e;
+  register long x5 __asm__("x5") = f;
+  __asm__ volatile("svc 0"
+                   : "+r"(x0)
+                   : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
+                   : "memory");
+  r = x0;
+#endif
+  /* The numbers of Linux are the numbers of the system. */
+  if (r < 0 && r > -4096) return set_linux_errno((int)-r), -1;
+  return r;
+}
 
 /* The clocks of Linux. */
 static int host_clock(int linux) {
@@ -90,15 +129,22 @@ int beam_rs_clock_nanosleep(int clock, int flags, const struct timespec *t, stru
 #ifdef __x86_64__
 #define SYS_FUTEX 202
 #define SYS_GETRANDOM 318
+#define SYS_MEMBARRIER 324
 #else
 #define SYS_FUTEX 98
 #define SYS_GETRANDOM 278
+#define SYS_MEMBARRIER 283
 #endif
 
 long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
   if (n == SYS_FUTEX) {
     int op = b & ~128; /* FUTEX_PRIVATE_FLAG */
-    if (op == 0 || op == 9) { /* FUTEX_WAIT, FUTEX_WAIT_BITSET (absolute, monotonic) */
+    int clock = CLOCK_MONOTONIC;
+    if (op == (9 | 256)) { /* FUTEX_WAIT_BITSET with FUTEX_CLOCK_REALTIME */
+      op = 9;
+      clock = CLOCK_REALTIME;
+    }
+    if (op == 0 || op == 9) { /* FUTEX_WAIT, FUTEX_WAIT_BITSET (absolute) */
       struct timespec abs, *t = (struct timespec *)d;
       if (t && op == 0) { /* FUTEX_WAIT has a relative time */
         clock_gettime(CLOCK_MONOTONIC, &abs);
@@ -107,11 +153,11 @@ long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
         if (abs.tv_nsec >= 1000000000) abs.tv_sec++, abs.tv_nsec -= 1000000000;
         t = &abs;
       }
-      int r = cosmo_futex_wait((_Atomic(int) *)a, (int)c, 0, CLOCK_MONOTONIC, t);
+      int r = cosmo_futex_wait((_Atomic(int) *)a, (int)c, 0, clock, t);
       if (r < 0) return set_linux_errno(linux_errno(-r)), -1;
       return 0;
     }
-    if (op == 1) { /* FUTEX_WAKE */
+    if (op == 1 || op == 10) { /* FUTEX_WAKE, FUTEX_WAKE_BITSET */
       int r = cosmo_futex_wake((_Atomic(int) *)a, (int)c, 0);
       return r < 0 ? 0 : r;
     }
@@ -121,6 +167,9 @@ long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
     ssize_t r = getrandom((void *)a, (size_t)b, 0);
     return r < 0 ? (set_linux_errno(linux_errno(errno)), -1) : r;
   }
+  /* membarrier(): wasmtime makes each core of the process run the code
+   * that it wrote (aarch64). On Linux, the system call itself. */
+  if (n == SYS_MEMBARRIER && IsLinux()) return linux_syscall(n, a, b, c, 0, 0, 0);
   /* Each other system call fails with ENOSYS, also on Linux: the syscall()
    * of Cosmopolitan does not take the numbers of Linux aarch64. std then
    * takes its fallback, for example fstat() for statx. */
@@ -173,6 +222,91 @@ int beam_rs_pthread_attr_getguardsize(void *attr, size_t *size) {
   return real ? linux_errno(pthread_attr_getguardsize(real, size)) : 22;
 }
 
+int beam_rs_pthread_attr_getstacksize(void *attr, size_t *size) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_getstacksize(real, size)) : 22;
+}
+
+int beam_rs_pthread_attr_setguardsize(void *attr, size_t size) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setguardsize(real, size)) : 22;
+}
+
+int beam_rs_pthread_attr_setstack(void *attr, void *addr, size_t size) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setstack(real, addr, size)) : 22;
+}
+
+/* The detach state, the inherit-scheduler and the scope have the numbers
+ * of Linux in Cosmopolitan (0 and 1). */
+int beam_rs_pthread_attr_setdetachstate(void *attr, int state) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setdetachstate(real, state)) : 22;
+}
+
+int beam_rs_pthread_attr_getdetachstate(void *attr, int *state) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_getdetachstate(real, state)) : 22;
+}
+
+int beam_rs_pthread_attr_setinheritsched(void *attr, int inherit) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setinheritsched(real, inherit)) : 22;
+}
+
+int beam_rs_pthread_attr_getinheritsched(void *attr, int *inherit) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_getinheritsched(real, inherit)) : 22;
+}
+
+int beam_rs_pthread_attr_setscope(void *attr, int scope) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setscope(real, scope)) : 22;
+}
+
+int beam_rs_pthread_attr_getscope(void *attr, int *scope) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_getscope(real, scope)) : 22;
+}
+
+/* The scheduler policies of Linux: SCHED_OTHER 0, SCHED_FIFO 1 and
+ * SCHED_RR 2. */
+static int host_policy(int linux) {
+  switch (linux) {
+    case 0: return SCHED_OTHER;
+    case 1: return SCHED_FIFO;
+    case 2: return SCHED_RR;
+    default: return -1;
+  }
+}
+
+int beam_rs_pthread_attr_setschedpolicy(void *attr, int policy) {
+  pthread_attr_t *real = unbox(attr);
+  int h = host_policy(policy);
+  if (!real || h < 0) return 22;
+  return linux_errno(pthread_attr_setschedpolicy(real, h));
+}
+
+int beam_rs_pthread_attr_getschedpolicy(void *attr, int *policy) {
+  pthread_attr_t *real = unbox(attr);
+  int h, r;
+  if (!real) return 22;
+  if ((r = pthread_attr_getschedpolicy(real, &h))) return linux_errno(r);
+  *policy = h == SCHED_FIFO ? 1 : h == SCHED_RR ? 2 : 0;
+  return 0;
+}
+
+/* struct sched_param: one int, as in Linux. */
+int beam_rs_pthread_attr_setschedparam(void *attr, const struct sched_param *param) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_setschedparam(real, param)) : 22;
+}
+
+int beam_rs_pthread_attr_getschedparam(void *attr, struct sched_param *param) {
+  pthread_attr_t *real = unbox(attr);
+  return real ? linux_errno(pthread_attr_getschedparam(real, param)) : 22;
+}
+
 int beam_rs_pthread_getattr_np(pthread_t thread, void *attr) {
   int r = beam_rs_pthread_attr_init(attr);
   if (r) return r;
@@ -183,7 +317,9 @@ int beam_rs_pthread_create(pthread_t *t, void *attr, void *(*fn)(void *), void *
   return linux_errno(pthread_create(t, attr ? unbox(attr) : NULL, fn, arg));
 }
 
-/* open() and openat(): the flags of Linux. */
+/* open() and openat(): the flags of Linux. O_DIRECTORY and O_NOFOLLOW
+ * have other values on aarch64, where 0x10000 is O_DIRECT and 0x20000 is
+ * O_LARGEFILE. */
 static int host_oflags(int f) {
   int r = f & 3; /* O_RDONLY, O_WRONLY, O_RDWR */
   if (f & 0x40) r |= O_CREAT;
@@ -191,8 +327,13 @@ static int host_oflags(int f) {
   if (f & 0x200) r |= O_TRUNC;
   if (f & 0x400) r |= O_APPEND;
   if (f & 0x800) r |= O_NONBLOCK;
+#if defined(__aarch64__)
+  if (f & 0x4000) r |= O_DIRECTORY;
+  if (f & 0x8000) r |= O_NOFOLLOW;
+#else
   if (f & 0x10000) r |= O_DIRECTORY;
   if (f & 0x20000) r |= O_NOFOLLOW;
+#endif
   if (f & 0x80000) r |= O_CLOEXEC;
   return r;
 }

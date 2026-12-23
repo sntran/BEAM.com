@@ -224,6 +224,28 @@ int __wrap_mkdir(const char *path, mode_t mode)
     return rc;
 }
 
+/* readdir() of a directory with large offsets (UPSTREAM.md C80). The
+ * emulator is linked with -Wl,--wrap=lseek (DIR_WRAPS of steps.sh). On
+ * FreeBSD and NetBSD, readdir() of Cosmopolitan asks for the offset of the
+ * directory before it reads each buffer, and stops the program when the
+ * offset is above INT_MAX, as the offsets of ZFS can be. readdir() uses
+ * this offset only for telldir() and seekdir(), which the emulator does
+ * not call. So a directory gives INT_MAX at most. The offset of a file
+ * does not change. */
+int64_t __real_lseek(int fd, int64_t offset, int whence);
+int64_t __wrap_lseek(int fd, int64_t offset, int whence);
+
+int64_t __wrap_lseek(int fd, int64_t offset, int whence)
+{
+    int64_t rc = __real_lseek(fd, offset, whence);
+    struct stat st;
+
+    if ((rc > INT_MAX || rc < -1) && !offset && whence == SEEK_CUR &&
+        (IsFreebsd() || IsNetbsd()) && !fstat(fd, &st) && S_ISDIR(st.st_mode))
+        rc = INT_MAX;
+    return rc;
+}
+
 /* chown() with no change (UPSTREAM.md C28). The emulator is linked with
  * -Wl,--wrap=chown (build.sh). prim_file:write_file_info/3 (for example
  * file:change_mode/2, file:change_time/2 and File.touch/1 of Elixir)
@@ -1453,11 +1475,34 @@ static void make_dirs(char *path)
     mkdir(path, 0755);
 }
 
+/* The APE loader on NetBSD: 1 and its path in buf, the first one of the
+ * files where execve() of Cosmopolitan looks for it (docs/PLATFORMS.md). */
+static int netbsd_loader(char *buf, size_t size)
+{
+    static const char *const files[][2] = {{NULL, "/usr/bin/ape"}, {"HOME", "/.ape-1.10"},
+                                           {"TMPDIR", "/.ape-1.10"}};
+    size_t i;
+
+    if (!IsNetbsd())
+        return 0;
+    for (i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        const char *dir = files[i][0] ? getenv(files[i][0]) : "";
+
+        if (dir && snprintf(buf, size, "%s%s", dir, files[i][1]) < (int)size && *buf == '/' &&
+            access(buf, X_OK) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 /*
  * A program of this file in the cache of BEAM.com (BEAM_COM_CACHE, else
  * the user cache, as beam_com_script), in its directory bin:
  *
- *   - Linux and the BSDs: a link NAME to this file.
+ *   - Linux, FreeBSD and OpenBSD: a link NAME to this file.
+ *   - NetBSD: a script as below, with the APE loader that execve() of
+ *     Cosmopolitan uses (netbsd_loader()). The kernel cannot start an APE
+ *     file, and sh of NetBSD stops at its first NUL byte.
  *   - Linux, when an APE loader runs this file (see ape_loader()): a
  *     script NAME that runs this file with that loader and
  *     BEAM_COM_PROGRAM=NAME. Programs such as file_system run it with
@@ -1499,7 +1544,9 @@ static char *cache_program_in(const char *sub, const char *name)
         script = join("#!/bin/sh\nBEAM_COM_PROGRAM=", name, "");
         script = join(script, " exec '", exe);
         script = join(script, "' \"$@\"\n", "");
-    } else if (ape_loader(loader, sizeof(loader)) && *loader && !strchr(loader, '\'')) {
+    } else if (((ape_loader(loader, sizeof(loader)) && *loader) ||
+                netbsd_loader(loader, sizeof(loader))) &&
+               !strchr(loader, '\'')) {
         script = join("#!/bin/sh\nBEAM_COM_PROGRAM=", name, "");
         script = join(script, " exec '", loader);
         script = join(script, "' - '", exe);
@@ -2149,6 +2196,15 @@ static char *windows_write_cacerts(void)
         return NULL;
     }
     return path;
+}
+
+/* The file of windows_write_cacerts(), or NULL: SSL_CERT_FILE of the NIF
+ * libraries of Linux (bcn_glibc_getenv() of beam_com_nif_glibc.c). */
+const char *beam_com_windows_cacerts(void);
+
+const char *beam_com_windows_cacerts(void)
+{
+    return windows_tmp_files[1];
 }
 
 static int has_arg(const struct arglist *l, const char *arg)

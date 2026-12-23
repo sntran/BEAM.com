@@ -88,10 +88,10 @@ The name can also be without `.com` (`mix`), or with `.exe` on Windows
   fetches from hex.pm. For Erlang packages, `mix local.rebar` installs
   rebar3, which Mix runs as an escript. When no `escript` is in `PATH`,
   the tools put the program `escript` of the cache of beam.com
-  (`~/.cache/beam.com/bin/path`) at the start of `PATH`. On NetBSD, where
-  `sh` stops at the first NUL byte of an APE file, put a small script
-  `escript` in `PATH`:
-  `exec /path/to/ape-x86_64.elf /path/to/beam.com escript "$@"`.
+  (`~/.cache/beam.com/bin/path`) at the start of `PATH`. On NetBSD, `sh`
+  stops at the first NUL byte of an APE file. There, this program is a
+  script that starts `beam.com` with the APE loader (`/usr/bin/ape` or
+  `~/.ape-1.10`, see [`PLATFORMS.md`](PLATFORMS.md)).
   `beam.com INPUT -o OUTPUT` does not need Hex or rebar3.
 - A custom build can have Hex and rebar3 in the file, so `mix deps.get`
   needs no `mix local.hex` or `mix local.rebar`. Open an issue with the
@@ -190,17 +190,15 @@ iex.com -S mix phx.server        # http://localhost:4000
   a static NIF of a custom build, or a NIF library in WebAssembly
   (`priv/NAME.wasm`, see [`NIFS.md`](NIFS.md)).
 - CI does not test these packages on Windows (`elixir_make` needs
-  `make` and a C compiler there), or on NetBSD (its kernel does not start an APE file by a link; set
-  `MAKE` to a script that starts `beam.com` with the APE loader and
-  `BEAM_COM_PROGRAM=make`).
+  `make` and a C compiler there).
 
 CI runs these steps on Linux: `phx.new --database sqlite3`,
 `phx.gen.auth`, `deps.get`, `ecto.migrate`, an account with a password
 (bcrypt) through `mix run`, and `iex.com -S mix phx.server`, which must
 serve the start page and make a new account (a POST of the registration
 form). With the network, the check of the tools also compiles `exqlite`,
-`bcrypt_elixir` and `argon2_elixir` in a small project (on all the
-platforms but NetBSD and Windows), checks that no NIF file was built or downloaded, and uses
+`bcrypt_elixir` and `argon2_elixir` in a small project (on each platform
+but Windows), checks that no NIF file was built or downloaded, and uses
 esqlite and exqlite in one VM.
 
 ## Phoenix in one file

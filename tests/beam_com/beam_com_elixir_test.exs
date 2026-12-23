@@ -169,6 +169,42 @@ defmodule BeamComElixirTest do
       assert {:ok, cwd} == :file.get_cwd()
     end
 
+    # A package of elixir_make with a precompiled NIF (vix): the builder of
+    # a plain Mix project gets the file as the compiler elixir_make does.
+    test "precompiled_nif/2: none, and the error of an elixir_make with no Artefact", %{
+      dir: dir
+    } do
+      none = :filename.join(dir, ~c"none")
+
+      write(
+        none,
+        ~c"mix.exs",
+        "defmodule NoneNif.MixProject do\n  use Mix.Project\n" <>
+          "  def project, do: [app: :none_nif, version: \"0.1.0\"]\nend\n"
+      )
+
+      priv = :filename.join(none, ~c"priv")
+      assert :none == :beam_com_elixir.precompiled_nif(none, priv)
+
+      pre = :filename.join(dir, ~c"pre")
+
+      write(
+        pre,
+        ~c"mix.exs",
+        "defmodule PreNif.MixProject do\n  use Mix.Project\n" <>
+          "  def project, do: [app: :pre_nif, version: \"0.1.0\",\n" <>
+          "    make_precompiler: {:nif, PreNif.Precompiler}]\nend\n"
+      )
+
+      # The test project has no elixir_make.
+      refute Code.ensure_loaded?(ElixirMake.Artefact)
+
+      assert {:error, "the elixir_make of the project has no ElixirMake.Artefact"} ==
+               :beam_com_elixir.precompiled_nif(pre, :filename.join(pre, ~c"priv"))
+
+      refute :filelib.is_dir(:filename.join(pre, ~c"priv"))
+    end
+
     test "the deps of mix.exs" do
       d = &:beam_com_elixir.mix_deps/1
       assert [{:a, "a", ~c"~> 1.0", true}] == d.([{:a, "~> 1.0"}])

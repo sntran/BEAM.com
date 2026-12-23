@@ -97,7 +97,7 @@ defmodule BeamComBuildTest do
 
     test "keep_test" do
       base = %{kernel: %{vsn: ~c"11.0.4"}, ssl: %{vsn: ~c"11.7.7"}}
-      keep = :beam_com_build.keep([:kernel, :ssl], base)
+      keep = :beam_com_build.keep([:kernel, :ssl], base, false)
 
       yes = [
         ~c"lib/",
@@ -123,11 +123,71 @@ defmodule BeamComBuildTest do
         ~c"releases/start_erl.data",
         ~c".args",
         ~c".allow",
-        ~c".programs"
+        ~c".programs",
+        ~c"nif/",
+        ~c"nif/x86_64/libstdc++.so.6"
       ]
 
       for n <- yes, do: assert(keep.(n), "#{n}")
       for n <- no, do: refute(keep.(n), "#{n}")
+
+      # A program with a NIF of C++ keeps the libraries of nif/.
+      keep = :beam_com_build.keep([:kernel], base, true)
+      assert keep.(~c"nif/")
+      assert keep.(~c"nif/aarch64/libstdc++.so.6")
+      assert keep.(~c"nif/macos/libbeam_com_enif.dylib")
+      refute keep.(~c"releases/")
+
+      # A program with a dylib of macOS keeps only the helper dylib of dyld.
+      keep = :beam_com_build.keep([:kernel], base, :macos)
+      assert keep.(~c"nif/")
+      assert keep.(~c"nif/macos/")
+      assert keep.(~c"nif/macos/libbeam_com_enif.dylib")
+      refute keep.(~c"nif/x86_64/libstdc++.so.6")
+      refute keep.(~c"nif/aarch64/")
+    end
+
+    # A shared object of Linux that needs libstdc++.so.6, with no copy in
+    # its folder, needs the libraries of nif/ of the zip of beam.com.
+    test "nif_libs_test" do
+      cxx = <<0x7F, "ELF", 0::64, "libstdc++.so.6", 0>>
+      c = <<0x7F, "ELF", 0::64, "libc.so.6", 0>>
+      nif_libs = &:beam_com_build.nif_libs/1
+
+      assert true == nif_libs.([{~c"lib/a-1/priv/a.so", cxx}])
+      assert true == nif_libs.([{~c"lib/a-1/priv/native/liba.so.1", [cxx]}])
+
+      assert true ==
+               nif_libs.([{~c"lib/a-1/priv/a.so", cxx}, {~c"lib/b-1/priv/libstdc++.so.6", c}])
+
+      refute nif_libs.([])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", c}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.dylib", cxx}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so.txt", cxx}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", "libstdc++.so.6"}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", cxx}, {~c"lib/a-1/priv/libstdc++.so.6", c}])
+      refute nif_libs.([{~c"lib/a-1/priv/libstdc++.so.6", cxx}])
+      refute nif_libs.([{:other, cxx}])
+    end
+
+    # A dylib of macOS for arm64 (MH_MAGIC_64, CPU_TYPE_ARM64, MH_DYLIB)
+    # needs the helper dylib of dyld, nif/macos/ of the zip of beam.com.
+    test "nif_libs_test: a dylib of macOS" do
+      dylib = fn cpu, type ->
+        <<0xFEEDFACF::32-little, cpu::32-little, 0::32, type::32-little, 0::64>>
+      end
+
+      arm64 = dylib.(0x0100000C, 6)
+      nif_libs = &:beam_com_build.nif_libs/1
+      cxx = <<0x7F, "ELF", 0::64, "libstdc++.so.6", 0>>
+
+      assert :macos == nif_libs.([{~c"lib/vix-1/priv/vix.so", arm64}])
+      assert :macos == nif_libs.([{~c"lib/vix-1/priv/lib/libvips.dylib", [arm64]}])
+      assert true == nif_libs.([{~c"lib/vix-1/priv/vix.so", arm64}, {~c"lib/a-1/priv/a.so", cxx}])
+      # x86_64, a bundle, and a file that is too short.
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", dylib.(0x01000007, 6)}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", dylib.(0x0100000C, 8)}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", binary_part(arm64, 0, 12)}])
     end
 
     # The names of the programs of the applications: their priv files with
@@ -1345,7 +1405,7 @@ defmodule BeamComBuildTest do
 
       assert meta["runtime"] ==
                :beam_com_wasm.runtime_id([
-                 {~c"app-com.js", "the reader"},
+                 {~c"app.com.js", "the reader"},
                  {~c"beam.mjs", "the loader"},
                  {~c"beam.wasm", "the runtime"},
                  {~c"worker.js", "the worker"}
@@ -2212,6 +2272,92 @@ defmodule BeamComBuildTest do
                :beam_com_build.hash([{~c"b", "2"}, {~c"a", "1"}])
     end
 
+    # A program of -o has the builds of each platform of a precompiled
+    # NIF, in folders beam_com-PLATFORM: the program copies such a priv
+    # directory at its start, also with no executable file.
+    test "the priv directories with the builds of each platform" do
+      p = [{~c"native/libn.so", "x"}, {~c"native/beam_com-aarch64-darwin/libn.so", "y"}]
+      app = %{name: :a, vsn: ~c"1.0", priv: p, priv_exec: []}
+      assert [{:a, ~c"1.0", :beam_com_build.hash(p), []}] == :beam_com_build.extract(app, [], [])
+      assert :beam_com_build.platform_file(~c"beam_com-x86_64-linux/vix.so")
+      refute :beam_com_build.platform_file(~c"native/libn.so")
+      refute :beam_com_build.platform_file(~c"beam_com-x86_64-linux")
+
+      files = [
+        {~c"lib/vix-0.44.0/priv/beam_com-aarch64-linux/vix.so", "1"},
+        {~c"lib/vix-0.44.0/priv/vix.so", "2"},
+        {~c"lib/ex_pdfium-0.7.0/priv/native/beam_com-aarch64-darwin/libpdfium.so", "3"},
+        {~c"lib/other-1.0/priv/data.txt", "4"},
+        {~c"lib/other-1.0/ebin/beam_com-x/other.beam", "5"},
+        {~c"releases/1.0/start.boot", "6"}
+      ]
+
+      assert [:ex_pdfium, :vix] == :beam_com_build.platform_apps(files)
+    end
+
+    # The run of a project has only the build of the computer. On Apple
+    # silicon, dyld loads only a real file.
+    test "platform_apps/1: a dylib of macOS in the priv directory of a release" do
+      macho = fn type -> <<0xFEEDFACF::32-little, 0::64, type::32-little, 0::64>> end
+
+      files = [
+        {~c"lib/dylib-1.0.0/priv/native/a.so", macho.(6)},
+        {~c"lib/bundle-1.0.0/priv/b.dylib", [macho.(8), "x"]},
+        {~c"lib/program-1.0.0/priv/c.so", macho.(2)},
+        {~c"lib/tool-1.0.0/priv/bin/dylib", macho.(6)},
+        {~c"lib/elf-1.0.0/priv/d.so", "\x7FELF" <> <<0::200>>},
+        {~c"lib/empty-1.0.0/priv/e.so", ""},
+        {~c"lib/ebin-1.0.0/ebin/f.so", macho.(6)}
+      ]
+
+      assert [:bundle, :dylib] == :beam_com_build.platform_apps(files)
+    end
+
+    # extra_applications: [:logger, inets: :optional] (Elixir 1.15), as in
+    # tokenizers and explorer.
+    test "the optional applications of mix.exs" do
+      assert {[:logger, :inets, :ssl], [:inets]} ==
+               :beam_com_build.app_names([:logger, {:inets, :optional}, {:ssl, :required}])
+
+      props = [applications: [:kernel, :inets, :absent], optional_applications: [:inets, :absent]]
+      base = %{kernel: %{}, inets: %{}}
+      assert [:kernel, :inets] == :beam_com_build.deps(props, base)
+
+      assert [:kernel, :inets, :absent] ==
+               :beam_com_build.deps(props, Map.put(base, :absent, %{}))
+    end
+
+    # The priv directory of the source while the package compiles (the
+    # templates of the mix task rustler.new of rustler).
+    @tag :tmp_dir
+    test "copy_priv/2: the files of priv, with their modes", %{tmp_dir: tmp} do
+      from = Path.join(tmp, "priv")
+      File.mkdir_p!(Path.join(from, "templates/basic"))
+      File.write!(Path.join(from, "templates/basic/README.md"), "readme")
+      File.write!(Path.join(from, "run.sh"), "#!/bin/sh\n")
+      File.chmod!(Path.join(from, "run.sh"), 0o755)
+      to = Path.join(tmp, "app/priv")
+      assert :ok == :beam_com_build.copy_priv(String.to_charlist(from), String.to_charlist(to))
+      assert "readme" == File.read!(Path.join(to, "templates/basic/README.md"))
+
+      case :os.type() do
+        {:win32, _} -> :ok
+        _ -> assert 0o755 == Bitwise.band(File.stat!(Path.join(to, "run.sh")).mode, 0o777)
+      end
+
+      assert :ok ==
+               :beam_com_build.copy_priv(
+                 String.to_charlist(Path.join(tmp, "none")),
+                 String.to_charlist(to)
+               )
+    end
+
+    test "the precompiled NIFs of a build" do
+      assert :all == :beam_com_build.nif_platforms(%{})
+      assert :host == :beam_com_build.nif_platforms(%{nif_platforms: :host})
+      assert :host == :beam_com_build.nif_platforms(%{target: ~c"wasm32-unknown-emscripten"})
+    end
+
     test "sys.config for beam_com_script" do
       x = [{:a, ~c"1.0", ~c"0123456789abcdef", [~c"run.sh"]}]
 
@@ -2599,7 +2745,7 @@ defmodule BeamComBuildTest do
   end
 
   # The fake root of prepare/1 with wasm_host: its application (wasm_tcp,
-  # with debug information), worker.js, app-com.js, and a runtime ("the
+  # with debug information), worker.js, app.com.js, and a runtime ("the
   # runtime" in beam.wasm). The fake executable has the new application too.
   defp edge_prepare(dir) do
     {root, _} = prepare(dir)
@@ -2619,7 +2765,7 @@ defmodule BeamComBuildTest do
 
     write(:filename.join(host, ~c"ebin"), ~c"wasm_tcp.beam", beam)
     write(:filename.join([host, ~c"priv", ~c"worker"]), ~c"worker.js", "the worker")
-    write(:filename.join([host, ~c"priv", ~c"worker"]), ~c"app-com.js", "the reader")
+    write(:filename.join([host, ~c"priv", ~c"worker"]), ~c"app.com.js", "the reader")
     write(:filename.join([host, ~c"priv", ~c"runtime"]), ~c"beam.wasm", "the runtime")
     write(:filename.join([host, ~c"priv", ~c"runtime"]), ~c"beam.mjs", "the loader")
     {root, fake_exe(dir, root)}

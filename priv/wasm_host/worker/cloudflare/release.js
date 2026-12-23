@@ -6,10 +6,10 @@
 // the file, also an isolate that runs only the Durable Object.
 //
 // The file must come from the beam.com of the version of this package:
-// app-com.js refuses a file for another runtime. worker.js reads the
+// app.com.js refuses a file for another runtime. worker.js reads the
 // release at the first request of an isolate, not in the global scope.
 import { inflateRawSync } from 'node:zlib';
-import { appFiles, appStatics, bytesReader } from '../app-com.js';
+import { appFiles, appStatics, bytesReader } from '../app.com.js';
 import runtime from '../runtime-id.js';
 
 // The global scope of a Worker cannot use DecompressionStream (a VM that

@@ -7,7 +7,10 @@ for a custom build.
 ## Build
 
 You need Linux (x86_64), `git`, GNU make 4.3 or later, `perl`, `curl`,
-`zip` and `unzip`. The [`Makefile`](../Makefile) downloads the sources,
+`zip` and `unzip`. With `clang` and `ld64.lld` (the packages `clang` and
+`lld`), beam.com also gets the helper dylib for the NIF dylibs that dyld
+loads on Apple silicon (`scripts/enif_dylib.sh`); without them, it has no
+helper. The [`Makefile`](../Makefile) downloads the sources,
 applies the patches, builds a small OTP and makes `build/beam.com`:
 
 ```sh
@@ -123,6 +126,14 @@ or rebar3. A custom build can have more, or less:
   Ash), `vix` (libvips, for the `image` package), `rusty_csv` (CSV, a
   NIF of Rust) and `ex_pdfium` (PDF documents with PDFium, a NIF of
   Rust). Only with `ELIXIR=1`.
+- `HEX_FILE_NIFS="picosat_elixir"` (the default): the NIFs of hex.pm
+  packages as NIF files, not linked: native NIF objects for both CPUs in
+  `lib/beam_com/priv/nifs/APP-VSN/` of the zip (`scripts/nif_object.sh`).
+  A Mix project with the package needs no C compiler, and only a program
+  with the package has the NIF (see "The NIF files of beam.com" in
+  [`NIFS.md`](NIFS.md)). `HEX_FILE_NIFS=` leaves them out. A package of
+  `EXTRA_NIFS` is linked instead. Only `picosat_elixir`, and only with
+  `ELIXIR=1`.
 - `FILE_NIFS="tailwind"` (the custom builds, `custom-build.yml`): the
   NIF files of a release of another project, not linked. The step "Add
   the NIF files" puts them into the zip of the new file with
