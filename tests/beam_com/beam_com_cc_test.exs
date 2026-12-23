@@ -370,6 +370,112 @@ defmodule BeamComCcTest do
     end
   end
 
+  describe "edge/1: the library in WebAssembly" do
+    setup do
+      on_exit(fn -> :beam_com_cc.edge(:none) end)
+      :beam_com_cc.edge(:optional)
+    end
+
+    test "is one more file of a build", ctx do
+      ctx.code.()
+      native = String.to_charlist("add.#{ctx.cpu}.so")
+      assert [{^native, _}, {~c"add.wasm", data}] = :beam_com_cc.nifs(:cc_app, ctx.dir, %{})
+      assert <<0, "asm", 1, 0, 0, 0, _::binary>> = data
+      # The exports and an import (docs/NIFS.md).
+      for name <- ["nif_init", "erl_nif_wasm_malloc", "_initialize", "enif_get_int"] do
+        assert data =~ <<byte_size(name), name::binary>>
+      end
+
+      priv = :filename.join(ctx.dir, ~c"_build/dev/lib/cc_app/priv")
+      write = fn -> :ok = :beam_com_cc.write(:cc_app, ctx.dir, priv, %{again: true}) end
+
+      assert "beam.com: compiled the C code of cc_app: add.#{ctx.cpu}.so, add.wasm\n" ==
+               capture_io(write)
+
+      assert {:ok, data} == :file.read_file(:filename.join(priv, ~c"add.wasm"))
+    end
+
+    test "of a Makefile", ctx do
+      ctx.code.()
+
+      ctx.write.(%{
+        "rebar.config" => ~s({pre_hooks, [{compile, "make -C c_src"}]}.\n),
+        "c_src/Makefile" => """
+        CFLAGS += -O3 -march=native -MMD -MP -Werror -Wall
+        ../priv/add.so: add.o libsum.a
+        \tmkdir -p ../priv
+        \t$(CC) -shared -Wl,-O1 -o $@ add.o -L. -lsum -lm -lei
+        libsum.a: sum.o
+        \t$(AR) rcs $@ $^
+        \tranlib $@
+        -include add.d
+        """
+      })
+
+      assert [_, {~c"add.wasm", <<0, "asm", _::binary>>}] =
+               :beam_com_cc.nifs(:cc_app, ctx.dir, %{})
+    end
+
+    test "is not there when the package has its own, or the runtime has the NIF", ctx do
+      ctx.code.()
+      # A name of beam_com_wasm:edge_nifs/0.
+      assert [_] = :beam_com_cc.nifs(:wasm, ctx.dir, %{})
+      ctx.write.(%{"priv/add.wasm" => "own"})
+      assert [_] = :beam_com_cc.nifs(:cc_app, ctx.dir, %{})
+    end
+
+    test "gives a warning for code that only a computer can run", ctx do
+      ctx.write.(%{
+        "c_src/x.c" =>
+          "#include <erl_nif.h>\n#include <sys/wait.h>\nstatic ErlNifFunc f[] = {};\n" <>
+            "int g(void) { return wait(0); }\nERL_NIF_INIT(x, f, NULL, NULL, NULL, NULL)\n"
+      })
+
+      nifs = fn options -> :beam_com_cc.nifs(:cc_app, ctx.dir, options) end
+
+      line =
+        "the C code of cc_app is not compiled for WebAssembly, so its NIF does not load at " <>
+          "the edge"
+
+      why = "c_src/x.c:2: error: Cannot open file: <sys/wait.h>"
+      assert capture_io(:stderr, fn -> [_] = nifs.(%{}) end) =~ "warning: #{line}: #{why}\n"
+      priv = :filename.join(ctx.dir, ~c"_build/dev/lib/cc_app/priv")
+      write = fn -> :ok = :beam_com_cc.write(:cc_app, ctx.dir, priv, %{}) end
+      capture_io(fn -> assert capture_io(:stderr, write) =~ line end)
+
+      # --target wasm32: an error for the project, and a warning for a dep.
+      :beam_com_cc.edge(:wanted)
+      assert {:error, ~c"the C code, for WebAssembly: ~ts", [^why]} = catch_throw(nifs.(%{}))
+      assert capture_io(:stderr, fn -> [_] = nifs.(%{dep: true}) end) =~ line
+
+      # The same error for the CPU: one warning.
+      ctx.write.(%{"c_src/x.c" => "ERL_NIF_INIT(\n"})
+      warnings = capture_io(:stderr, fn -> [] = nifs.(%{dep: true}) end)
+      assert [_, ""] = String.split(warnings, "\n")
+    end
+
+    test "with the variable of the tools of Elixir", ctx do
+      ctx.code.()
+      :beam_com_cc.edge(:none)
+      old = System.get_env("BEAM_COM_NIF_EDGE")
+      on_exit(fn -> System.put_env([{"BEAM_COM_NIF_EDGE", old}]) end)
+
+      for {value, count} <- [{"none", 1}, {"optional", 2}, {"wanted", 2}] do
+        System.put_env("BEAM_COM_NIF_EDGE", value)
+        assert count == length(:beam_com_cc.nifs(:cc_app, ctx.dir, %{}))
+      end
+    end
+
+    test "of a package with a linked NIF", ctx do
+      ctx.code.()
+      key = {:beam_com_mix, :linked}
+      old = :persistent_term.get(key, [])
+      on_exit(fn -> :persistent_term.put(key, old) end)
+      :persistent_term.put(key, [:cc_app])
+      assert [{~c"add.wasm", _}] = :beam_com_cc.nifs(:cc_app, ctx.dir, %{})
+    end
+  end
+
   test "nifs/3 with the config of the caller", %{dir: dir, code: code, cpu: cpu} do
     code.()
 

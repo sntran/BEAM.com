@@ -1,0 +1,246 @@
+diff --git a/src/cpp/macro.c b/src/cpp/macro.c
+index 9d433e9e46..cff1495416 100644
+--- a/src/cpp/macro.c
++++ b/src/cpp/macro.c
+@@ -4,6 +4,7 @@
+ #include <alloca.h>
+ #include <assert.h>
+ #include <limits.h>  // INT_MAX
++#include <stdio.h>  // snprintf
+ #include <stdlib.h>  // malloc
+ #include <string.h>
+ 
+@@ -393,6 +394,12 @@ void macro_add(const Name *name, Macro *macro) {
+ }
+ 
+ Macro *macro_get(const Name *name) {
++  if (name->bytes == 11 && memcmp(name->chars, "__COUNTER__", 11) == 0) {
++    static Macro *macro;  // macro_expand makes its number.
++    if (macro == NULL)
++      macro = new_macro(NULL, NULL, new_vector());
++    return macro;
++  }
+   return table_get(&macro_table, name);
+ }
+ 
+@@ -417,6 +424,15 @@ void macro_expand(Vector *tokens) {
+     if (macro->params_len < 0) {  // "()-less macro"
+       hs = clone_hideset(hs);
+       hideset_put(hs, tok->ident);
++      if (tok->ident->bytes == 11 &&
++          memcmp(tok->ident->chars, "__COUNTER__", 11) == 0) {
++        static int counter;
++        char *buf = malloc_or_die(16);
++        snprintf(buf, 16, "%d", counter++);
++        Vector *body = new_vector();
++        vec_push(body, alloc_token(TK_STR, NULL, buf, buf + strlen(buf)));
++        macro = new_macro(NULL, NULL, body);
++      }
+       replaced = subst(macro, NULL, NULL, hs);
+     } else {  // "()'d macro"
+       Vector *args = pp_funargs(tokens, &next,
+diff --git a/src/cpp/pp_parser.c b/src/cpp/pp_parser.c
+index 6f961c8d76..8b238863d1 100644
+--- a/src/cpp/pp_parser.c
++++ b/src/cpp/pp_parser.c
+@@ -37,7 +37,7 @@ static void pp_parse_error_valist(const Token *token, const char *fmt, va_list a
+     if (token == NULL)
+       token = fetch_token();
+     if (token != NULL && token->line != NULL) {
+-      fprintf(stderr, "%s(%d): ", token->line->filename, token->line->lineno);
++      fprintf(stderr, "%s:%d: error: ", token->line->filename, token->line->lineno);
+     }
+ 
+     vfprintf(stderr, fmt, ap);
+diff --git a/src/cpp/preprocessor.c b/src/cpp/preprocessor.c
+index fae452d4a5..7c814b58ad 100644
+--- a/src/cpp/preprocessor.c
++++ b/src/cpp/preprocessor.c
+@@ -128,8 +128,20 @@ static bool handle_block_comment(const char **pp, Stream *stream) {
+   return true;
+ }
+ 
++// Two tokens that are one other token with no space between them:
++// `-NEG' with `#define NEG -1' is `- -1'.
++static bool needs_space(char last, char next) {
++  if (last == '\0' || next == '\0')
++    return false;
++  return (last == next && strchr("+-&|<>=#", last) != NULL) ||
++         (next == '=' && strchr("+-*/%&|^<>!", last) != NULL) ||
++         (last == '-' && next == '>') ||
++         (last == '/' && (next == '*' || next == '/'));
++}
++
+ static void process_line(const char *line, Stream *stream) {
+   set_source_string(line, stream->filename, stream->lineno);
++  char last = '\0';  // The last character of the output.
+ 
+   const char *begin = get_lex_p();
+ 
+@@ -141,6 +153,7 @@ static void process_line(const char *line, Stream *stream) {
+       if (begin < p) {
+         OUTPUT_PPLINE("%.*s", (int)(p - begin), begin);
+         --curpf->out_lineno;
++        last = p[-1];
+         begin = p;
+       }
+ 
+@@ -167,8 +180,10 @@ static void process_line(const char *line, Stream *stream) {
+         match(TK_IDENT);
+         match(TK_RPAR);
+       } else if ((macro = can_expand_ident(ident->ident)) != NULL) {
+-        if (ident->begin != begin)
++        if (ident->begin != begin) {
+           fwrite(begin, ident->begin - begin, 1, pp_ofp);
++          last = ident->begin[-1];
++        }
+ 
+         Vector *tokens = new_vector();
+         vec_push(tokens, ident);
+@@ -177,13 +192,19 @@ static void process_line(const char *line, Stream *stream) {
+         // Everything should have been expanded, so output
+         for (int i = 0; i < tokens->len; ++i) {
+           const Token *tok = tokens->data[i];
++          if (tok->end == tok->begin)
++            continue;
++          if (needs_space(last, *tok->begin))
++            fputc(' ', pp_ofp);
+           fwrite(tok->begin, tok->end - tok->begin, 1, pp_ofp);
++          last = tok->end[-1];
+         }
+-        if (macro->params_len >= 0) {
++        begin = get_lex_p();
++        if (macro->params_len >= 0 || (begin != NULL && needs_space(last, *begin))) {
+           // Put whitespace to avoid unexpected concatenation.
+           fputc(' ', pp_ofp);
++          last = ' ';
+         }
+-        begin = get_lex_p();
+       }
+       continue;
+     }
+@@ -197,11 +218,11 @@ static void process_line(const char *line, Stream *stream) {
+ 
+ // Preprocess one line and receive result into memory.
+ static char *preprocess_one_line(const char *line, Stream *stream, size_t *psize) {
+-  char *expanded;
+-  size_t size;
+-  FILE *memfp = open_memstream(&expanded, &size);
+-  if (memfp == NULL)
+-    error("open_memstream failed");
++  // One temporary file for all lines: cosmopolitan has no open_memstream.
++  static FILE *memfp;
++  if (memfp == NULL && (memfp = tmpfile()) == NULL)
++    error("tmpfile failed");
++  rewind(memfp);
+   FILE *bak_fp = pp_ofp;
+   int bak_lineno = curpf->out_lineno;
+   pp_ofp = memfp;
+@@ -209,7 +230,13 @@ static char *preprocess_one_line(const char *line, Stream *stream, size_t *psize
+   process_line(line, stream);
+   pp_ofp = bak_fp;
+   curpf->out_lineno = bak_lineno;
+-  fclose(memfp);
++  long end = ftell(memfp);
++  size_t size = end;
++  char *expanded = malloc_or_die(size + 1);
++  rewind(memfp);
++  if (end < 0 || fread(expanded, 1, size, memfp) != size)
++    error("tmpfile failed");
++  expanded[size] = '\0';
+ 
+   assert(expanded[size] == '\0');
+   // Chomp.
+@@ -338,6 +365,7 @@ static void handle_include(const char *p, Stream *stream, bool is_next) {
+   const char *orgp = p = skip_whitespaces(p);
+   char *fn = find_include_file(&p, stream, is_next);
+   if (fn == NULL) {
++    fprintf(stderr, "%s:%d: ", stream->filename, stream->lineno);
+     error("Cannot open file: %.*s", (int)(p - orgp), orgp);
+     // unreachable.
+   }
+@@ -362,6 +390,7 @@ static void handle_include(const char *p, Stream *stream, bool is_next) {
+ 
+   FILE *fp = fopen(fn, "r");
+   if (fp == NULL) {
++    fprintf(stderr, "%s:%d: ", stream->filename, stream->lineno);
+     error("Cannot open file: %.*s", (int)(p - orgp), orgp);
+     // unreachable.
+   }
+@@ -381,9 +410,35 @@ static void handle_pragma(const char **pp, const char *filename) {
+     if (!registered_pragma_once(filename))
+       register_pragma_once(filename);
+     *pp = end;
++  } else if (end != NULL && (strncmp(begin, "push_macro", end - begin) == 0 ||
++                             strncmp(begin, "pop_macro", end - begin) == 0) && end - begin >= 9) {
++    static Table saved;  // <Name, Vector<Macro*>>
++    const char *q = strchr(end, '"');
++    const char *r = q != NULL ? strchr(q + 1, '"') : NULL;
++    if (r != NULL) {
++      const Name *name = alloc_name(q + 1, r, true);
++      Vector *stack = table_get(&saved, name);
++      if (stack == NULL) {
++        if (saved.capacity == 0)
++          table_init(&saved);
++        table_put(&saved, name, stack = new_vector());
++      }
++      if (begin[1] == 'u') {
++        vec_push(stack, macro_get(name));
++      } else if (stack->len > 0) {
++        Macro *macro = vec_pop(stack);
++        if (macro != NULL)
++          macro_add(name, macro);
++        else
++          macro_delete(name);
++      }
++    }
++    *pp = NULL;
+   } else {
+-    fprintf(stderr, "Warning: unhandled #pragma: %s\n", p);
+-    *pp = NULL;  // TODO:
++    // The lexer reads "#pragma pack". The others are for other compilers.
++    if ((end - begin) == 4 && strncmp(begin, "pack", 4) == 0)
++      OUTPUT_PPLINE("#pragma %s\n", p);
++    *pp = NULL;
+   }
+ }
+ 
+@@ -791,8 +846,11 @@ static const char *process_directive(PreprocessFile *ppf, const char *line) {
+   } else if ((next = keyword(directive, "pragma")) != NULL) {
+     handle_pragma(&next, ppf->stream.filename);
+   } else if ((next = keyword(directive, "error")) != NULL) {
+-    fprintf(stderr, "%s(%d): error\n", ppf->stream.filename, ppf->stream.lineno);
++    fprintf(stderr, "%s:%d: ", ppf->stream.filename, ppf->stream.lineno);
+     error("%s", line);
++  } else if (keyword(directive, "warning") != NULL) {
++    fprintf(stderr, "%s:%d: warning: %s\n", ppf->stream.filename, ppf->stream.lineno, line);
++    next = NULL;
+   } else if ((next = keyword(directive, "line")) != NULL) {
+     handle_line_directive(&next, &ppf->stream);
+     int flag = 1;
+@@ -845,7 +903,12 @@ const char *get_processed_next_line(void) {
+   }
+ }
+ 
++Vector *pp_files;  // <const char*>  Each file that the preprocessor read.
++
+ void preprocess(FILE *fp, const char *filename) {
++  if (pp_files != NULL)
++    vec_push(pp_files, filename);
++
+   Macro *old_file_macro = macro_get(key_file);
+   Macro *old_line_macro = macro_get(key_line);
+ 
+diff --git a/src/cpp/preprocessor.h b/src/cpp/preprocessor.h
+index e0bbf5d1b2..d293bb436b 100644
+--- a/src/cpp/preprocessor.h
++++ b/src/cpp/preprocessor.h
+@@ -11,6 +11,8 @@ enum IncludeOrder {
+   INC_AFTER,
+ };
+ 
++extern struct Vector *pp_files;
++
+ void init_preprocessor(FILE *ofp);
+ void set_preserve_comment(bool enable);
+ void preprocess(FILE *fp, const char *filename);

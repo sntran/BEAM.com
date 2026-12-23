@@ -105,6 +105,21 @@ project").
 | `0001-wchar-arm64.patch` | `include/tccdefs.h` | `wchar_t` of Linux for arm64 is an unsigned int. | T1 |
 | `0002-prfm-arm64.patch` | `arm64-asm.c`, `arm64-tok.h` | The instruction `prfm` in `__asm__` is a hint and gives a `nop`. | T2 |
 
+## xcc (`patches/xcc/`)
+
+`scripts/xcc.sh` applies them, with `patch -p1`, for the C compiler that
+makes WebAssembly for the edge ([`docs/NIFS.md`](../docs/NIFS.md), "C code
+at the edge"). Each patch has the changes of one part of the compiler, and
+the parts need each other. The file `c_src/wcc/wcc_ar.c` is a new file.
+
+| Patch | File | What it does | Items |
+|---|---|---|---|
+| `0001-front-end.patch` | `src/cc/frontend/` | The types of the arithmetic, the values of constants, the layout of structures and bit fields as in clang, more declarations of C11 and GCC, and no output of a static function that nothing uses. | XC1, XC2, XC3 |
+| `0002-preprocessor.patch` | `src/cpp/` | A space between two tokens that are one token without it, `__COUNTER__`, `push_macro`, `#warning`, and the list of the files for `-MMD`. | XC4 |
+| `0003-wasm-code.patch` | `src/wcc/` | Each `goto` and each `case` in a loop, a value of a small type in its range, and the builtin functions that are one instruction. | XC1, XC5 |
+| `0004-linker.patch` | `src/wcc/wasm_linker.c`, `src/wcc/wasm_obj.c`, `src/util/archive.c` | The objects of LLVM, the symbols of wasi-libc, and an error for a call with other types than the function has. | XC6 |
+| `0005-driver.patch` | `src/wcc/wcc.c`, `src/util/util.c` | The options of a Makefile (`-shared`, `-MMD`, `-include`), `-ar`, the root in the zip, and no file in `/tmp`. | - |
+
 ## WAMR (`patches/wamr/`)
 
 `step_wasm` of `scripts/steps.sh` applies them to the clone of WAMR, in

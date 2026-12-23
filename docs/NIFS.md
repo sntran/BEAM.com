@@ -316,7 +316,8 @@ C code yourself.
 and `tests/programs/c_make_check` is one with Makefiles: its own, and the
 ones of brotli, lz4, cmark and sha3. CI runs them on each system. CI also
 makes the programs of `-o` one time, on Linux for x86_64 with no compiler
-and no make in `PATH`, and runs them on each system.
+and no make in `PATH`, and runs them on each system, and at the edge in
+Node.js.
 
 The compiler is the commit of `scripts/tcc_pins.sh` with the patches of
 `patches/tinycc`, built by `scripts/tcc.sh` with `cosmocc`. The make is
@@ -372,6 +373,50 @@ The limits:
 
 When the Makefile does not work with these tools, `beam.com mix` runs the
 `make` of the system, as Mix does. Its library is for this computer only.
+
+### C code at the edge
+
+The edge part of a program of `-o`, and `--target wasm32`, get the same C
+code in WebAssembly. `beam.com` has a second compiler for it, `wcc`, and
+gives it the same sources, flags and Makefiles. The library is
+`priv/NAME.wasm`, beside `priv/NAME.x86_64.so` and `priv/NAME.aarch64.so`.
+You do not have to change the project, and the computer needs no compiler.
+The runtime loads the library as "Load a NIF library" below tells. For
+Cloudflare Workers, `beam.com --nif-modules` puts it into the Worker.
+
+In a Makefile, `cc` and `ar` are then the ones of `wcc`, and `uname -m`
+gives `wasm32`. The macro `__wasm32__` tells the code which CPU it has:
+`long`, `size_t` and a pointer have 32 bits.
+
+The edge has no threads, no processes, no sockets and no signals, so some
+C code can only run on a computer. Then the program of `-o` has no
+library for the edge, with a warning that names the first error, and the
+native part stays as it is. For `--target wasm32`, an error in the C code
+of the project stops the build, and for a dep it is a warning.
+
+`beam.com` does not compile the C code for the edge when:
+
+- `priv/` of the project has its own `NAME.wasm`.
+- The runtime has the NIF: `bcrypt_elixir`, `argon2_elixir` and
+  `exqlite`.
+- The build has no edge part (`--no-edge`), or `beam.com` runs the project.
+- A package of `elixir_make` has a precompiled library: its Makefile does
+  not run. With `ELIXIR_MAKE_FORCE_BUILD=1`, it runs.
+
+The compiler knows C11 and most extensions of GCC. It has no `asm`, no
+vector types, no `__int128`, no computed `goto`, and `long double` is a
+`double`. The C library is wasi-libc. `setjmp()` works in an `if` or in an
+assignment. A call with other argument types than the function has is an
+error at the link, because the engine would refuse the library.
+
+The compiler does not optimize much, but the engine does. Measured in
+Node.js against `clang -O2`: the same time for jiffy, 1.4 times for
+b64fast, 1.7 times for brotli, 5 times for lz4 and 10 times for sha3.
+
+The compiler is xcc, the commit of `scripts/xcc_pins.sh` with the patches
+of `patches/xcc`, built by `scripts/xcc.sh` with `cosmocc`. It adds about
+1.1 MB to `beam.com`, and a program of `-o` does not have it. A build of
+`beam.com` with `XCC=0` leaves it out.
 
 ## Native NIF objects
 

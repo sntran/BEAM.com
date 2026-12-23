@@ -128,6 +128,9 @@ or rebar3. A custom build can have more, or less:
   Rust). Only with `ELIXIR=1`.
 - `TINYCC=0`: leave out the C compiler and the make for the C code of
   NIFs (about 2.4 MB; see "C code of a project" in [`NIFS.md`](NIFS.md)).
+- `XCC=0`: leave out the C compiler that makes WebAssembly for the edge
+  (about 1.1 MB; see "C code at the edge" in [`NIFS.md`](NIFS.md)). The
+  default is the value of `WASM`.
 - `HEX_FILE_NIFS="picosat_elixir"` (the default): the NIFs of hex.pm
   packages as NIF files, not linked: native NIF objects for both CPUs in
   `lib/beam_com/priv/nifs/APP-VSN/` of the zip (`scripts/nif_object.sh`).

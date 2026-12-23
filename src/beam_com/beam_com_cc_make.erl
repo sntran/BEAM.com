@@ -194,14 +194,18 @@ copy(From, #file_info{size = Size, mtime = Time, mode = Mode}, To) ->
             1
     end.
 
-%% The shared objects of Linux for Arch in Dirs: [{NAME, Data}].
+%% The shared objects of Linux for Arch in Dirs, or for wasm32 the modules
+%% of WebAssembly with the same names: [{NAME, Data}].
 libraries(Dirs, Arch) ->
-    Machine = case Arch of "x86_64" -> 62; "aarch64" -> 183 end,
     lists:ukeysort(1, [{filename:rootname(F), Data}
                        || D <- Dirs, F <- filelib:wildcard("**/*.so", D),
-                          {ok, <<16#7F, "ELF", _:12/binary, 3:16/little, M:16/little, _/binary>> = Data}
-                              <- [file:read_file(filename:join(D, F))],
-                          M =:= Machine]).
+                          {ok, Data} <- [file:read_file(filename:join(D, F))],
+                          is_library(Data, Arch)]).
+
+is_library(<<16#7F, "ELF", _:12/binary, 3:16/little, 62:16/little, _/binary>>, "x86_64") -> true;
+is_library(<<16#7F, "ELF", _:12/binary, 3:16/little, 183:16/little, _/binary>>, "aarch64") -> true;
+is_library(<<0, "asm", 1:32/little, _/binary>>, "wasm32") -> true;
+is_library(_, _) -> false.
 
 %% --- the messages ---------------------------------------------------------------
 

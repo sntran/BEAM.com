@@ -2358,6 +2358,25 @@ defmodule BeamComBuildTest do
       assert :host == :beam_com_build.nif_platforms(%{target: ~c"wasm32-unknown-emscripten"})
     end
 
+    test "the C code for the edge", %{tmp_dir: tmp} do
+      root = String.to_charlist(tmp)
+      edge = fn opts -> :beam_com_build.nif_edge(Map.put(opts, :root, root)) end
+      assert :wanted == edge.(%{target: ~c"wasm32-unknown-emscripten"})
+      assert :wanted == edge.(%{edge_only: true})
+      # No runtime in the zip.
+      assert :none == edge.(%{})
+
+      for f <- ~w(worker/worker.js worker/app.com.js runtime/beam.mjs runtime/beam.wasm) do
+        path = Path.join([tmp, "lib/wasm_host-1/priv", f])
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, "")
+      end
+
+      assert :optional == edge.(%{})
+      assert :none == edge.(%{edge: false})
+      assert :none == edge.(%{nif_platforms: :host})
+    end
+
     test "sys.config for beam_com_script" do
       x = [{:a, ~c"1.0", ~c"0123456789abcdef", [~c"run.sh"]}]
 

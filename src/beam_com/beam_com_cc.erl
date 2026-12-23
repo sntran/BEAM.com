@@ -9,6 +9,10 @@
 %% program of -o has both. The run of a project has only the one of the
 %% computer.
 %%
+%% The edge part of a program, and --target wasm32, get NAME.wasm too, a
+%% library in WebAssembly of a second compiler, wcc of xcc (scripts/xcc.sh).
+%% "wasm32" is then one more CPU here (edge/1).
+%%
 %% The code of a project or a package is (plan/1):
 %%
 %%   1. port_specs of rebar.config, the option of the rebar3 plugin pc:
@@ -25,7 +29,7 @@
 %% BEAM_COM_CC=0 turns this module off.
 -module(beam_com_cc).
 
--export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/4, make_hook/1]).
+-export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/4, make_hook/1, edge/1, file/2]).
 
 -ifdef(TEST).
 -export([flags/2, words/1, inputs/2, fresh/2]).
@@ -40,6 +44,7 @@
 %% expressions of port_specs and port_env.
 -define(SYSTEM(Arch), Arch ++ "-unknown-linux-gnu-64-unix").
 -define(ARCHS, ["x86_64", "aarch64"]).
+-define(EDGE, "wasm32").
 -define(TIMEOUT, 600000).
 
 %% The libraries of the C code of the application Name in Dir, for its priv
@@ -48,41 +53,53 @@
 %% (the build of elixir_make, see beam_com_cc_make:build/3).
 nifs(Name, Dir, Options) ->
     Dep = maps:get(dep, Options, false),
-    case linked(Name) orelse plan_of(Dir, Options) of
-        true ->
+    Archs = archs(Name),
+    case Archs =/= [] andalso plan_of(Dir, Options) of
+        false ->
             [];
         {error, Why} ->
-            problem(Dep, Name, any, Why),
+            problem(Dep, Name, any(Archs), Why),
             [];
         none ->
             [];
         Plan ->
             Tmp = beam_com_build:temp_dir("cc"),
-            try libraries(Name, Dir, Plan, Tmp, Dep)
+            try libraries(Name, Dir, Plan, Archs, Tmp, Dep)
             after file:del_dir_r(Tmp)
             end
     end.
 
-libraries(Name, Dir, {ok, Libs}, Tmp, Dep) ->
-    [{Out, Data} || Lib <- Libs, Arch <- archs(),
-                    {ok, Out, Data} <- [library(Name, Dir, Lib, Arch, Tmp, Dep)]];
-libraries(Name, Dir, {make, What}, Tmp, Dep) ->
-    {Files, Errors} = make_files(Name, What#{root => Dir}, archs(),
+libraries(Name, Dir, {ok, Libs}, Archs, Tmp, Dep) ->
+    Priv = filename:join(Dir, "priv"),
+    lists:append([begin
+                      {Files, Errors} = library(Dir, L, for(Archs, Priv, Lib), Tmp, Dep),
+                      problems(Dep, Name, Priv, Lib, Errors),
+                      Files
+                  end || #{name := Lib} = L <- Libs]);
+libraries(Name, Dir, {make, What}, Archs, Tmp, Dep) ->
+    Priv = filename:join(Dir, "priv"),
+    {Files, Errors} = make_files(Name, What#{root => Dir}, for(Archs, Priv, "**/*"),
                                  fun(Arch) -> filename:join(Tmp, Arch) end),
-    [problem(Dep orelse built(filename:join(Dir, "priv"), "*"), Name, Arch, Why)
-     || {Arch, Why} <- Errors],
+    problems(Dep, Name, Priv, "*", Errors),
     Files.
 
-library(Name, Dir, #{name := Lib} = L, Arch, Tmp, Dep) ->
-    Out = Lib ++ "." ++ Arch ++ ".so",
-    Path = filename:join(Tmp, Out),
-    ok = filelib:ensure_dir(Path),
-    case compile(Dir, L, Arch, Path, Dep) of
-        ok -> {ok, Data} = file:read_file(Path), {ok, Out, Data};
-        {error, Why} ->
-            problem(Dep orelse built(filename:join(Dir, "priv"), Lib), Name, Arch, Why),
-            error
-    end.
+%% {[{File, Data}], [{Arch, Text}]}: one library, for each CPU.
+library(Dir, #{name := Lib} = L, Archs, Tmp, Dep) ->
+    Results = [begin
+                   Path = filename:join(Tmp, file(Lib, Arch)),
+                   ok = filelib:ensure_dir(Path),
+                   {Arch, Path, compile(Dir, L, Arch, Path, Dep)}
+               end || Arch <- Archs],
+    {[{file(Lib, Arch), Data} || {Arch, Path, ok} <- Results, {ok, Data} <- [file:read_file(Path)]],
+     [{Arch, Why} || {Arch, _, {error, Why}} <- Results]}.
+
+%% The file of the library Lib in priv for a CPU.
+file(Lib, ?EDGE) -> Lib ++ ".wasm";
+file(Lib, Arch) -> Lib ++ "." ++ Arch ++ ".so".
+
+%% The CPUs of a library, but not the edge when Priv has its own file.
+for(Archs, Priv, Lib) ->
+    [Arch || Arch <- Archs, Arch =/= ?EDGE orelse filelib:wildcard(Lib ++ ".wasm", Priv) =:= []].
 
 %% The same for the tools of Elixir: the libraries go into Priv, the priv
 %% directory of the application in the build path. A library that is newer
@@ -96,52 +113,47 @@ library(Name, Dir, #{name := Lib} = L, Arch, Tmp, Dep) ->
 write(Name, Dir, Priv, Options) ->
     Dep = maps:get(dep, Options, false),
     Again = maps:get(again, Options, false),
-    case linked(Name) orelse plan_of(Dir, Options) of
-        true ->
+    Archs = archs(Name),
+    case Archs =/= [] andalso plan_of(Dir, Options) of
+        false ->
             ok;
         {ok, Libs} ->
-            Results = [begin
-                           Failed = filename:join(tree(Priv, Name, Arch), "failed"),
-                           case compile(Dir, L, Arch, Path, Dep) of
-                               ok ->
-                                   _ = file:delete(Failed),
-                                   {ok, Out};
-                               {error, Why} ->
-                                   problem(Dep orelse built(Priv, Lib), Name, Arch, Why),
-                                   ok = filelib:ensure_dir(Failed),
-                                   ok = file:write_file(Failed, ""),
-                                   error
-                           end
-                       end || #{name := Lib} = L <- Libs, Arch <- archs(),
-                              Out <- [Lib ++ "." ++ Arch ++ ".so"],
-                              Path <- [filename:join(Priv, Out)],
-                              Inputs <- [inputs(Dir, L)],
-                              not fresh(Path, Inputs),
-                              not (Again andalso fresh(filename:join(tree(Priv, Name, Arch), "failed"),
-                                                       Inputs)),
-                              ok =:= filelib:ensure_dir(Path)],
-            compiled(Name, [Out || {ok, Out} <- Results]),
-            case lists:member(error, Results) of true -> error; false -> ok end;
+            Failed = fun(Arch) -> filename:join(tree(Priv, Name, Arch), "failed") end,
+            Results = [{Lib, Arch, compile(Dir, L, Arch, Path, Dep)}
+                       || #{name := Lib} = L <- Libs, Arch <- for(Archs, filename:join(Dir, "priv"), Lib),
+                          Path <- [filename:join(Priv, file(Lib, Arch))],
+                          Inputs <- [inputs(Dir, L)],
+                          not fresh(Path, Inputs),
+                          not (Again andalso fresh(Failed(Arch), Inputs)),
+                          ok =:= filelib:ensure_dir(Path)],
+            [case Result of
+                 ok -> file:delete(Failed(Arch));
+                 {error, _} -> ok = filelib:ensure_dir(Failed(Arch)),
+                               ok = file:write_file(Failed(Arch), "")
+             end || {_, Arch, Result} <- Results],
+            Status = [problems(Dep, Name, Priv, Lib, [{Arch, Why} || {L, Arch, {error, Why}} <- Results,
+                                                                     L =:= Lib])
+                      || #{name := Lib} <- Libs],
+            compiled(Name, [file(Lib, Arch) || {Lib, Arch, ok} <- Results]),
+            case lists:member(error, Status) of true -> error; false -> ok end;
         {make, What} ->
-            write_make(Name, What#{root => Dir}, Priv, Dep, Again);
+            write_make(Name, What#{root => Dir}, Priv, Archs, Dep, Again);
         {error, Why} ->
-            Again orelse problem(Dep, Name, any, Why),
+            Again orelse problem(Dep, Name, any(Archs), Why),
             error;
         none when Again ->
             %% elixir_make made the libraries (make/4).
             case file:read_file(recipe(Priv, Name)) of
-                {ok, Bin} -> write_make(Name, binary_to_term(Bin, [safe]), Priv, Dep, Again);
+                {ok, Bin} -> write_make(Name, binary_to_term(Bin, [safe]), Priv, Archs, Dep, Again);
                 {error, _} -> ok
             end;
         none ->
             ok
     end.
 
-write_make(Name, What, Priv, Dep, Again) ->
-    Archs = [Arch || Arch <- archs(), not (Again andalso filelib:is_dir(tree(Priv, Name, Arch)))],
-    Errors = make_write(Name, What, Priv, Archs),
-    [problem(Dep orelse built(Priv, "*"), Name, Arch, Why) || {Arch, Why} <- Errors],
-    case Errors of [] -> ok; _ -> error end.
+write_make(Name, What, Priv, Archs0, Dep, Again) ->
+    Archs = [Arch || Arch <- Archs0, not (Again andalso filelib:is_dir(tree(Priv, Name, Arch)))],
+    problems(Dep, Name, Priv, "*", make_write(Name, What, Priv, Archs)).
 
 compiled(_Name, []) -> ok;
 compiled(Name, Outs) ->
@@ -161,7 +173,7 @@ make(App, Cwd, Args, AppPath) ->
     Priv = filename:join(AppPath, "priv"),
     case {os:getenv("BEAM_COM_CC"), lists:member("clean", Args)} of
         {_, true} ->
-            [file:del_dir_r(tree(Priv, App, Arch)) || Arch <- ?ARCHS],
+            [file:del_dir_r(tree(Priv, App, Arch)) || Arch <- [?EDGE | ?ARCHS]],
             _ = file:delete(recipe(Priv, App)),
             ok;
         {"0", _} ->
@@ -174,12 +186,12 @@ make(App, Cwd, Args, AppPath) ->
             What = #{root => Root, cwd => Cwd, args => Args, env => Env, app_path => AppPath},
             ok = filelib:ensure_dir(recipe(Priv, App)),
             ok = file:write_file(recipe(Priv, App), term_to_binary(What)),
-            Errors = make_write(App, What, Priv, archs()),
-            case lists:keytake(host(), 1, Errors) of
-                {value, {_, Why}, _} ->
+            Errors = make_write(App, What, Priv, lists:uniq(archs() ++ archs(App))),
+            case lists:keyfind(host(), 1, Errors) of
+                {_, Why} ->
                     {error, Why};
                 false ->
-                    [problem(true, App, Arch, Why) || {Arch, Why} <- Errors],
+                    _ = problems(true, App, Priv, "*", Errors),
                     ok
             end
     end.
@@ -207,8 +219,9 @@ tree(Priv, Name, Arch) ->
 recipe(Priv, Name) -> tree(Priv, atom_to_list(Name) ++ ".recipe", "make").
 
 %% The errors: [{Arch, Text}].
-make_write(Name, What, Priv, Archs) ->
-    {Files, Errors} = make_files(Name, What, Archs, fun(Arch) -> tree(Priv, Name, Arch) end),
+make_write(Name, #{root := Root} = What, Priv, Archs) ->
+    {Files, Errors} = make_files(Name, What, for(Archs, filename:join(Root, "priv"), "**/*"),
+                                 fun(Arch) -> tree(Priv, Name, Arch) end),
     compiled(Name, [File || {File, Data} <- Files,
                             Path <- [filename:join(Priv, File)],
                             file:read_file(Path) =/= {ok, Data},
@@ -230,7 +243,7 @@ make_files(Name, What0, Archs, Tree) ->
     [io:format(standard_error, "~ts: warning: the Makefile of ~ts for ~ts: ~ts~n",
                [beam_com_make:name(), Name, Arch, Note])
      || {Arch, {ok, _, Note}} <- Results, Note =/= none],
-    {[{Lib ++ "." ++ Arch ++ ".so", Data} || {Arch, {ok, Libs, _}} <- Results, {Lib, Data} <- Libs],
+    {[{file(Lib, Arch), Data} || {Arch, {ok, Libs, _}} <- Results, {Lib, Data} <- Libs],
      [{Arch, Why} || {Arch, {error, Why}} <- Results]}.
 
 %% The make of a hook of rebar.config ({pre_hooks, [{"linux", compile,
@@ -264,24 +277,69 @@ built(Priv, Lib) -> filelib:wildcard(Lib ++ ".{so,dll,wasm,x86_64.o,aarch64.o}",
 %% beam.com has the NIF of the package: ERTS finds it before a file.
 linked(Name) -> lists:member(Name, beam_com_mix:linked()).
 
+%% The problems of one library, or of one make: [{Arch, Text}]. ok or
+%% error. The edge gets no line of its own when a CPU has a problem too: it
+%% is the same one (C++ code, a header that is not there). The edge part of
+%% a program of -o is not all of the program, so its problem is always a
+%% warning, and the result is ok.
+problems(_Dep, _Name, _Priv, _Lib, []) ->
+    ok;
+problems(Dep, Name, Priv, Lib, Errors) ->
+    case lists:keytake(?EDGE, 1, Errors) of
+        {value, {_, Why}, []} ->
+            problem(Dep orelse edge() =:= optional orelse built(Priv, Lib), Name, ?EDGE, Why),
+            case edge() of optional -> ok; _ -> error end;
+        Native ->
+            Rest = case Native of {value, _, Es} -> Es; false -> Errors end,
+            [problem(Dep orelse built(Priv, Lib), Name, Arch, Why) || {Arch, Why} <- Rest],
+            error
+    end.
+
 problem(true, Name, Arch, Why) ->
     {For, Where} = case Arch of
                        any -> {"", ""};
+                       ?EDGE -> {" for WebAssembly", " at the edge"};
                        _ -> {" for " ++ Arch, " on that CPU"}
                    end,
     io:format(standard_error, "~ts: warning: the C code of ~ts is not compiled~ts, so its NIF "
               "does not load~ts: ~ts~n", [beam_com_make:name(), Name, For, Where, Why]);
 problem(false, _Name, any, Why) ->
     throw({error, "the C code: ~ts", [Why]});
+problem(false, _Name, ?EDGE, Why) ->
+    throw({error, "the C code, for WebAssembly: ~ts", [Why]});
 problem(false, _Name, Arch, Why) ->
     throw({error, "the C code, for ~ts: ~ts", [Arch, Why]}).
 
-%% The CPUs of a build: both for a program of -o, else the CPU of the
-%% computer (beam_com_rustler:platforms/1).
+%% The CPU of a problem that all of Archs have.
+any([?EDGE]) -> ?EDGE;
+any(_) -> any.
+
+%% The CPUs of a build of the application Name. beam.com has the NIF of
+%% some packages, and its runtime for the edge has the NIF of some.
+archs(Name) ->
+    [Arch || not linked(Name), Arch <- archs()]
+        ++ [?EDGE || edge() =/= none, not lists:member(Name, beam_com_wasm:edge_nifs()),
+                     compiler(?EDGE) =/= false].
+
+%% Both for a program of -o, else the CPU of the computer (beam_com_rustler:
+%% platforms/1).
 archs() ->
     case beam_com_rustler:all_platforms() orelse os:getenv("BEAM_COM_NIF_PLATFORMS") =:= "all" of
         true -> ?ARCHS;
         false -> [host()]
+    end.
+
+%% The libraries in WebAssembly of a build: none (the run of a project),
+%% optional (the edge part of a program of -o), or wanted (--target wasm32).
+%% The tools of Elixir run in another process, which has the variable.
+edge(Which) when Which =:= none; Which =:= optional; Which =:= wanted ->
+    persistent_term:put({?MODULE, edge}, Which).
+
+edge() ->
+    case {persistent_term:get({?MODULE, edge}, none), os:getenv("BEAM_COM_NIF_EDGE")} of
+        {none, "optional"} -> optional;
+        {none, "wanted"} -> wanted;
+        {Which, _} -> Which
     end.
 
 host() -> hd(string:split(erlang:system_info(system_architecture), "-")).
@@ -457,8 +515,12 @@ nif_init(File) ->
 compile(Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
     %% A function with no declaration is a name that no library has, so the
     %% NIF would not load. Not -w for a package: it hides this error too.
-    Args = ["-shared", "-o", filename:absname(Out), "-Werror=implicit-function-declaration"]
-        ++ Flags(Arch) ++ Files,
+    %% For wcc it is an error always.
+    No = case Arch of
+             ?EDGE -> "-w";
+             _ -> "-Werror=implicit-function-declaration"
+         end,
+    Args = ["-shared", "-o", filename:absname(Out), No] ++ Flags(Arch) ++ Files,
     case compiler(Arch) of
         false ->
             {error, "this beam.com has no C compiler"};
@@ -480,7 +542,11 @@ compile(Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
 compiler(Arch) ->
     Dirs = [persistent_term:get({beam_com_mix, priv}, beam_com_make:priv()),
             "/zip/lib/beam_com/priv"],
-    case [P || D <- Dirs, P <- [filename:join([D, "cc", "tcc-" ++ Arch])], filelib:is_regular(P)] of
+    Program = case Arch of
+                  ?EDGE -> "wcc";
+                  _ -> "tcc-" ++ Arch
+              end,
+    case [P || D <- Dirs, P <- [filename:join([D, "cc", Program])], filelib:is_regular(P)] of
         [Path | _] -> Path;
         [] -> false
     end.

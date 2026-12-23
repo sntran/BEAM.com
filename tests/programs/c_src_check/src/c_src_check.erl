@@ -5,7 +5,9 @@
 %%   beam.com tests/programs/c_src_check --main c_src_check
 %%   beam.com tests/programs/c_src_check --main c_src_check -o c_src_check.com
 %%
-%% Each line ends with "ok", and the last line is "c_src_check: ok".
+%% Each line ends with "ok", and the last line is "c_src_check: ok". The
+%% edge part of the program has the same code in WebAssembly
+%% (tests/host/boot_app_com.mjs runs it).
 -module(c_src_check).
 -export([main/1]).
 
@@ -17,6 +19,10 @@ main(_) ->
           Info =:= ["1 1.414 No such file or directory"]
           andalso lists:prefix(Cpu, erlang:system_info(system_architecture))),
     check("badarg", try point_nif:length(1) catch error:badarg -> true end),
+    [check("the C language: " ++ Group, Number =:= lang_nif:run(N))
+     || {N, Group, Number} <- [{0, "goto and switch", 758248305}, {1, "numbers", 1707273696},
+                               {2, "structures", 1101233164}, {3, "macros", 3370438207},
+                               {4, "functions", 1734202557}]],
     Me = self(),
     [spawn_link(fun() -> [5.0 = point_nif:length(point_nif:new(3.0, 4.0)) || _ <- lists:seq(1, 2000)],
                          Me ! done end) || _ <- lists:seq(1, 50)],

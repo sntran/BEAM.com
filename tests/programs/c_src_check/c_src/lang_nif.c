@@ -1,0 +1,282 @@
+/* The C language, for the two compilers of beam.com: TinyCC makes the
+ * libraries of the CPUs, and wcc the one of the edge. lang_nif:run(Group)
+ * gives a number for the values of a group of functions, and
+ * c_src_check.erl has the numbers of GCC. No value depends on the size of a
+ * long or of a pointer, or on an order that C does not give. */
+#include <erl_nif.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef unsigned char u8;
+typedef signed char s8;
+typedef unsigned short u16;
+
+/* FNV-1a of the values. */
+static __thread uint32_t hash;
+static void out(int v)
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        hash = (hash ^ ((uint32_t)v >> 8 * i & 0xff)) * 16777619u;
+}
+static void text(const char *s)
+{
+    while (*s)
+        out(*s++);
+}
+
+/* goto and switch: WebAssembly has no jump to a label. */
+static int back(int n) { int s = 0; again: s += n; if (--n > 0) goto again; return s; }
+static int into_loop(int n)
+{
+    int i = 0, s = 0;
+    if (n > 5)
+        goto mid;
+    for (i = 0; i < n; ++i) {
+        s += 10;
+    mid:
+        s += i;
+        if (s > 1000)
+            break;
+        if (i == 3)
+            continue;
+        s++;
+    }
+    return s;
+}
+static int into_if(int n)
+{
+    int s = 0;
+    if (n == 1)
+        goto in;
+    if (n & 2) {
+        s += 100;
+    in:
+        s += 7;
+    } else {
+        s += 3;
+        if (n == 4)
+            goto in;
+    }
+    return s;
+}
+static int duff(int n)
+{
+    int c = 0, k = (n + 7) / 8;
+    switch (n % 8) {
+    case 0: do { c++;
+    case 7: c++;
+    case 6: c++;
+    case 5: c++;
+    case 4: c++;
+    case 3: c++;
+    case 2: c++;
+    case 1: c++;
+            } while (--k > 0);
+    }
+    return c;
+}
+static int state(const char *p)
+{
+    int n = 0;
+start:
+    switch (*p) {
+    case 0: goto done;
+    case 'a': p++; n += 1; goto start;
+    case 'b': p++; n += 10; goto b;
+    case 'c' ... 'e': p++; n += 1000; goto start;
+    default: p++; goto start;
+    }
+b:
+    if (*p == 'b') {
+        p++;
+        n += 100;
+        goto b;
+    }
+    goto start;
+done:
+    return n;
+}
+static int nest(int n)
+{
+    int i, j, s = 0;
+    for (i = 0; i < n; i++) {
+        for (j = 0; j < n; j++) {
+            if (j == 2)
+                goto next;
+            if (i * j == 6)
+                goto end;
+            s += i * j + 1;
+        }
+    next:;
+    retry:
+        s++;
+        if (s % 7 == 3)
+            goto retry;
+    }
+end:
+    return s;
+}
+static void labels(void)
+{
+    int i;
+    for (i = 0; i < 12; i++) {
+        out(back(i));
+        out(into_loop(i));
+        out(into_if(i));
+        out(duff(i + 1));
+        out(nest(i));
+    }
+    out(state("aabbbxabqqabcde"));
+}
+
+/* The conversions of small types. */
+static int inc(u8 *d) { if (++d[4] == 0) d[3]++; return d[3] * 1000 + d[4]; }
+static int pre(u8 a) { int r = ++a; return r; }
+static int dec(u8 a) { int r = --a; return r; }
+static int inc16(u16 *a) { return ++*a; }
+static int plus(u8 *a) { int r = (*a += 200); return r; }
+static int set(u8 *a) { int r = (*a = 300); return r; }
+static int sdec(s8 *a) { return --*a; }
+static u16 word(const u8 *p) { return p[0] << 8 | p[1]; }
+static u16 inv(u8 a) { u16 x = ~a; return x; }
+static unsigned cmp(u8 a, s8 b) { return (a > b) | (a - 300 < b) << 1; }
+static int flag(int x) { bool b = false; int r; b |= x; r = b; b = x; r = r * 10 + b; b++; return r * 10 + b; }
+static unsigned udiv(unsigned a, int b) { return a / b + a % b + (a >> 3) + (b >> 3); }
+static long long shift(long long a, u8 n)
+{
+    return (long long)((unsigned long long)a << n) ^ a >> n ^ (long long)((unsigned long long)a >> n);
+}
+static void numbers(void)
+{
+    u8 d[8] = {0, 0, 0, 0, 255, 1, 207, 9}, c = 100;
+    u16 w = 65535;
+    s8 s = -128;
+    volatile double big = 3e9, neg = -2.75;
+    out(inc(d)), out(pre(255)), out(dec(0)), out(inc16(&w)), out(plus(&c)), out(set(&c));
+    out(sdec(&s)), out(word(d + 5)), out(inv(5)), out(cmp(200, -3)), out(flag(0)), out(flag(256));
+    out(udiv(0xfffffff0u, 7)), out((int)(shift(-0x123456789abLL, 5) >> 20));
+    out((unsigned)big >> 1), out((int)neg), out((int)(long long)(big * 1000 / 7));
+    out(-5 / 2), out(-5 % 3), out((int)(0x80000000u / 3)), out((unsigned)-1 > 0), out(-1 < 0u);
+    out((int)((float)16777217 - 16777216.0f)), out((int)(0.1 + 0.2 == 0.3)), out((int)(1e10f / 1e5));
+    out(sizeof(char) == sizeof('a')), out((int)(0x1.8p3 * 2)), out('\377' < 0), out(L'\x3b1');
+}
+
+/* Structures: the layout, bit fields, copies and initial values. */
+struct bits { unsigned a : 3; int b : 5; unsigned long long c : 40; bool d : 1; signed char e; };
+struct deep { char c; struct { short s; int x[3]; } in; union { int i; u8 b[4]; } u; double d; };
+struct __attribute__((packed)) tight { char c; int i; short s; };
+static const struct bits first = {5, -3, 0x1234567890ULL, 1, -7};
+static struct deep table[3] = {{'a', {1, {2, 3}}, {.b = {1, 2, 3, 4}}, 1.5}, [2] = {.in.x[1] = 9, .d = -2}};
+static const int range[8] = {[1 ... 3] = 7, [6] = 1};
+static struct deep make(int n) { struct deep d = table[0]; d.in.x[2] = n; d.c = 'z'; return d; }
+static int sum(struct deep d, struct bits b) { return d.c + d.in.s + d.in.x[2] + (int)d.d + b.b + (int)(b.c >> 8); }
+static void structs(void)
+{
+    struct bits b = first;
+    struct deep d = make(41);
+    struct tight t[2] = {{1, 2, 3}, {4, 5, 6}};
+    int i;
+    b.a += 9, b.b = 31, b.c = ~b.c, b.d = 4;
+    out(b.a), out(b.b), out((int)(b.c >> 3)), out(b.d), out(b.e), out(first.b);
+    out(offsetof(struct deep, in.x)), out(offsetof(struct deep, d)), out(sizeof(t)), out(t[1].i);
+    out(sum(d, first)), out(make(5).in.x[2]), out(table[2].in.x[1]), out((int)table[2].d), out(table[0].u.b[2]);
+    out(sum((struct deep){.c = 3, .d = 8}, (struct bits){.c = 4096}));
+    for (i = 0; i < 8; i++)
+        out(range[i]);
+}
+
+/* The preprocessor. */
+#define NEG -1
+#define CAT_(a, b) a##b
+#define CAT(a, b) CAT_(a, b)
+#define STR_(...) #__VA_ARGS__
+#define STR(...) STR_(__VA_ARGS__)
+#define COUNT(...) COUNT_(__VA_ARGS__, 4, 3, 2, 1)
+#define COUNT_(a, b, c, d, n, ...) n
+#define EMPTY
+#define CALL(f, ...) f(1, ##__VA_ARGS__)
+#define LIST X(red) X(green) X(blue)
+#define X(name) CAT(col_, name),
+enum { LIST colors };
+#undef X
+#define X(name) #name "/"
+#if defined(NEG) && NEG < 0 && !defined NONE && (1 ? 2 : 0) == 2 && 'a' == 97
+#define IF 3
+#elif 1
+#define IF 4
+#endif
+static int one(int a, ...) { return a; }
+static void macros(void)
+{
+    int x = -NEG, y = 3 -NEG, z = 5 - EMPTY-x;
+    out(x), out(y), out(z), out(CAT(CAT(1, 2), 3)), out(COUNT(a, b, c)), out(colors), out(IF);
+    out(CALL(one)), out(CALL(one, 2, 3));
+    text(STR(a  +  "b\n" , 'c')), text(LIST), text(STR(CAT(x, y) NEG));
+}
+
+/* Declarations and functions. */
+_Static_assert(sizeof(int) == 4 && sizeof(long long) == 8, "the integer types");
+static int old(a, b, c) int a; char *b; double c; { return a + b[0] + (int)c; }
+static int (*const functions[])(int) = {back, into_loop, abs};
+static int total(int n, ...)
+{
+    va_list ap, copy;
+    int s = 0, i;
+    va_start(ap, n);
+    va_copy(copy, ap);
+    for (i = 0; i < n; i++)
+        s += i % 2 ? (int)va_arg(ap, double) : va_arg(ap, int);
+    s = s * 100 + va_arg(copy, int);
+    va_end(copy);
+    va_end(ap);
+    return s;
+}
+static int vla(int n)
+{
+    int i, s = 0;
+    for (i = 1; i <= n; i++) {
+        int a[i], j;
+        for (j = 0; j < i; j++)
+            a[j] = j;
+        s += a[i - 1] + (int)(sizeof(a) / sizeof(a[0]));
+    }
+    return s;
+}
+static int by(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static void functions_(void)
+{
+    static int calls;
+    _Alignas(16) char buf[100];
+    int v[] = {5, 3, 9, -1, 7}, i;
+    out(old(1, "A", 2.5)), out(total(4, 1, 2.5, 3, 4.5)), out(vla(20)), out((uintptr_t)buf % 16 == 0);
+    for (i = 0; i < 3; i++)
+        out(functions[i](-4)), out(++calls > 0);
+    qsort(v, 5, sizeof(v[0]), by);
+    for (i = 0; i < 5; i++)
+        out(v[i]);
+    snprintf(buf, sizeof(buf), "%5d|%-6s|%08.3f|%llx|%g|%c|%.3s", -42, "ab", 3.14159, 0x123456789abcdefLL, 1e-7,
+             'z', "abcdef");
+    text(buf);
+    out((int)strtol("-0x1f", NULL, 16)), out((int)(strtod("2.5e3", NULL) * 2)), out((int)strlen(strstr("one two", "tw")));
+}
+
+static ERL_NIF_TERM run(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+    static void (*const groups[])(void) = {labels, numbers, structs, macros, functions_};
+    unsigned n;
+    if (argc != 1 || !enif_get_uint(env, argv[0], &n) || n >= sizeof(groups) / sizeof(groups[0]))
+        return enif_make_badarg(env);
+    hash = 2166136261u;
+    groups[n]();
+    return enif_make_uint(env, hash);
+}
+
+static ErlNifFunc funcs[] = {{"run", 1, run}};
+ERL_NIF_INIT(lang_nif, funcs, NULL, NULL, NULL, NULL)

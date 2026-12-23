@@ -45,6 +45,8 @@ static ERL_NIF_TERM info(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
     (void)argc, (void)argv;
 #ifdef __aarch64__
     const char *cpu = "aarch64";
+#elif defined(__wasm32__)
+    const char *cpu = "wasm32";
 #else
     const char *cpu = "x86_64";
 #endif

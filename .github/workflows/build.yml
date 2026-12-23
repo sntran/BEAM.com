@@ -309,9 +309,10 @@ jobs:
 
       # The programs of -o of two projects with C code (docs/NIFS.md, "C
       # code of a project"), one with port_specs and plain C files, and one
-      # with Makefiles: the compiler in beam.com makes the libraries of
-      # both CPUs. The jobs test and test-bsd run them on each system. PATH
-      # has no compiler and no make.
+      # with Makefiles: the compilers in beam.com make the libraries of
+      # both CPUs, and the ones in WebAssembly for the edge part. The jobs
+      # test and test-bsd run them on each system. PATH has no compiler and
+      # no make.
       - name: Build the programs of the C code
         if: matrix.out == 'beam.com'
         run: |
@@ -341,13 +342,14 @@ jobs:
             fi
             unzip -l "build/$name.com" > build/c_code.out
             case $name in
-              c_src_check) libs="point_nif jiffy b64fast" ;;
+              c_src_check) libs="point_nif lang_nif jiffy b64fast" ;;
               *) libs="greet_nif brotli lz4 cmark sha3" ;;
             esac
             for lib in $libs; do
               for cpu in x86_64 aarch64; do
                 grep -q "priv/$lib\.$cpu\.so$" build/c_code.out
               done
+              grep -q "priv/$lib\.wasm$" build/c_code.out
             done
             "build/$name.com" | tee build/c_code.out
             grep -q "^$name: ok$" build/c_code.out
@@ -773,6 +775,18 @@ jobs:
           sh bin/beam.com "$RUNNER_TEMP/edge_deps_16" -o "$RUNNER_TEMP/edge_deps_16_wasm" --target wasm32 > /dev/null
           grep -q '"lazy_html": {:hex, :lazy_html, "0.1.16"' "$RUNNER_TEMP/edge_deps_16/mix.lock"
           node tests/host/boot_app_com.mjs "$RUNNER_TEMP/edge_deps_16_wasm" edge_deps_16.com --sql --expect 'edge_deps_check: ok'
+
+      # Two projects with C code (docs/NIFS.md, "C code of a project"): the
+      # same lines natively and at the edge, where beam.com compiled each
+      # NIF to WebAssembly. The second one is a file of only the edge part.
+      - name: Programs with C code
+        run: |
+          sh bin/beam.com tests/programs/c_src_check --main c_src_check -o c_src_check.com
+          sh ./c_src_check.com | grep '^c_src_check: ok$'
+          node tests/host/boot_app_com.mjs "$RUNNER_TEMP/wasm32" c_src_check.com --expect 'c_src_check: ok'
+          sh bin/beam.com --nif-modules c_src_check.com "$RUNNER_TEMP/c_nifs" < /dev/null | grep -q '(4 NIF libraries'
+          sh bin/beam.com tests/programs/c_make_check -o c_make_check.com --target wasm32
+          node tests/host/boot_app_com.mjs "$RUNNER_TEMP/wasm32" c_make_check.com --expect 'c_make_check: ok'
 
       # The npm package of this beam.com (package.json, and runtime/ of
       # scripts/npm.sh), as a user installs it: npx beam.com with a download

@@ -7,8 +7,9 @@
  * the start of PATH that has these names of this file (beam_com_cc_names):
  *
  *   make, gmake             the make of the zip (GNU Make, from cosmocc)
- *   cc, gcc, clang, c99     TinyCC of the zip for BEAM_COM_CC_ARCH
- *   ar                      the ar of TinyCC
+ *   cc, gcc, clang, c99     TinyCC of the zip for BEAM_COM_CC_ARCH, or wcc
+ *                           (scripts/xcc.sh) for wasm32, the edge
+ *   ar                      the ar of that compiler
  *   ranlib, strip           nothing to do
  *   c++, g++, clang++       an error: the compiler takes C
  *   cargo, cmake            an error too: a build with them needs more
@@ -55,6 +56,14 @@ static int ends(const char *s, const char *suffix)
     return n > m && strcmp(s + n - m, suffix) == 0;
 }
 
+/* The program in the zip with the compiler for the CPU ARCH. */
+static const char *compiler(const char *arch)
+{
+    return strcmp(arch, "wasm32") == 0     ? "wcc"
+           : strcmp(arch, "aarch64") == 0 ? "tcc-aarch64"
+                                          : "tcc-x86_64";
+}
+
 static int run(const char *program, char **argv)
 {
     char path[256];
@@ -79,14 +88,15 @@ static int cc(int argc, char **argv, const char *arch)
         "-rdynamic", NULL};
     static const char *const out_pair[] = {"-undefined", "-arch", "-isysroot", "-Xlinker", NULL};
     static const char *const modes[] = {"-shared", "-c", "-E", "-S", "-r", "-M", "-MM", "-run", NULL};
-    char **args = calloc(argc + 4, sizeof(char *)), program[64];
+    char **args = calloc(argc + 4, sizeof(char *));
     int i, n = 0, mode = 0, input = 0;
 
     if (!args)
         return 1;
     args[n++] = "cc";
-    /* A function with no declaration is a name that no library has. */
-    args[n++] = "-Werror=implicit-function-declaration";
+    /* A function with no declaration is a name that no library has. For wcc
+     * it is an error always, and its warnings are only noise here. */
+    args[n++] = strcmp(arch, "wasm32") == 0 ? "-w" : "-Werror=implicit-function-declaration";
     for (i = 1; i < argc; i++) {
         if (starts(argv[i], "-Wl,") || one_of(argv[i], out))
             continue;
@@ -109,13 +119,12 @@ static int cc(int argc, char **argv, const char *arch)
                         "not programs\n");
         return 1;
     }
-    snprintf(program, sizeof(program), "tcc-%s", arch);
-    return run(program, args);
+    return run(compiler(arch), args);
 }
 
 static int ar(int argc, char **argv, const char *arch)
 {
-    char **args = calloc(argc + 2, sizeof(char *)), program[64];
+    char **args = calloc(argc + 2, sizeof(char *));
     int i;
 
     if (!args)
@@ -124,8 +133,7 @@ static int ar(int argc, char **argv, const char *arch)
     args[1] = "-ar";
     for (i = 1; i < argc; i++)
         args[i + 1] = argv[i];
-    snprintf(program, sizeof(program), "tcc-%s", arch);
-    return run(program, args);
+    return run(compiler(arch), args);
 }
 
 static int uname_main(int argc, char **argv, const char *arch)
@@ -160,10 +168,11 @@ int beam_com_cc_main(const char *name, int argc, char **argv)
     static const char *const compilers[] = {"cc", "gcc", "clang", "c99", NULL};
     static const char *const cxx[] = {"c++", "g++", "clang++", NULL};
     static const char *const others[] = {"cargo", "cmake", NULL};
+    static const char *const archs[] = {"x86_64", "aarch64", "wasm32", NULL};
     const char *arch = getenv("BEAM_COM_CC_ARCH");
     int i;
 
-    if (!arch || (strcmp(arch, "x86_64") != 0 && strcmp(arch, "aarch64") != 0))
+    if (!arch || !one_of(arch, archs))
         return -1;
     if (strcmp(name, "make") == 0 || strcmp(name, "gmake") == 0) {
         /* The name for $(MAKE): make finds it in PATH. */
