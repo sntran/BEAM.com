@@ -448,11 +448,19 @@ if (Test-Path "examples") {
     # of a project"): c_src/ of the project, and two packages of Hex with
     # port_specs. Then the program of -o of the same project from the job
     # build, with the libraries of both CPUs.
-    $csrc = '(?m)^c_src_check: a resource: ok@@(?m)^c_src_check: the C library on [a-z0-9_]+: ok@@(?m)^c_src_check: badarg: ok@@(?m)^c_src_check: 50 processes: ok@@(?m)^c_src_check: jiffy: .*: ok@@(?m)^c_src_check: b64fast: ok@@(?m)^c_src_check: ok'
+    $csrc = '(?m)^c_src_check: a resource: ok@@(?m)^c_src_check: the C library on [a-z0-9_]+: ok@@(?m)^c_src_check: badarg: ok@@(?m)^c_src_check: the C language: functions: ok@@(?m)^c_src_check: 50 processes: ok@@(?m)^c_src_check: jiffy: .*: ok@@(?m)^c_src_check: b64fast: ok@@(?m)^c_src_check: ok'
     Check "beam.com" $csrc @("tests/programs/c_src_check", "--main", "c_src_check") -Net
     if ((Test-Path (Join-Path $Dir "c_src_check.com")) -or (Skip "c_src_check.com: not in $Dir")) {
         Check "c_src_check.com" $csrc @()
     }
+    # The other compiler, for the edge: this system makes the program, and
+    # the WebAssembly in beam.com runs its libraries.
+    $edge = Join-Path $Dir "c_edge_check.com"
+    Check "beam.com" '(?m)^  edge: [0-9]+ files' @("tests/programs/c_src_check", "--main", "c_src_check", "-o", $edge) -Net
+    $env:BEAM_COM_NIF_NATIVE = "0"
+    Check "c_edge_check.com" ($csrc + '@@(?m)^c_src_check: the C library on wasm32: ok') @()
+    Remove-Item env:BEAM_COM_NIF_NATIVE
+    Remove-Item $edge -Force -ErrorAction SilentlyContinue
     # The same for C code with a Makefile: the project uses elixir_make,
     # and its packages use elixir_make or a hook of rebar3. The make, the
     # compiler, sh, mkdir and cp come from beam.com: PATH has only the

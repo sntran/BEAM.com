@@ -1134,7 +1134,12 @@ defmodule BeamComWasmTest do
   end
 
   test "has_wasm/2" do
-    files = [{~c"lib/a-1/priv/x/a.wasm", ""}, {~c"lib/b-1/priv/b.so", ""}, {~c"lib/b-1/b.wasm", ""}]
+    files = [
+      {~c"lib/a-1/priv/x/a.wasm", ""},
+      {~c"lib/b-1/priv/b.so", ""},
+      {~c"lib/b-1/b.wasm", ""}
+    ]
+
     assert :beam_com_wasm.has_wasm(:a, files)
     refute :beam_com_wasm.has_wasm(:b, files)
     refute :beam_com_wasm.has_wasm(:c, files)

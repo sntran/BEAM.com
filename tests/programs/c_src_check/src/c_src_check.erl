@@ -17,7 +17,7 @@ main(_) ->
     [Cpu | Info] = string:split(point_nif:info(), " "),
     check("the C library on " ++ Cpu,
           Info =:= ["1 1.414 No such file or directory"]
-          andalso lists:prefix(Cpu, erlang:system_info(system_architecture))),
+          andalso (Cpu =:= "wasm32" orelse lists:prefix(Cpu, erlang:system_info(system_architecture)))),
     check("badarg", try point_nif:length(1) catch error:badarg -> true end),
     [check("the C language: " ++ Group, Number =:= lang_nif:run(N))
      || {N, Group, Number} <- [{0, "goto and switch", 758248305}, {1, "numbers", 1707273696},
