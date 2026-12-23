@@ -67,7 +67,11 @@ build(#{root := Root0} = What, Arch, Tree0) ->
         {ok, Links} ->
             Files = files(Root),
             Paths = paths(maps:get(app_path, What, ""), App, Build) ++ [{Root, Src}],
-            Env = env(Arch, Links, App, [{N, replace(V, Paths)} || {N, V} <- maps:get(env, What, [])]),
+            %% The compiler writes what does not work at the edge into this
+            %% file too: a task of Mix can hide the output of make.
+            Notes = filename:join(Tree, "notes"),
+            Env = [{"BEAM_COM_CC_NOTES", Notes}
+                   | env(Arch, Links, App, [{N, replace(V, Paths)} || {N, V} <- maps:get(env, What, [])])],
             Args = [replace(A, Paths) || A <- maps:get(args, What, [])],
             Libs = fun() ->
                            libraries([filename:join(Src, "priv"), filename:join(App, "priv")], Arch)
@@ -97,7 +101,7 @@ build(#{root := Root0} = What, Arch, Tree0) ->
                     case Libs() of
                         [_ | _] = New when Status =:= 0 ->
                             ok = file:write_file(Stamp, Key),
-                            {ok, New, none};
+                            {ok, New, note(file:read_file(Notes))};
                         [_ | _] = New ->
                             {ok, New, message(Text)};
                         [] when Status =:= 0, is_map_key(mix, What) ->
@@ -252,6 +256,15 @@ is_library(<<0, "asm", 1:32/little, _/binary>>, "wasm32") -> true;
 is_library(_, _) -> false.
 
 %% --- the messages ---------------------------------------------------------------
+
+%% What does not work at the edge in the C code (beam_com_cc:note/1), or none.
+note({ok, Lines}) ->
+    case beam_com_cc:note(Lines) of
+        none -> none;
+        Note -> ["the C code ", Note]
+    end;
+note({error, enoent}) ->
+    none.
 
 %% The first error of a compiler, else the last line of make that names a
 %% problem.

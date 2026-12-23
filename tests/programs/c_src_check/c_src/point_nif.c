@@ -54,6 +54,18 @@ static ERL_NIF_TERM info(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
     return enif_make_string(env, buf, ERL_NIF_UTF8);
 }
 
+/* A function that no library at the edge has: only its call fails. */
+#ifdef __wasm32__
+int c_src_check_no_such_function(int);
+#else
+#define c_src_check_no_such_function(x) (x)
+#endif
+static ERL_NIF_TERM only_native(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+    (void)argc, (void)argv;
+    return enif_make_int(env, c_src_check_no_such_function(7));
+}
+
 static int load(ErlNifEnv *env, void **priv, ERL_NIF_TERM arg)
 {
     (void)priv, (void)arg;
@@ -62,6 +74,7 @@ static int load(ErlNifEnv *env, void **priv, ERL_NIF_TERM arg)
 }
 
 static ErlNifFunc funcs[] = {
-    {"new", 2, new_point}, {"length", 1, length, ERL_NIF_DIRTY_JOB_CPU_BOUND}, {"info", 0, info}};
+    {"new", 2, new_point}, {"length", 1, length, ERL_NIF_DIRTY_JOB_CPU_BOUND}, {"info", 0, info},
+    {"only_native", 0, only_native}};
 
 ERL_NIF_INIT(point_nif, funcs, load, NULL, NULL, NULL)

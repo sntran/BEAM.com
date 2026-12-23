@@ -1,5 +1,5 @@
 diff --git a/src/util/util.c b/src/util/util.c
-index c35e85aa60..4a66ef4b83 100644
+index c35e85aa60..535a60acb9 100644
 --- a/src/util/util.c
 +++ b/src/util/util.c
 @@ -20,7 +20,7 @@ static inline ssize_t getline(char **lineptr, size_t *n, FILE *stream) {
@@ -11,7 +11,7 @@ index c35e85aa60..4a66ef4b83 100644
  }
  
  int isutf8first(int c_) {
-@@ -317,6 +317,7 @@ void show_version(const char *exe, int arch) {
+@@ -317,12 +317,30 @@ void show_version(const char *exe, int arch) {
  void error(const char *fmt, ...) {
    va_list ap;
    va_start(ap, fmt);
@@ -19,8 +19,43 @@ index c35e85aa60..4a66ef4b83 100644
    vfprintf(stderr, fmt, ap);
    va_end(ap);
    fprintf(stderr, "\n");
+   exit(1);
+ }
+ 
++// A warning about a part of the program that does not work: on stderr, and in
++// the file BEAM_COM_CC_NOTES, because a build tool can hide stderr.
++void note(const char *fmt, ...) {
++  const char *path = getenv("BEAM_COM_CC_NOTES");
++  FILE *files[] = {stderr, path != NULL ? fopen(path, "a") : NULL};
++  for (int i = 0; i < 2; ++i) {
++    if (files[i] == NULL)
++      continue;
++    va_list ap;
++    va_start(ap, fmt);
++    vfprintf(files[i], fmt, ap);
++    va_end(ap);
++  }
++  if (files[1] != NULL)
++    fclose(files[1]);
++}
++
+ void show_error_line(const char *line, const char *p, int len) {
+   fprintf(stderr, "%s\n", line);
+   size_t pos = p - line;
+diff --git a/src/util/util.h b/src/util/util.h
+index 706de8d3e4..fdc79dd793 100644
+--- a/src/util/util.h
++++ b/src/util/util.h
+@@ -47,6 +47,7 @@ void show_version(const char *exe, int arch);
+ 
+ _Noreturn void error(const char *fmt, ...);
+ 
++void note(const char *fmt, ...);
+ void show_error_line(const char *line, const char *p, int len);
+ 
+ bool is_im8(int64_t x);
 diff --git a/src/wcc/wcc.c b/src/wcc/wcc.c
-index 2efda48d77..51f599669e 100644
+index 2efda48d77..8e9c3a1d0f 100644
 --- a/src/wcc/wcc.c
 +++ b/src/wcc/wcc.c
 @@ -36,7 +36,9 @@ enum SourceType {
@@ -359,7 +394,7 @@ index 2efda48d77..51f599669e 100644
      return false;  // exit
    case Clanguage:
      {
-@@ -680,6 +791,18 @@ static int do_compile(Options *opts) {
+@@ -680,6 +791,19 @@ static int do_compile(Options *opts) {
    if (opts->out_type < OutExecutable)
      return 0;
  
@@ -374,11 +409,12 @@ index 2efda48d77..51f599669e 100644
 +      table_put(opts->exports, name, (void*)name);
 +    }
 +    opts->entry_point = "";
++    opts->linker_opts.stub_undefined = true;
 +  }
    if (opts->entry_point == NULL) {
      opts->entry_point = "_start";
    }
-@@ -694,7 +817,12 @@ static int do_compile(Options *opts) {
+@@ -694,7 +818,12 @@ static int do_compile(Options *opts) {
  }
  
  int main(int argc, char *argv[]) {
@@ -392,7 +428,7 @@ index 2efda48d77..51f599669e 100644
    const char *root = "/usr";
  #else
    const char *root = dirname(strdup(argv[0]));
-@@ -704,14 +832,17 @@ int main(int argc, char *argv[]) {
+@@ -704,14 +833,17 @@ int main(int argc, char *argv[]) {
    }
  #endif
  
@@ -412,7 +448,7 @@ index 2efda48d77..51f599669e 100644
      "__SIZEOF_POINTER__=4",
      "__SIZEOF_INT__=4",
      "__SIZEOF_LONG__=4",
-@@ -732,12 +863,14 @@ int main(int argc, char *argv[]) {
+@@ -732,12 +864,14 @@ int main(int argc, char *argv[]) {
  #endif
    };
    for (size_t i = 0; i < ARRAY_SIZE(kPredefinedMacros); ++i)
@@ -429,7 +465,7 @@ index 2efda48d77..51f599669e 100644
      .sources = new_vector(),
      .root = root,
      .ofn = NULL,
-@@ -761,7 +894,8 @@ int main(int argc, char *argv[]) {
+@@ -761,7 +895,8 @@ int main(int argc, char *argv[]) {
    }
  
    if (!opts.nostdinc) {
@@ -439,7 +475,7 @@ index 2efda48d77..51f599669e 100644
    }
  
    VERBOSES("### Exports\n");
-@@ -772,7 +906,7 @@ int main(int argc, char *argv[]) {
+@@ -772,7 +907,7 @@ int main(int argc, char *argv[]) {
    VERBOSES("\n");
  
    if (opts.out_type >= OutExecutable) {

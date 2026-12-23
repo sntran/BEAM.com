@@ -30,7 +30,8 @@
 %% BEAM_COM_CC=0 turns this module off.
 -module(beam_com_cc).
 
--export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/3, make/4, make_hook/1, edge/1, file/2]).
+-export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/3, make/4, make_hook/1, edge/1, file/2,
+         note/1]).
 
 -ifdef(TEST).
 -export([flags/2, words/1, inputs/2, fresh/2, rebar_config/1]).
@@ -73,7 +74,7 @@ nifs(Name, Dir, Options) ->
 libraries(Name, Dir, {ok, Libs}, Archs, Tmp, Dep) ->
     Priv = filename:join(Dir, "priv"),
     lists:append([begin
-                      {Files, Errors} = library(Dir, L, for(Archs, Priv, Lib), Tmp, Dep),
+                      {Files, Errors} = library(Name, Dir, L, for(Archs, Priv, Lib), Tmp, Dep),
                       problems(Dep, Name, Priv, Lib, Errors),
                       Files
                   end || #{name := Lib} = L <- Libs]);
@@ -85,11 +86,11 @@ libraries(Name, Dir, {make, What}, Archs, Tmp, Dep) ->
     Files.
 
 %% {[{File, Data}], [{Arch, Text}]}: one library, for each CPU.
-library(Dir, #{name := Lib} = L, Archs, Tmp, Dep) ->
+library(Name, Dir, #{name := Lib} = L, Archs, Tmp, Dep) ->
     Results = [begin
                    Path = filename:join(Tmp, file(Lib, Arch)),
                    ok = filelib:ensure_dir(Path),
-                   {Arch, Path, compile(Dir, L, Arch, Path, Dep)}
+                   {Arch, Path, compile(Name, Dir, L, Arch, Path, Dep)}
                end || Arch <- Archs],
     {[{file(Lib, Arch), Data} || {Arch, Path, ok} <- Results, {ok, Data} <- [file:read_file(Path)]],
      [{Arch, Why} || {Arch, _, {error, Why}} <- Results]}.
@@ -120,7 +121,7 @@ write(Name, Dir, Priv, Options) ->
             ok;
         {ok, Libs} ->
             Failed = fun(Arch) -> filename:join(tree(Priv, Name, Arch), "failed") end,
-            Results = [{Lib, Arch, compile(Dir, L, Arch, Path, Dep)}
+            Results = [{Lib, Arch, compile(Name, Dir, L, Arch, Path, Dep)}
                        || #{name := Lib} = L <- Libs, Arch <- for(Archs, filename:join(Dir, "priv"), Lib),
                           Path <- [filename:join(Priv, file(Lib, Arch))],
                           Inputs <- [inputs(Dir, L)],
@@ -555,7 +556,7 @@ nif_init(File) ->
 
 %% --- the compiler ------------------------------------------------------------
 
-compile(Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
+compile(Name, Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
     %% A function with no declaration is a name that no library has, so the
     %% NIF would not load. Not -w for a package: it hides this error too.
     %% For wcc it is an error always.
@@ -573,11 +574,38 @@ compile(Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
             case output(Port, []) of
                 {0, Text} ->
                     Dep orelse Text =:= <<>> orelse io:put_chars(standard_error, Text),
+                    [io:format(standard_error, "~ts: warning: the C code of ~ts ~ts~n",
+                               [beam_com_make:name(), Name, Note])
+                     || Dep, Note <- [note(Text)], Note =/= none],
                     ok;
                 {_, Text} ->
                     _ = file:delete(Out),
                     {error, message(Text)}
             end
+    end.
+
+%% What does not work at the edge in C code that compiles (the warnings of
+%% wcc), as a text after the name of the package, or none:
+%%
+%%   - It calls a function that no library at the edge has. The rest of the
+%%     NIF works.
+%%   - It is for systems where a long has 64 bits.
+note(Text) ->
+    Calls = found(Text, "^warning: (\\S+) does not exist in WebAssembly"),
+    Longs = found(Text, "([^/\\\\\\s:]+:\\d+): warning: a `long' has 32 bits"),
+    Notes = [["calls functions that do not exist at the edge: ", lists:join(", ", Calls),
+              ". Such a call stops there with an error"] || Calls =/= []]
+        ++ [["puts a value of 64 bits into a long, which has 32 bits at the edge (", hd(Longs),
+             "). Its results can be wrong there"] || Longs =/= []],
+    case Notes of
+        [] -> none;
+        _ -> lists:join(". It ", Notes)
+    end.
+
+found(Text, Pattern) ->
+    case re:run(Text, Pattern, [global, multiline, {capture, all_but_first, binary}]) of
+        {match, Found} -> lists:usort(lists:append(Found));
+        nomatch -> []
     end.
 
 %% The program of the compiler for Arch: of this beam_com, else of the zip

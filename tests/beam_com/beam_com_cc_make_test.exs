@@ -318,6 +318,15 @@ defmodule BeamComCcMakeTest do
       assert {:ok, [{~c"x", _}], :none} = ctx.build.(what, ~c"aarch64")
       assert File.read!(Path.join(ctx.tree, "pkg/shell")) =~ "/cc-sh/sh"
       System.put_env(old)
+
+      # The task hides the warnings of the compiler.
+      nif = String.replace(@nif, "VALUE", "(int)(unsigned long)(argc * 5ULL)")
+      ctx.write.(%{"pkg/x.c" => nif})
+      assert {:ok, [{~c"x", _}], note} = ctx.build.(what, ~c"wasm32")
+
+      assert IO.iodata_to_binary(note) =~
+               "the C code puts a value of 64 bits into a long, " <>
+                 "which has 32 bits at the edge (x.c:3)"
     end
 
     test "errors", ctx do

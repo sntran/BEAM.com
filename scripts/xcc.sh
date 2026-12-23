@@ -123,7 +123,7 @@ o=$(echo "$f" | tr '/' '_')
 def=
 # The linker gives the addresses of the stack: no asm.
 case $f in */__init_tls.c) def=-D__pic__ ;; esac
-sh "$work/wcc.com" "-B$work/zip" -c -w $def -DNDEBUG -DBULK_MEMORY_THRESHOLD=32 \
+sh "$work/wcc.com" "-B$work/zip" -c -w -Wno-long-bits $def -DNDEBUG -DBULK_MEMORY_THRESHOLD=32 \
     "-I$(dirname "$libc/$f")" "-I$top/src/include" "-I$top/src/internal" "-I$work/ldbl" \
     "-I$top/arch/wasm32" "-I$top/arch/generic" "-I$libc/libc-top-half/headers/private" \
     "-I$libc/libc-bottom-half/cloudlibc/src/include" "-I$libc/libc-bottom-half/cloudlibc/src" \
@@ -133,7 +133,7 @@ X
 xargs -P "$jobs" -n 1 sh "$work/one.sh" "$libc" "$work" < "$work/files"
 sh "$work/wcc.com" -ar rcs "$zip/lib/libc.a" "$work"/obj/*.o
 for c in crt1-reactor crt1-command; do
-    sh "$work/wcc.com" "-B$zip" -c -w -o "$zip/lib/$c.o" "$bottom/crt/$c.c"
+    sh "$work/wcc.com" "-B$zip" -c -w -Wno-long-bits -o "$zip/lib/$c.o" "$bottom/crt/$c.c"
 done
 
 # zip adds ".zip" to a name with no dot.

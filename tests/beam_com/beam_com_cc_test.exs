@@ -185,6 +185,36 @@ defmodule BeamComCcTest do
     end
   end
 
+  test "note/1: what does not work at the edge" do
+    assert :none == :beam_com_cc.note("a.c:1: warning: unused\n")
+
+    calls =
+      "warning: b_fun does not exist in WebAssembly: its call stops with an error\n" <>
+        "a.c:1: warning: unused\n" <>
+        "warning: a_fun does not exist in WebAssembly: its call stops with an error\n"
+
+    longs =
+      for line <- [10, 20], into: "" do
+        "/tmp/x y/c_src/a.c:#{line}: warning: a `long' has 32 bits, and this value has 64\n"
+      end
+
+    calls_note =
+      "calls functions that do not exist at the edge: a_fun, b_fun. " <>
+        "Such a call stops there with an error"
+
+    longs_note =
+      "puts a value of 64 bits into a long, which has 32 bits at the edge (a.c:10). " <>
+        "Its results can be wrong there"
+
+    for {text, note} <- [
+          {calls, calls_note},
+          {longs, longs_note},
+          {longs <> calls, calls_note <> ". It " <> longs_note}
+        ] do
+      assert note == IO.iodata_to_binary(:beam_com_cc.note(text))
+    end
+  end
+
   describe "a hook of rebar.config that runs make" do
     test "make_hook/1" do
       for {hook, result} <- [
@@ -498,6 +528,53 @@ defmodule BeamComCcTest do
       ctx.write.(%{"c_src/x.c" => "ERL_NIF_INIT(\n"})
       warnings = capture_io(:stderr, fn -> [] = nifs.(%{dep: true}) end)
       assert [_, ""] = String.split(warnings, "\n")
+    end
+
+    # The linker of wcc makes a function that stops its caller. The other
+    # functions of the library work.
+    test "names the functions that do not exist there", ctx do
+      ctx.code.()
+
+      ctx.write.(%{
+        "c_src/sum.c" =>
+          "#include \"add.h\"\n" <>
+            "#ifdef __wasm32__\nint no_such(int);\n#else\n#define no_such(x) (x)\n#endif\n" <>
+            "int sum(int a, int b) { return a < 0 ? no_such(a) : a + b; }\n"
+      })
+
+      :beam_com_cc.edge(:optional)
+
+      warning =
+        capture_io(:stderr, fn ->
+          files = :beam_com_cc.nifs(:cc_app, ctx.dir, %{dep: true})
+          assert {_, <<"\0asm", _::binary>>} = List.keyfind(files, ~c"add.wasm", 0)
+        end)
+
+      assert warning =~
+               "warning: the C code of cc_app calls functions that do not exist at the edge: no_such."
+    end
+
+    # C code for 64-bit systems only: siphash 3.2.0 of Hex.
+    test "names a long that must have 64 bits", ctx do
+      ctx.code.()
+
+      ctx.write.(%{
+        "c_src/sum.c" =>
+          "#include \"add.h\"\n" <>
+            "int sum(int a, int b) {\n" <>
+            "  unsigned long long x = a;\n" <>
+            "  return (int)(((unsigned long)(x << 32) >> 32) + b);\n}\n"
+      })
+
+      :beam_com_cc.edge(:optional)
+      nifs = fn -> :beam_com_cc.nifs(:cc_app, ctx.dir, %{dep: true}) end
+
+      assert capture_io(:stderr, fn -> assert List.keymember?(nifs.(), ~c"add.wasm", 0) end) =~
+               "warning: the C code of cc_app puts a value of 64 bits into a long, " <>
+                 "which has 32 bits at the edge (sum.c:4)."
+
+      :beam_com_cc.edge(:none)
+      assert capture_io(:stderr, fn -> refute List.keymember?(nifs.(), ~c"add.wasm", 0) end) == ""
     end
 
     test "with the variable of the tools of Elixir", ctx do

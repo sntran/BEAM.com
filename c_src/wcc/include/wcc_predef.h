@@ -237,11 +237,14 @@ static inline unsigned long long __builtin_rotateleft64(unsigned long long x, un
 #define __builtin_cos(...) __WCC_LIBC(double cos(double), cos(__VA_ARGS__))
 static inline int __wcc_abs(int x) { return x < 0 ? -x : x; }
 static inline long long __wcc_llabs(long long x) { return x < 0 ? -x : x; }
-extern void *memcpy(void *, const void *, unsigned long);
-extern void *memmove(void *, const void *, unsigned long);
-extern void *memset(void *, int, unsigned long);
-extern int memcmp(const void *, const void *, unsigned long);
-extern unsigned long strlen(const char *);
+/* The type of a size, not of a `long' in the source: wcc has a warning for
+   a value of 64 bits in a `long'. */
+#define __WCC_SIZE __typeof__(sizeof(int))
+extern void *memcpy(void *, const void *, __WCC_SIZE);
+extern void *memmove(void *, const void *, __WCC_SIZE);
+extern void *memset(void *, int, __WCC_SIZE);
+extern int memcmp(const void *, const void *, __WCC_SIZE);
+extern __WCC_SIZE strlen(const char *);
 extern _Noreturn void abort(void);
 
 /* The arithmetic with a check: the result has the type of *(p). */

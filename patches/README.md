@@ -72,6 +72,8 @@ The step `elixir` of the build applies them.
 | `0003-mix-keep-elixir-code-paths.patch` | `lib/mix/lib/mix/tasks/compile.all.ex` | The compile keeps the code paths of the applications of Elixir, also for a project with `language: :erlang`. | EX3 |
 | `0004-mix-beam-com-hook-after-compile.patch` | `lib/mix/lib/mix/tasks/compile.all.ex` | After a compile with no error, Mix calls `:beam_com_mix.compiled/0` when `beam.com` loaded it: the NIF files of `beam.com` go into the priv directories of the deps (`docs/NIFS.md`, "The NIF files of beam.com"). A usual Elixir has no such module. | - |
 | `0005-mix-beam-com-hook-at-start.patch` | `lib/mix/lib/mix.ex` | After the start of Mix, Mix calls `:beam_com_mix.started/0` when `beam.com` loaded it: with no `git` program, or with `BEAM_COM_GIT=client`, the git client of `beam.com` gets the git deps of an `https` or SSH URL (`docs/ELIXIR.md`, "Phoenix in one file"). A usual Elixir has no such module. | - |
+| `0006-mix-beam-com-hook-rebar-config.patch` | `lib/mix/lib/mix/tasks/deps.compile.ex` | Before the compile of a dep of rebar3, Mix calls `:beam_com_mix.rebar_config/2` when `beam.com` loaded it: the config has no plugin `pc` and no hook with make when `beam.com` has the NIF or compiles its C code (`docs/NIFS.md`, "C code of a project"). A usual Elixir has no such module. | - |
+| `0007-mix-beam-com-hook-compilers.patch` | `lib/mix/lib/mix/tasks/compile.all.ex` | Before the compilers run, Mix calls `:beam_com_mix.compilers/1` when `beam.com` loaded it: a compiler that `mix.exs` itself defines and that runs make uses the tools of `beam.com` (`docs/NIFS.md`, "A Makefile"). A usual Elixir has no such module. | - |
 
 ## rustler (`patches/rustler/`)
 
@@ -117,11 +119,11 @@ the parts need each other. `c_src/wcc/wcc_ar.c` is a new file, and
 
 | Patch | File | What it does | Items |
 |---|---|---|---|
-| `0001-front-end.patch` | `src/cc/frontend/` | The types of the arithmetic, the values of constants, the layout of structures and bit fields as in clang, more declarations of C11 and GCC, no output of a static function that nothing uses, and which code can run after a loop. | XC1, XC2, XC3, XC8 |
-| `0002-preprocessor.patch` | `src/cpp/` | A space between two tokens that are one token without it, `__COUNTER__`, `push_macro`, `#warning`, and the list of the files for `-MMD`. | XC4 |
+| `0001-front-end.patch` | `src/cc/frontend/` | The types of the arithmetic, the values of constants, the layout of structures and bit fields as in clang, more declarations of C11 and GCC, no output of a static function that nothing uses, which code can run after a loop, and a warning for a value of 64 bits in a `long`. | XC1, XC2, XC3, XC8, XC10 |
+| `0002-preprocessor.patch` | `src/cpp/` | A space between two tokens that are one token without it, `__COUNTER__`, `push_macro`, `#warning`, the list of the files for `-MMD`, and a limit for `#include`. | XC4, XC11 |
 | `0003-wasm-code.patch` | `src/wcc/` | Each `goto` and each `case` in a loop, `setjmp` in each statement, a value of a small type in its range, the builtin functions that are one instruction, and the end of a function. | XC1, XC5, XC7, XC8 |
-| `0004-linker.patch` | `src/wcc/wasm_linker.c`, `src/wcc/wasm_obj.c`, `src/util/archive.c` | The objects of LLVM, the symbols of wasi-libc, and an error for a call with other types than the function has. | XC6 |
-| `0005-driver.patch` | `src/wcc/wcc.c`, `src/util/util.c` | The options of a Makefile (`-shared`, `-MMD`, `-include`), `-ar`, the root in the zip, and no file in `/tmp`. | - |
+| `0004-linker.patch` | `src/wcc/wasm_linker.c`, `src/wcc/wasm_obj.c`, `src/util/archive.c` | The objects of LLVM, the symbols of wasi-libc, an error for a call with other types than the function has, and a function that stops its caller in place of one that does not exist. | XC6, XC9 |
+| `0005-driver.patch` | `src/wcc/wcc.c`, `src/util/util.c` | The options of a Makefile (`-shared`, `-MMD`, `-include`), `-ar`, the root in the zip, no file in `/tmp`, and a file for the warnings that `beam.com` reads. | - |
 
 ## WAMR (`patches/wamr/`)
 

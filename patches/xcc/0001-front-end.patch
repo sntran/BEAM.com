@@ -225,7 +225,7 @@ index d70daab497..91db28692b 100644
        ++count;
        offset += type_size(member->type);
 diff --git a/src/cc/frontend/expr.c b/src/cc/frontend/expr.c
-index 2a06db0892..7cfbf820ef 100644
+index 2a06db0892..e455d66075 100644
 --- a/src/cc/frontend/expr.c
 +++ b/src/cc/frontend/expr.c
 @@ -4,6 +4,7 @@
@@ -245,7 +245,7 @@ index 2a06db0892..7cfbf820ef 100644
    }
  #endif
    Type *ctype = get_fixnum_type(fxkind, is_unsigned, 0);  // not const.
-@@ -85,6 +86,29 @@ Expr *calc_vla_size(Type *type) {
+@@ -85,12 +86,57 @@ Expr *calc_vla_size(Type *type) {
  }
  #endif
  
@@ -272,10 +272,38 @@ index 2a06db0892..7cfbf820ef 100644
 +  return (Fixnum)value;
 +}
 +
++// A `long' has the size of a pointer: a value of 64 bits does not fit on a
++// 32-bit target. C code for 64-bit systems only often has this error, and its
++// results are then wrong without a message. Only for the word `long' in the
++// source: `size_t' has a type of its own (typedef_type()), because a size of 64
++// bits that becomes a `size_t' is usual. Only -Wno-long-bits hides it, not -w.
++void check_long(const Type *type, Expr *sub, const Token *token) {
++  if (!cc_flags.warn.long_bits || !is_fixnum(type) || !is_fixnum(sub->type) ||
++      type_size(type) >= type_size(sub->type) ||
++      type != get_fixnum_type(FX_LONG, type->fixnum.is_unsigned, type->qualifier))
++    return;
++  size_t bits = type_size(type) * TARGET_CHAR_BIT;
++  if (is_const(sub) && ((UFixnum)sub->fixnum >> bits == 0 || sub->fixnum >> (bits - 1) == -1))
++    return;
++  if (token == NULL || token->line == NULL)
++    return;
++  note("%s:%d: warning: a `long' has %d bits, and this value has %d\n", token->line->filename,
++       token->line->lineno, (int)bits, (int)type_size(sub->type) * TARGET_CHAR_BIT);
++  if (token->begin != NULL)
++    show_error_line(token->line->buf, token->begin, token->end - token->begin);
++}
++
  Expr *make_cast(Type *type, const Token *token, Expr *sub, bool is_explicit) {
    check_cast(type, sub->type, is_zero(sub), is_explicit, token);
    if (same_type(type, sub->type)) {
-@@ -103,13 +127,12 @@ Expr *make_cast(Type *type, const Token *token, Expr *sub, bool is_explicit) {
+     sub->type = type;
+     return sub;
+   }
++  check_long(type, sub, token);
+ 
+   switch (sub->kind) {
+   case EX_FIXNUM: case EX_FLONUM:
+@@ -103,13 +149,12 @@ Expr *make_cast(Type *type, const Token *token, Expr *sub, bool is_explicit) {
            if (is_bool(type))
              fixnum = sub->flonum != 0;
            else
@@ -291,7 +319,7 @@ index 2a06db0892..7cfbf820ef 100644
        case EX_FIXNUM:
          if (type->kind == TY_FLONUM) {
            Flonum flonum = is_unsigned(sub->type)
-@@ -168,6 +191,8 @@ Expr *make_cast(Type *type, const Token *token, Expr *sub, bool is_explicit) {
+@@ -168,6 +213,8 @@ Expr *make_cast(Type *type, const Token *token, Expr *sub, bool is_explicit) {
    return new_expr_cast(type, token, sub);
  }
  
@@ -300,7 +328,7 @@ index 2a06db0892..7cfbf820ef 100644
  static bool cast_numbers(Expr **pLhs, Expr **pRhs, bool make_int) {
    Expr *lhs = *pLhs;
    Expr *rhs = *pRhs;
-@@ -195,40 +220,19 @@ static bool cast_numbers(Expr **pLhs, Expr **pRhs, bool make_int) {
+@@ -195,40 +242,19 @@ static bool cast_numbers(Expr **pLhs, Expr **pRhs, bool make_int) {
        return true;
      }
    }
@@ -354,7 +382,7 @@ index 2a06db0892..7cfbf820ef 100644
    return true;
  }
  
-@@ -406,6 +410,11 @@ case EX_LSHIFT:  value = lval << rval; break; \
+@@ -406,6 +432,11 @@ case EX_LSHIFT:  value = lval << rval; break; \
  case EX_RSHIFT:  value = lval >> rval; break; \
  }
  
@@ -366,7 +394,7 @@ index 2a06db0892..7cfbf820ef 100644
        Fixnum value;
        if (lhs->type->fixnum.is_unsigned) {
          UFixnum lval = lhs->fixnum;
-@@ -430,8 +439,6 @@ case EX_RSHIFT:  value = lval >> rval; break; \
+@@ -430,8 +461,6 @@ case EX_RSHIFT:  value = lval >> rval; break; \
          Flonum rval = rhs->flonum;
          switch (kind) {
          case EX_MUL:
@@ -375,7 +403,7 @@ index 2a06db0892..7cfbf820ef 100644
            if (rval == -1.0)
              return new_expr_unary(EX_NEG, lhs->type, lhs->token, lhs);  // -lhs
            // Fallthrough.
-@@ -478,8 +485,6 @@ case EX_RSHIFT:  value = lval >> rval; break; \
+@@ -478,8 +507,6 @@ case EX_RSHIFT:  value = lval >> rval; break; \
        Flonum lval = lhs->flonum;
        switch (kind) {
        case EX_MUL:
@@ -384,7 +412,7 @@ index 2a06db0892..7cfbf820ef 100644
          if (lval == 1.0)
            return rhs;  // no effect.
          if (lval == -1.0)
-@@ -490,15 +495,13 @@ case EX_RSHIFT:  value = lval >> rval; break; \
+@@ -490,15 +517,13 @@ case EX_RSHIFT:  value = lval >> rval; break; \
        return NULL;
      }
  #endif
@@ -401,7 +429,7 @@ index 2a06db0892..7cfbf820ef 100644
        if (lval == 1)
          return rhs;  // no effect.
        break;
-@@ -514,7 +517,7 @@ case EX_RSHIFT:  value = lval >> rval; break; \
+@@ -514,7 +539,7 @@ case EX_RSHIFT:  value = lval >> rval; break; \
      case EX_LSHIFT:
      case EX_RSHIFT:
        if (lval == 0)
@@ -410,7 +438,7 @@ index 2a06db0892..7cfbf820ef 100644
        break;
      default: break;
      }
-@@ -532,6 +535,7 @@ static Expr *make_expr_addsub(enum ExprKind kind, const Token *tok, Expr *lhs, E
+@@ -532,6 +557,7 @@ static Expr *make_expr_addsub(enum ExprKind kind, const Token *tok, Expr *lhs, E
    assert(ltype != NULL);
    assert(rtype != NULL);
    if (is_number(ltype) && is_number(rtype)) {
@@ -418,7 +446,7 @@ index 2a06db0892..7cfbf820ef 100644
      if (is_const(lhs) && is_const(rhs)) {
  #ifndef __NO_FLONUM
        if (is_flonum(lhs->type) || is_flonum(rhs->type)) {
-@@ -557,36 +561,12 @@ static Expr *make_expr_addsub(enum ExprKind kind, const Token *tok, Expr *lhs, E
+@@ -557,36 +583,12 @@ static Expr *make_expr_addsub(enum ExprKind kind, const Token *tok, Expr *lhs, E
          }
        }
  #endif
@@ -457,7 +485,7 @@ index 2a06db0892..7cfbf820ef 100644
      type = lhs->type;
    } else if (ptr_or_array(ltype)) {
      if (is_fixnum(rtype)) {
-@@ -706,6 +686,11 @@ Expr *make_expr_num_bop(enum ExprKind kind, const Token *tok, Expr *lhs, Expr *r
+@@ -706,6 +708,11 @@ Expr *make_expr_num_bop(enum ExprKind kind, const Token *tok, Expr *lhs, Expr *r
  }
  
  #ifndef __NO_BITFIELD
@@ -469,7 +497,7 @@ index 2a06db0892..7cfbf820ef 100644
  Expr *extract_bitfield_value(Expr *src, const MemberInfo *member) {
    Type *type = src->type;
    bool is_unsigned = type->fixnum.is_unsigned;
-@@ -718,7 +703,7 @@ Expr *extract_bitfield_value(Expr *src, const MemberInfo *member) {
+@@ -718,7 +725,7 @@ Expr *extract_bitfield_value(Expr *src, const MemberInfo *member) {
      if (member->bitfield.position > 0)
        tmp = new_expr_bop(EX_RSHIFT, tmp->type, tmp->token, tmp,
                           new_expr_fixlit(tmp->type, tmp->token, member->bitfield.position));
@@ -478,7 +506,7 @@ index 2a06db0892..7cfbf820ef 100644
      result = new_expr_bop(EX_BITAND, tmp->type, tmp->token, tmp,
                            new_expr_fixlit(tmp->type, tmp->token, mask));
    } else {
-@@ -747,19 +732,20 @@ Expr *extract_bitfield_value(Expr *src, const MemberInfo *member) {
+@@ -747,19 +754,20 @@ Expr *extract_bitfield_value(Expr *src, const MemberInfo *member) {
        result = new_expr_bop(EX_COMMA, result->type, comma->token, comma, result);
    }
    Type *mtype = member->type;
@@ -504,7 +532,7 @@ index 2a06db0892..7cfbf820ef 100644
    Expr *val_masked = make_expr_num_bop(EX_BITAND, tok, val, new_expr_fixlit(type, tok, mask));
    val_masked = make_cast(type, tok, val_masked, false);
    if (member->bitfield.position > 0)
-@@ -826,27 +812,20 @@ static Expr *transform_incdec_of_bitfield(enum ExprKind kind, Expr *target, cons
+@@ -826,27 +834,20 @@ static Expr *transform_incdec_of_bitfield(enum ExprKind kind, Expr *target, cons
    int dec = (kind - EX_PREINC) & INCDEC;
    int post = (kind - EX_PREINC) & PREPOST;
  
@@ -540,7 +568,7 @@ index 2a06db0892..7cfbf820ef 100644
  }
  #endif
  
-@@ -859,6 +838,23 @@ Expr *incdec_of(enum ExprKind kind, Expr *target, const Token *tok) {
+@@ -859,6 +860,23 @@ Expr *incdec_of(enum ExprKind kind, Expr *target, const Token *tok) {
        return transform_incdec_of_bitfield(kind, target, tok, member);
    }
  #endif
@@ -564,7 +592,7 @@ index 2a06db0892..7cfbf820ef 100644
    return new_expr_unary(kind, target->type, tok, target);
  }
  
-@@ -1025,212 +1021,21 @@ static Expr *make_expr_equality_unnested(
+@@ -1025,212 +1043,21 @@ static Expr *make_expr_equality_unnested(
    return NULL;
  }
  
@@ -780,7 +808,7 @@ index 2a06db0892..7cfbf820ef 100644
        }
      }
    }
-@@ -1346,18 +1151,8 @@ static Expr *calc_assign_with(const Token *tok, Expr *lhs, Expr *rhs) {
+@@ -1346,18 +1173,8 @@ static Expr *calc_assign_with(const Token *tok, Expr *lhs, Expr *rhs) {
    case EX_ADD: case EX_SUB:
    case EX_MUL: case EX_DIV:
    case EX_MOD: case EX_BITAND: case EX_BITOR: case EX_BITXOR:
@@ -800,11 +828,37 @@ index 2a06db0892..7cfbf820ef 100644
    }
  }
  
+diff --git a/src/cc/frontend/expr.h b/src/cc/frontend/expr.h
+index 0a3c18c794..9713d7897e 100644
+--- a/src/cc/frontend/expr.h
++++ b/src/cc/frontend/expr.h
+@@ -8,6 +8,7 @@ Expr *calc_type_size(const Type *type);
+ Expr *reserve_vla_type_size(Type *type);
+ Expr *calc_vla_size(Type *type);
+ #endif
++void check_long(const Type *type, Expr *sub, const Token *token);
+ Expr *make_cast(Type *type, const Token *token, Expr *sub, bool is_explicit);
+ Expr *reduce_refer(Expr *expr);
+ Expr *make_refer(const Token *tok, Expr *expr);
 diff --git a/src/cc/frontend/fe_misc.c b/src/cc/frontend/fe_misc.c
-index e990d0cc10..61d4c5fdc3 100644
+index e990d0cc10..656cc345ee 100644
 --- a/src/cc/frontend/fe_misc.c
 +++ b/src/cc/frontend/fe_misc.c
-@@ -67,17 +67,19 @@ bool parse_wopt(const char *optarg, bool value) {
+@@ -26,6 +26,7 @@ int compile_warning_count;
+ int compile_error_count;
+ 
+ CcFlags cc_flags = {
++  .warn = {.long_bits = true},
+   .warn_as_error = false,
+   .common = false,
+   .optimize_level = 0,
+@@ -62,22 +63,25 @@ bool parse_wopt(const char *optarg, bool value) {
+   static const FlagTable kFlagTable[] = {
+     {"unused-variable", offsetof(CcFlags, warn.unused_variable)},
+     {"unused-function", offsetof(CcFlags, warn.unused_function)},
++    {"long-bits", offsetof(CcFlags, warn.long_bits)},
+   };
+   return parse_flag_table(optarg, value, kFlagTable, ARRAY_SIZE(kFlagTable));
  }
  
  void parse_error(enum ParseErrorLevel level, const Token *token, const char *fmt, ...) {
@@ -827,7 +881,7 @@ index e990d0cc10..61d4c5fdc3 100644
      vfprintf(stderr, fmt, ap);
      fprintf(stderr, "\n");
    }
-@@ -259,7 +261,7 @@ bool check_cast(const Type *dst, const Type *src, bool zero, bool is_explicit, c
+@@ -259,7 +263,7 @@ bool check_cast(const Type *dst, const Type *src, bool zero, bool is_explicit, c
    if (!ok || dst->kind == TY_ARRAY) {
      if (token == NULL)
        token = fetch_token();
@@ -836,7 +890,7 @@ index e990d0cc10..61d4c5fdc3 100644
  
      enum ParseErrorLevel level = PE_WARNING;
      if (dst->kind == TY_ARRAY || !is_prim_type(dst) ||
-@@ -509,6 +511,8 @@ void check_funcall_args(Expr *func, Vector *args, Scope *scope) {
+@@ -509,6 +513,8 @@ void check_funcall_args(Expr *func, Vector *args, Scope *scope) {
      arg = str_to_char_array_var(scope, arg);
      if (arg->type->kind == TY_ARRAY)
        arg = make_cast(array_to_ptr(arg->type), arg->token, arg, false);
@@ -845,7 +899,7 @@ index e990d0cc10..61d4c5fdc3 100644
      if (i < paramc) {
        Type *type = types->data[i];
        if (!ensure_type_info(type, arg->token, scope, true))
-@@ -537,6 +541,24 @@ void check_funcall_args(Expr *func, Vector *args, Scope *scope) {
+@@ -537,6 +543,24 @@ void check_funcall_args(Expr *func, Vector *args, Scope *scope) {
      }
      args->data[i] = arg;
    }
@@ -870,7 +924,7 @@ index e990d0cc10..61d4c5fdc3 100644
  }
  
  Vector *extract_varinfo_types(const Vector *vars) {
-@@ -600,10 +622,8 @@ Type *choose_ternary_result_type(Expr *tval, Expr *fval) {
+@@ -600,10 +624,8 @@ Type *choose_ternary_result_type(Expr *tval, Expr *fval) {
      return choose_ternary_result_type(fval, tval);  // Make ttype to pointer, and check again.
    } else if (is_number(ttype) && is_number(ftype)) {
      if (is_flonum(ttype)) {
@@ -883,7 +937,7 @@ index e990d0cc10..61d4c5fdc3 100644
        return ttype;
      } else if (is_flonum(ftype)) {
        return ftype;
-@@ -614,7 +634,16 @@ Type *choose_ternary_result_type(Expr *tval, Expr *fval) {
+@@ -614,7 +636,16 @@ Type *choose_ternary_result_type(Expr *tval, Expr *fval) {
        ttype = &tyInt;
      if (ftype->fixnum.kind >= FX_ENUM)
        ftype = &tyInt;
@@ -901,7 +955,7 @@ index e990d0cc10..61d4c5fdc3 100644
    }
    return NULL;
  }
-@@ -728,12 +757,19 @@ static void check_reachability_stmt(Stmt *stmt) {
+@@ -728,12 +759,19 @@ static void check_reachability_stmt(Stmt *stmt) {
        check_unreachability(stmt->while_.body);
      else
        check_reachability_stmt(stmt->while_.body);
@@ -924,7 +978,7 @@ index e990d0cc10..61d4c5fdc3 100644
      break;
    case ST_FOR:
      if (stmt->for_.cond != NULL && is_const_falsy(stmt->for_.cond)) {
-@@ -743,6 +779,7 @@ static void check_reachability_stmt(Stmt *stmt) {
+@@ -743,6 +781,7 @@ static void check_reachability_stmt(Stmt *stmt) {
          stmt->reach |= REACH_STOP;
        check_reachability_stmt(stmt->for_.body);
      }
@@ -932,7 +986,7 @@ index e990d0cc10..61d4c5fdc3 100644
      break;
    case ST_BLOCK:
  #if XCC_TARGET_ARCH == XCC_ARCH_WASM
-@@ -759,6 +796,7 @@ static void check_reachability_stmt(Stmt *stmt) {
+@@ -759,6 +798,7 @@ static void check_reachability_stmt(Stmt *stmt) {
      break;
    case ST_BREAK:
      stmt->break_.target->reach &= ~REACH_STOP;
@@ -940,7 +994,7 @@ index e990d0cc10..61d4c5fdc3 100644
      stmt->reach |= REACH_STOP;
      break;
    case ST_CASE:
-@@ -770,6 +808,7 @@ static void check_reachability_stmt(Stmt *stmt) {
+@@ -770,6 +810,7 @@ static void check_reachability_stmt(Stmt *stmt) {
      stmt->reach |= REACH_STOP;
      break;
    case ST_CONTINUE:
@@ -949,10 +1003,14 @@ index e990d0cc10..61d4c5fdc3 100644
      break;
    case ST_EXPR:
 diff --git a/src/cc/frontend/fe_misc.h b/src/cc/frontend/fe_misc.h
-index 7505f2966d..0b6f1aecfa 100644
+index 7505f2966d..1ea2f47281 100644
 --- a/src/cc/frontend/fe_misc.h
 +++ b/src/cc/frontend/fe_misc.h
-@@ -33,6 +33,7 @@ typedef struct {
+@@ -30,9 +30,11 @@ enum ParseErrorLevel {
+ typedef struct {
+   bool unused_variable;
+   bool unused_function;
++  bool long_bits;  // check_long()
  } WarningFlags;
  
  typedef struct {
@@ -1174,7 +1232,7 @@ index 012bb59caa..2b0e405ebd 100644
  void init_lexer_for_preprocessor(void);
  void set_source_file(FILE *fp, const char *filename);
 diff --git a/src/cc/frontend/parser.c b/src/cc/frontend/parser.c
-index 54131b3b78..bb964968b7 100644
+index 54131b3b78..5ca520520d 100644
 --- a/src/cc/frontend/parser.c
 +++ b/src/cc/frontend/parser.c
 @@ -74,6 +74,31 @@ static inline void check_goto_labels(Function *func) {
@@ -1255,10 +1313,15 @@ index 54131b3b78..bb964968b7 100644
          vec_push(multi, init);
  
          if (match(TK_COMMA)) {
-@@ -169,6 +219,61 @@ static void def_type(Type *type, Token *ident) {
-   }
- }
- 
+@@ -165,8 +215,63 @@ static void def_type(Type *type, Token *ident) {
+       if (!ensure_type_info(type, ident, curscope, true))
+         return;
+     }
+-    add_typedef(curscope, name, type);
++    add_typedef(curscope, name, typedef_type(name, type));
++  }
++}
++
 +// The attributes `aligned' and `packed' of a variable, a member or a typedef.
 +static Type *align_type(Type *type, ParsedTypeInfo *tinfo) {
 +  if (tinfo->attributes == NULL)
@@ -1310,13 +1373,11 @@ index 54131b3b78..bb964968b7 100644
 +      parse_error(PE_NOFATAL, tok, "static assertion failed: %s", message->str.buf);
 +    else
 +      parse_error(PE_NOFATAL, tok, "static assertion failed");
-+  }
+   }
 +  return true;
-+}
-+
+ }
+ 
  Type *parse_var_def(Type *rawType, ParsedTypeInfo *tinfo) {
-   if (rawType == NULL) {
-     rawType = parse_raw_type(tinfo);
 @@ -176,10 +281,23 @@ Type *parse_var_def(Type *rawType, ParsedTypeInfo *tinfo) {
        return NULL;
    }
@@ -1583,7 +1644,7 @@ index bc04d0ec6c..d3d1246a37 100644
  Expr *parse_const_fixnum(void);
  Expr *parse_assign(void);
 diff --git a/src/cc/frontend/parser_expr.c b/src/cc/frontend/parser_expr.c
-index 660a75ceb9..ca4b8b28e0 100644
+index 660a75ceb9..da2f234540 100644
 --- a/src/cc/frontend/parser_expr.c
 +++ b/src/cc/frontend/parser_expr.c
 @@ -259,7 +259,7 @@ static Expr *literal(Token *tok) {
@@ -1595,7 +1656,15 @@ index 660a75ceb9..ca4b8b28e0 100644
          assert(long_count < (int)ARRAY_SIZE(kCharTable));
          fx = kCharTable[long_count];
  #else
-@@ -634,6 +634,11 @@ static Expr *funcall(Expr *func, Token *tok) {
+@@ -621,6 +621,7 @@ static Expr *lparen(Token *tok) {
+ 
+   if (type->kind != TY_VOID && is_const(sub))
+     return make_cast(type, token, sub, true);
++  check_long(type, sub, token);
+   if (is_fixnum(type) && type->fixnum.kind == FX_BOOL)
+     return make_cond(sub);
+   return sub->type->kind != TY_VOID ? new_expr_cast(type, token, sub) : sub;
+@@ -634,6 +635,11 @@ static Expr *funcall(Expr *func, Token *tok) {
    for (int i = 0; i < args->len; ++i)
      args->data[i] = used_as_value(args->data[i]);
  
@@ -1607,7 +1676,7 @@ index 660a75ceb9..ca4b8b28e0 100644
    check_funcall_args(func, args, curscope);
    Type *functype = get_callee_type(func->type);
    if (functype == NULL) {
-@@ -802,7 +807,7 @@ Expr *parse_assign(void) {
+@@ -802,7 +808,7 @@ Expr *parse_assign(void) {
  
  Expr *parse_const_fixnum(void) {
    parsing_stmt = false;
@@ -1897,7 +1966,7 @@ index 9f7f5798f9..a46b84707c 100644
      for (;;) {
        if (match(TK_ELLIPSIS)) {
 diff --git a/src/cc/frontend/type.c b/src/cc/frontend/type.c
-index f06de8fcc9..ce181606a4 100644
+index f06de8fcc9..716d09f7ee 100644
 --- a/src/cc/frontend/type.c
 +++ b/src/cc/frontend/type.c
 @@ -52,91 +52,48 @@ void set_fixnum_size(enum FixnumKind kind, size_t size, int align) {
@@ -2089,8 +2158,26 @@ index f06de8fcc9..ce181606a4 100644
    return ctype;
  }
  
+@@ -335,6 +307,17 @@ Type *clone_type(const Type *type) {
+   return cloned;
+ }
+ 
++// The types of a size or a pointer are not the type `long' of the source
++// (check_long()).
++Type *typedef_type(const Name *name, Type *type) {
++  static const char *const kNames[] = {"size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t"};
++  for (int i = 0; i < (int)ARRAY_SIZE(kNames); ++i) {
++    if (equal_name(name, alloc_cname(kNames[i])))
++      return clone_type(type);
++  }
++  return type;
++}
++
+ Type *get_callee_type(Type *type) {
+   if (type->kind == TY_PTR)
+     type = type->pa.ptrof;
 diff --git a/src/cc/frontend/type.h b/src/cc/frontend/type.h
-index 28b8d9b1ce..3e1ac4a78a 100644
+index 28b8d9b1ce..a3b33149fa 100644
 --- a/src/cc/frontend/type.h
 +++ b/src/cc/frontend/type.h
 @@ -95,6 +95,7 @@ typedef struct EnumInfo {
@@ -2101,7 +2188,12 @@ index 28b8d9b1ce..3e1ac4a78a 100644
    union {
      struct {
        enum FixnumKind kind;
-@@ -176,6 +177,7 @@ Type *get_callee_type(Type *type);
+@@ -172,10 +173,12 @@ Type *array_to_ptr(Type *type);
+ Type *new_func_type(Type *ret, const Vector *types, bool vaargs);
+ Type *qualified_type(Type *type, int additional);
+ Type *clone_type(const Type *type);
++Type *typedef_type(const Name *name, Type *type);
+ Type *get_callee_type(Type *type);
  
  // Struct
  

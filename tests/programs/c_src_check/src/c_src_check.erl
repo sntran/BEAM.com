@@ -19,6 +19,11 @@ main(_) ->
           Info =:= ["1 1.414 No such file or directory"]
           andalso (Cpu =:= "wasm32" orelse lists:prefix(Cpu, erlang:system_info(system_architecture)))),
     check("badarg", try point_nif:length(1) catch error:badarg -> true end),
+    check("a function that the edge does not have",
+          case Cpu of
+              "wasm32" -> try point_nif:only_native() catch error:{wasm_trap, _} -> true end;
+              _ -> 7 =:= point_nif:only_native()
+          end),
     [check("the C language: " ++ Group, Number =:= lang_nif:run(N))
      || {N, Group, Number} <- [{0, "goto and switch", 1375055269}, {1, "numbers", 1707273696},
                                {2, "structures", 1101233164}, {3, "macros", 3370438207},
