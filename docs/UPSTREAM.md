@@ -5059,6 +5059,17 @@ caught. A `setjmp` in another statement was an error.
 Workaround: `c_src/wcc/traverse_setjmp.c`. A function with `setjmp` has the
 loop of XC5 with a `try` in it, and `longjmp` jumps to a label.
 
+### XC8. The code after `do { if (x) break; abort(); } while (0)`
+
+`wcc` took the end of this loop for code that cannot run, and the same for
+a `continue`. When the function had a `return` after it, the function
+ended with `unreachable`, so each call stopped with a trap. Only a warning
+"unreachable" showed it. The `ABORTIF` of picosat has this form.
+
+Workaround: `0001-front-end.patch` counts the `break` and the `continue`
+of a loop, and `0003-wasm-code.patch` makes each `return` a real one when
+the function ends with `unreachable`.
+
 ## OpenSSL
 
 Seen with OpenSSL 4.0.3, built with its assembly code by `step_openssl`

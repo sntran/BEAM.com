@@ -117,9 +117,9 @@ the parts need each other. `c_src/wcc/wcc_ar.c` is a new file, and
 
 | Patch | File | What it does | Items |
 |---|---|---|---|
-| `0001-front-end.patch` | `src/cc/frontend/` | The types of the arithmetic, the values of constants, the layout of structures and bit fields as in clang, more declarations of C11 and GCC, and no output of a static function that nothing uses. | XC1, XC2, XC3 |
+| `0001-front-end.patch` | `src/cc/frontend/` | The types of the arithmetic, the values of constants, the layout of structures and bit fields as in clang, more declarations of C11 and GCC, no output of a static function that nothing uses, and which code can run after a loop. | XC1, XC2, XC3, XC8 |
 | `0002-preprocessor.patch` | `src/cpp/` | A space between two tokens that are one token without it, `__COUNTER__`, `push_macro`, `#warning`, and the list of the files for `-MMD`. | XC4 |
-| `0003-wasm-code.patch` | `src/wcc/` | Each `goto` and each `case` in a loop, `setjmp` in each statement, a value of a small type in its range, and the builtin functions that are one instruction. | XC1, XC5, XC7 |
+| `0003-wasm-code.patch` | `src/wcc/` | Each `goto` and each `case` in a loop, `setjmp` in each statement, a value of a small type in its range, the builtin functions that are one instruction, and the end of a function. | XC1, XC5, XC7, XC8 |
 | `0004-linker.patch` | `src/wcc/wasm_linker.c`, `src/wcc/wasm_obj.c`, `src/util/archive.c` | The objects of LLVM, the symbols of wasi-libc, and an error for a call with other types than the function has. | XC6 |
 | `0005-driver.patch` | `src/wcc/wcc.c`, `src/util/util.c` | The options of a Makefile (`-shared`, `-MMD`, `-include`), `-ar`, the root in the zip, and no file in `/tmp`. | - |
 

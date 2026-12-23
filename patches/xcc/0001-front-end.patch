@@ -35,7 +35,7 @@ index 3d0c39cb7e..1482da4806 100644
  }
  #endif
 diff --git a/src/cc/frontend/ast.h b/src/cc/frontend/ast.h
-index d40a42e943..e520d1b241 100644
+index d40a42e943..bfb2b434c7 100644
 --- a/src/cc/frontend/ast.h
 +++ b/src/cc/frontend/ast.h
 @@ -23,7 +23,7 @@ typedef int64_t  Fixnum;
@@ -57,7 +57,17 @@ index d40a42e943..e520d1b241 100644
    TK_TYPEOF,
  
    // For preprocessor.
-@@ -492,6 +495,7 @@ typedef struct GotoLabel {
+@@ -359,6 +362,9 @@ VarDecl *new_vardecl(VarInfo *varinfo);
+ enum {
+   REACH_STOP = 1 << 0,
+   REACH_RETURN = 1 << 1,
++  // While a loop is checked: a `break' or a `continue' of it can run.
++  REACH_BREAK = 1 << 2,
++  REACH_CONTINUE = 1 << 3,
+ };
+ 
+ typedef struct {
+@@ -492,6 +498,7 @@ typedef struct GotoLabel {
  #if XCC_TARGET_ARCH == XCC_ARCH_WASM
    // gen_wasm
    int depth;
@@ -791,7 +801,7 @@ index 2a06db0892..7cfbf820ef 100644
  }
  
 diff --git a/src/cc/frontend/fe_misc.c b/src/cc/frontend/fe_misc.c
-index e990d0cc10..722cd146a3 100644
+index e990d0cc10..61d4c5fdc3 100644
 --- a/src/cc/frontend/fe_misc.c
 +++ b/src/cc/frontend/fe_misc.c
 @@ -67,17 +67,19 @@ bool parse_wopt(const char *optarg, bool value) {
@@ -891,16 +901,53 @@ index e990d0cc10..722cd146a3 100644
    }
    return NULL;
  }
-@@ -733,7 +762,8 @@ static void check_reachability_stmt(Stmt *stmt) {
-     if (is_const_truthy(stmt->while_.cond))
-       stmt->reach |= REACH_STOP;
+@@ -728,12 +757,19 @@ static void check_reachability_stmt(Stmt *stmt) {
+       check_unreachability(stmt->while_.body);
+     else
+       check_reachability_stmt(stmt->while_.body);
++    stmt->reach &= ~(REACH_BREAK | REACH_CONTINUE);
+     break;
+   case ST_DO_WHILE:
+-    if (is_const_truthy(stmt->while_.cond))
+-      stmt->reach |= REACH_STOP;
      check_reachability_stmt(stmt->while_.body);
 -    stmt->reach |= stmt->while_.body->reach;
-+    // The value of a return in the body is not at the end of the loop.
-+    stmt->reach |= stmt->while_.body->reach & ~REACH_RETURN;
++    // No code after the loop runs with no `break', when the condition is
++    // always true, or when nothing reaches the condition.
++    // (A return in the body does not leave its value at the end of the loop.)
++    if (!(stmt->reach & REACH_BREAK) &&
++        (is_const_truthy(stmt->while_.cond) ||
++         ((stmt->while_.body->reach & REACH_STOP) && !(stmt->reach & REACH_CONTINUE))))
++      stmt->reach = REACH_STOP;
++    else
++      stmt->reach = 0;
      break;
    case ST_FOR:
      if (stmt->for_.cond != NULL && is_const_falsy(stmt->for_.cond)) {
+@@ -743,6 +779,7 @@ static void check_reachability_stmt(Stmt *stmt) {
+         stmt->reach |= REACH_STOP;
+       check_reachability_stmt(stmt->for_.body);
+     }
++    stmt->reach &= ~(REACH_BREAK | REACH_CONTINUE);
+     break;
+   case ST_BLOCK:
+ #if XCC_TARGET_ARCH == XCC_ARCH_WASM
+@@ -759,6 +796,7 @@ static void check_reachability_stmt(Stmt *stmt) {
+     break;
+   case ST_BREAK:
+     stmt->break_.target->reach &= ~REACH_STOP;
++    stmt->break_.target->reach |= REACH_BREAK;
+     stmt->reach |= REACH_STOP;
+     break;
+   case ST_CASE:
+@@ -770,6 +808,7 @@ static void check_reachability_stmt(Stmt *stmt) {
+     stmt->reach |= REACH_STOP;
+     break;
+   case ST_CONTINUE:
++    stmt->break_.target->reach |= REACH_CONTINUE;
+     stmt->reach |= REACH_STOP;
+     break;
+   case ST_EXPR:
 diff --git a/src/cc/frontend/fe_misc.h b/src/cc/frontend/fe_misc.h
 index 7505f2966d..0b6f1aecfa 100644
 --- a/src/cc/frontend/fe_misc.h

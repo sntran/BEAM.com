@@ -123,10 +123,39 @@ static int nest(int n)
 end:
     return s;
 }
+/* The code after a loop that a "break" or a "continue" ends. */
+#define STOP_IF(c) do { if (!(c)) break; abort(); } while (0)
+struct three { int a, b, c; };
+static struct three stop(int n) { struct three t = {n, 2, 3}; STOP_IF(n < 0); t.b += n; return t; }
+static int leave(int n) { do { if (n > 3) break; return 1; } while (0); return 2; }
+static int go_on(int n) { do { if (n > 3) continue; return 1; } while (n++ < 6); return n; }
+static int inner(int n)
+{
+    do {
+        switch (n) { case 1: break; case 2: return 5; default: continue; }
+        n = 9;
+        break;
+    } while (0);
+    return n;
+}
+static int twice(int n)
+{
+    do {
+        do { if (n >= 0) break; abort(); } while (1);
+        if (++n > 4)
+            break;
+    } while (1);
+    return n;
+}
+static double after(int n) { STOP_IF(n > 99); if (n > 2) return 1.5; else return 2.5; }
+static inline int small(int n) { STOP_IF(n > 99); return n * 2; }
+static int jump_in(int n) { if (n > 2) goto in; STOP_IF(n > 2); return 3; do { in: n++; } while (n < 10); return n; }
 static void labels(void)
 {
     int i;
     for (i = 0; i < 12; i++) {
+        out(stop(i).b), out(leave(i)), out(go_on(i)), out(inner(i)), out(twice(i));
+        out((int)(after(i) * 2)), out(small(i) + small(i + 1)), out(jump_in(i));
         out(back(i));
         out(into_loop(i));
         out(into_if(i));
