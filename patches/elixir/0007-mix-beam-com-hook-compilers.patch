@@ -1,0 +1,41 @@
+Mix.Tasks.Compile.All: a hook of beam.com for the compilers
+
+The mix.exs of a package can define a compiler of its own, a task of Mix
+that runs make (siphash). On a computer with no make and no compiler of
+C, "beam.com mix compile", and the Mix build of "beam.com DIR -o FILE",
+stopped at this package.
+
+Before the compilers run, call :beam_com_mix.compilers/1 when it is
+exported: it runs such a task with the make and the compiler of beam.com,
+and gives the list without it. beam.com loads that module at the start of
+each tool of Elixir. A usual install of Elixir has no such module, so
+nothing changes there.
+
+--- a/lib/mix/lib/mix/tasks/compile.all.ex
++++ b/lib/mix/lib/mix/tasks/compile.all.ex
+@@ -72,6 +72,7 @@
+ 
+         config
+         |> Mix.Task.Compiler.compilers()
++        |> beam_com_compilers()
+         |> Mix.Task.Compiler.run(args)
+       end
+ 
+@@ -105,6 +106,17 @@
+     {status, diagnostics}
+   end
+ 
++  # A hook of beam.com (one file with OTP and Elixir): the compilers that
++  # mix.exs itself defines and that run make use the tools of the file. A
++  # usual install has no module :beam_com_mix.
++  defp beam_com_compilers(compilers) do
++    if function_exported?(:beam_com_mix, :compilers, 1) do
++      :beam_com_mix.compilers(compilers)
++    else
++      compilers
++    end
++  end
++
+   # The code paths of the applications of Elixir stay. Mix itself runs from
+   # them, also for a project with language: :erlang, which does not list
+   # them. In a usual install, the code path has the form ELIXIR/bin/../lib,

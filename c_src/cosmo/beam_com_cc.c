@@ -77,15 +77,17 @@ static int run(const char *program, char **argv)
 /*
  * The arguments of a compiler of Linux or macOS, for TinyCC. Out: the
  * options of a linker and of its optimizer, which a shared object of a NIF
- * does not need (TinyCC stops at most of them), and the libraries of
- * erl_interface and GCC. -bundle of macOS is -shared.
+ * does not need, the ones that only ask for errors or files of GCC (TinyCC
+ * stops at most of them), and the libraries of erl_interface and GCC.
+ * -bundle of macOS is -shared. The folders of -iquote and -idirafter are
+ * the ones of -I: TinyCC has one list for "" and <>.
  */
 static int cc(int argc, char **argv, const char *arch)
 {
     static const char *const out[] = {
         "-static-libgcc", "-flat_namespace", "-lei", "-lerl_interface", "-lerl_interface_st",
         "-lei_st", "-lgcc", "-lgcc_s", "-latomic", "-lstdc++", "-lc++", "-s", "-dynamic",
-        "-rdynamic", NULL};
+        "-rdynamic", "-ansi", "-pedantic-errors", "-save-temps", "-Qunused-arguments", NULL};
     static const char *const out_pair[] = {"-undefined", "-arch", "-isysroot", "-Xlinker", NULL};
     static const char *const modes[] = {"-shared", "-c", "-E", "-S", "-r", "-M", "-MM", "-run", NULL};
     char **args = calloc(argc + 4, sizeof(char *));
@@ -108,6 +110,10 @@ static int cc(int argc, char **argv, const char *arch)
             argv[i] = "-shared";
         if (strcmp(argv[i], "--version") == 0)
             argv[i] = "-v";
+        if (strcmp(argv[i], "-iquote") == 0 || strcmp(argv[i], "-idirafter") == 0)
+            argv[i] = "-I";
+        if (starts(argv[i], "--std="))
+            argv[i]++;
         mode |= one_of(argv[i], modes);
         input |= argv[i][0] != '-' && (ends(argv[i], ".c") || ends(argv[i], ".o"));
         args[n++] = argv[i];

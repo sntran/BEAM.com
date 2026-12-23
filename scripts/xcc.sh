@@ -94,7 +94,7 @@ X
 while read -r h; do
     rm -f "$zip/include/$h"
 done < "$root/c_src/wcc/no_headers.txt"
-cp "$root"/c_src/wcc/include/*.h "$zip/include/"
+cp -R "$root/c_src/wcc/include/." "$zip/include/"
 for h in erl_nif.h erl_nif_api_funcs.h erl_drv_nif.h erl_int_sizes_config.h; do
     for i in $erts; do
         [ ! -f "$i/$h" ] || cp "$i/$h" "$zip/erl/"

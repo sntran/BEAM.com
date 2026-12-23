@@ -139,6 +139,52 @@ defmodule BeamComCcTest do
     end
   end
 
+  # As rebar3 and Mix read them: the script gets the terms of rebar.config.
+  describe "rebar.config.script" do
+    test "changes the terms, or gives them all", %{dir: dir, code: code, write: write} do
+      code.()
+      assert {:ok, []} == :beam_com_cc.rebar_config(dir)
+
+      write.(%{
+        "vars" => "\"-DOFFSET=5\".\n",
+        "rebar.config.script" => """
+        {ok, [Flag]} = file:consult(filename:join(filename:dirname(SCRIPT), "vars")),
+        true = filelib:is_regular("vars"),
+        CONFIG ++ [{port_env, [{"CFLAGS", Flag}]}, {port_specs, [{"priv/x.so", ["c_src/*.c"]}]}].
+        """
+      })
+
+      {:ok, cwd} = :file.get_cwd()
+      assert {:ok, [%{name: ~c"x", flags: flags}]} = :beam_com_cc.plan(dir)
+      assert [~c"-DOFFSET=5"] == flags.(~c"x86_64")
+      assert {:ok, cwd} == :file.get_cwd()
+
+      write.(%{"rebar.config" => "{a, 1}.\n", "rebar.config.script" => "[{b, 2} | CONFIG].\n"})
+      assert {:ok, [b: 2, a: 1]} == :beam_com_cc.rebar_config(dir)
+    end
+
+    test "that fails stops only the build of C code", %{dir: dir, code: code, write: write} do
+      for {script, text} <- [
+            {"rebar_api:info(\"x\", []).\n", "rebar_api"},
+            {"[a.\n", "syntax error"},
+            {"ok.\n", "gives no list"}
+          ] do
+        write.(%{"rebar.config.script" => script})
+        File.rm_rf!(Path.join(dir, "c_src"))
+        assert :none == :beam_com_cc.plan(dir)
+        code.()
+        assert {:error, why} = :beam_com_cc.plan(dir)
+        assert to_string(why) =~ "rebar.config.script"
+        assert to_string(why) =~ text
+      end
+
+      # The compiler is off: the script does not run.
+      System.put_env("BEAM_COM_CC", "0")
+      write.(%{"rebar.config.script" => "exit(ran).\n"})
+      assert :none == :beam_com_cc.plan(dir)
+    end
+  end
+
   describe "a hook of rebar.config that runs make" do
     test "make_hook/1" do
       for {hook, result} <- [

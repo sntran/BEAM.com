@@ -1664,15 +1664,18 @@ copy_priv(From, To) ->
 %% The NIF of the dependency Name (Dir: its source) into Priv, when its
 %% mix.exs has the compiler elixir_make, and beam.com links no NIF of the
 %% package: the precompiled NIF (beam_com_elixir:precompiled_nif/2), else
-%% the library that the make in beam.com makes (beam_com_cc). A failure
-%% gives a warning: the module of the NIF then fails at its load, with the
-%% error of load_nif/2. After a failed download with no library of the
-%% make, Name is in missing_nifs/0.
+%% the library that the make in beam.com makes (beam_com_cc). The same
+%% make is for a package with a Makefile and its own compiler in mix.exs.
+%% A failure gives a warning: the module of the NIF then fails at its
+%% load, with the error of load_nif/2. After a failed download with no
+%% library of the make, Name is in missing_nifs/0.
 elixir_make(Name, Dir, Priv, #{dep := true} = Options) ->
     Config = beam_com_elixir:mix_config(Dir),
     Compilers = proplists:get_value(compilers, Config, []),
     Linked = lists:keymember(Name, 1, beam_com_make:linked_nifs()),
-    case is_list(Compilers) andalso lists:member(elixir_make, Compilers) andalso not Linked of
+    case is_list(Compilers) andalso lists:member(elixir_make, Compilers) of
+        _ when Linked; Compilers =:= [] ->
+            ok;
         true ->
             case beam_com_elixir:precompiled_nif(Dir, Priv) of
                 ok ->
@@ -1691,6 +1694,7 @@ elixir_make(Name, Dir, Priv, #{dep := true} = Options) ->
                     end
             end;
         false ->
+            _ = beam_com_elixir:has_c_makefile(Dir) andalso make_nif(Name, Dir, Priv, Options),
             ok
     end;
 elixir_make(_Name, _Dir, _Priv, _Options) ->

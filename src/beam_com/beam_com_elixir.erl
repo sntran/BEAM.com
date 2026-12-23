@@ -11,7 +11,8 @@
 -module(beam_com_elixir).
 
 -export([available/0, script/1, is_mix/1, mix_project/1, mix_config/1, in_project/2,
-         compile/3, sys_config/1, precompiled_nif/2, platform_builds/3, make_config/1]).
+         compile/3, sys_config/1, precompiled_nif/2, platform_builds/3, make_config/1,
+         own_compilers/2, own_tasks/1, has_c_makefile/1, in_dir/2]).
 
 -ifdef(TEST).
 -export([mix_deps/1]).
@@ -149,13 +150,15 @@ compile_mix_exs(File) ->
 
 %% The make of the package of Dir for beam_com_cc_make, when its mix.exs
 %% has the compiler elixir_make: the directory, the arguments and the
-%% variables of make, as elixir_make reads them. Else none.
+%% variables of make, as elixir_make reads them. A package can also define
+%% its own compiler in mix.exs, which runs make: then the tasks of Mix to
+%% run (mix). Else none.
 make_config(Dir) ->
-    with_project(Dir, fun(_File, _Project) ->
-                              in_dir(Dir, fun() -> make_config_of(Dir, 'Elixir.Mix.Project':config()) end)
+    with_project(Dir, fun(File, _Project) ->
+                              in_dir(Dir, fun() -> make_config_of(File, Dir, 'Elixir.Mix.Project':config()) end)
                       end).
 
-make_config_of(Dir, Config) ->
+make_config_of(MixExs, Dir, Config) ->
     Get = fun(Key, Default) -> proplists:get_value(Key, Config, Default) end,
     Compilers = Get(compilers, []),
     case is_list(Compilers) andalso lists:member(elixir_make, Compilers) of
@@ -172,8 +175,28 @@ make_config_of(Dir, Config) ->
               args => File ++ [str(A) || A <- Get(make_targets, []) ++ Get(make_args, [])],
               env => [{str(K), str(V)} || {K, V} <- maps:to_list(maps:from_list(pairs(Env)))]};
         false ->
-            none
+            case own_compilers(MixExs, Compilers) of
+                [] -> none;
+                Own -> #{mix => own_tasks(Own)}
+            end
     end.
+
+own_tasks(Compilers) -> ["compile." ++ atom_to_list(C) || C <- Compilers].
+
+%% Dir has a Makefile and C code: its own compiler of Mix can run make.
+has_c_makefile(Dir) ->
+    filelib:wildcard("{[Mm]akefile,GNUmakefile}", Dir) =/= []
+        andalso filelib:wildcard("{c_src,src,native}/**/*.c", Dir) =/= [].
+
+%% The compilers of :compilers whose task of Mix is in mix.exs (File).
+own_compilers(File, Compilers) when is_list(Compilers) ->
+    [C || C <- Compilers, is_atom(C),
+          Task <- ['Elixir.Mix.Utils':command_to_module_name(atom_to_binary(C))],
+          Module <- [binary_to_atom(<<"Elixir.Mix.Tasks.Compile.", Task/binary>>)],
+          erlang:function_exported(Module, run, 1),
+          proplists:get_value(source, Module:module_info(compile)) =:= unicode:characters_to_list(File)];
+own_compilers(_File, _Compilers) ->
+    [].
 
 pairs(Env) when is_map(Env) -> maps:to_list(Env);
 pairs(Env) -> Env.

@@ -90,24 +90,37 @@ defmodule BeamComCcMakeTest do
       assert ["Makefile", "get.c"] == Enum.sort(File.ls!(Path.join(ctx.root, "c_src")))
     end
 
-    test "a second build compiles only what changed", ctx do
-      makefile =
-        "all: priv/a.so priv/b.so\npriv/%.so: %.c\n\tmkdir -p priv\n" <>
-          "\t$(CC) -shared -o $@ $<\n\techo $< >> log\n"
+    test "make runs again only after a change, without the old files", ctx do
+      makefile = """
+      all: $(patsubst %.c,priv/%.so,$(wildcard *.c))
+      priv/%.so: %.c
+      \techo $< >> log
+      \tmkdir -p priv
+      \t$(CC) -shared -o $@ $<
+      """
 
       ctx.write.(%{"pkg/Makefile" => makefile, "pkg/a.c" => "int a;", "pkg/b.c" => "int b;"})
-      old = System.os_time(:second) - 60
-      for f <- ["Makefile", "a.c", "b.c"], do: File.touch!(Path.join(ctx.root, f), old)
       log = Path.join(ctx.tree, "pkg/log")
-      assert {:ok, [{~c"a", _}, {~c"b", _}], :none} = ctx.build.(%{}, ~c"x86_64")
+      assert {:ok, [{~c"a", _}, {~c"b", b}] = libs, :none} = ctx.build.(%{}, ~c"x86_64")
       assert "a.c\nb.c\n" == File.read!(log)
-      assert {:ok, [_, _], :none} = ctx.build.(%{}, ~c"x86_64")
+      File.write!(log, "the same copy")
+      assert {:ok, libs, :none} == ctx.build.(%{}, ~c"x86_64")
+      assert "the same copy" == File.read!(log)
+
+      # Another argument, another text, no a.c, and a text with an error.
+      assert {:ok, ^libs, :none} = ctx.build.(%{args: [~c"X=1"]}, ~c"x86_64")
       assert "a.c\nb.c\n" == File.read!(log)
-      # A new time in the future: the clock of a file has seconds.
       ctx.write.(%{"pkg/b.c" => "int b, c;"})
-      File.touch!(Path.join(ctx.root, "b.c"), System.os_time(:second) + 5)
-      assert {:ok, [_, _], :none} = ctx.build.(%{}, ~c"x86_64")
-      assert "a.c\nb.c\nb.c\n" == File.read!(log)
+      assert {:ok, [{~c"a", _}, {~c"b", new}], :none} = ctx.build.(%{}, ~c"x86_64")
+      assert new != b
+      File.rm!(Path.join(ctx.root, "a.c"))
+      assert {:ok, [{~c"b", ^new}], :none} = ctx.build.(%{}, ~c"x86_64")
+      assert "b.c\n" == File.read!(log)
+      ctx.write.(%{"pkg/b.c" => "#error no\n"})
+      assert {:error, text} = ctx.build.(%{}, ~c"x86_64")
+      assert text =~ "#error no"
+      # The build with the error does not count as one that worked.
+      assert {:error, ^text} = ctx.build.(%{}, ~c"x86_64")
     end
 
     test "with BEAM_COM_VERBOSE=1", ctx do
@@ -166,6 +179,147 @@ defmodule BeamComCcMakeTest do
       refute File.exists?(app)
     end
 
+    # MIX_BUILD_PATH is _build/ENV of Mix, and MIX_APP_PATH is
+    # lib/NAME in it: a Makefile can use each of them (picosat_elixir uses
+    # the first one).
+    test "the build path of Mix", ctx do
+      ctx.write.(%{
+        "pkg/Makefile" =>
+          "D = $(MIX_BUILD_PATH)/lib/pkg/priv\n" <>
+            "all: $(D)/x.so $(MIX_APP_PATH)/priv/y.so\n" <>
+            "%.so: x.c\n\tmkdir -p $(@D)\n\t$(CC) -shared -o $@ $<\n",
+        "pkg/x.c" => "int x;"
+      })
+
+      assert {:ok, libs, :none} = ctx.build.(%{}, ~c"x86_64")
+      assert [~c"x", ~c"y"] == Enum.sort(for {name, _} <- libs, do: name)
+
+      # The values of the caller, for a project whose _build is in its root.
+      build = Path.join(ctx.root, "_build/dev")
+      app = Path.join(build, "lib/pkg")
+
+      env = [
+        {~c"MIX_BUILD_PATH", String.to_charlist(build)},
+        {~c"MIX_APP_PATH", String.to_charlist(app)}
+      ]
+
+      File.rm_rf!(ctx.tree)
+      what = %{app_path: String.to_charlist(app), env: env}
+      assert {:ok, [_, _], :none} = ctx.build.(what, ~c"x86_64")
+      refute File.exists?(build)
+    end
+
+    test "the options of GCC and Clang", ctx do
+      options =
+        "-ansi -pedantic-errors -save-temps -Qunused-arguments --std=c99 -iquote inc " <>
+          "-idirafter inc -O3 -g3 -fPIC -fvisibility=hidden -march=native -Wall -Wextra " <>
+          "-Wl,--gc-sections -Wl,-O1 -static-libgcc -undefined dynamic_lookup -arch x86_64"
+
+      ctx.write.(%{
+        "pkg/Makefile" =>
+          "priv/x.so: x.c\n\tmkdir -p priv\n\t$(CC) #{options} -shared -o $@ $<\n",
+        "pkg/x.c" => "#include \"x.h\"\nint x = X;",
+        "pkg/inc/x.h" => "#define X 1\n"
+      })
+
+      for arch <- [~c"x86_64", ~c"aarch64", ~c"wasm32"] do
+        File.rm_rf!(ctx.tree)
+
+        case ctx.build.(%{}, arch) do
+          {:ok, [{~c"x", _}], :none} ->
+            :ok
+
+          # A library for the edge must be a NIF.
+          {:error, text} ->
+            assert arch == ~c"wasm32"
+            assert text =~ "error: undefined symbol: "
+        end
+      end
+    end
+
+    test "the options of elixir_make in mix.exs", ctx do
+      env = Mix.env()
+      on_exit(fn -> Mix.env(env) end)
+      config = fn -> :beam_com_elixir.make_config(String.to_charlist(ctx.root)) end
+
+      write = fn options ->
+        ctx.write.(%{
+          "pkg/mix.exs" => """
+          defmodule OptionsOfMake.MixProject do
+            use Mix.Project
+            def project, do: [app: :pkg, version: "1.0.0", #{options}]
+          end
+          """
+        })
+      end
+
+      write.("compilers: [:elixir_make] ++ Mix.compilers()")
+      assert %{cwd: cwd, args: [], env: []} = config.()
+      assert ctx.root == Path.expand(to_string(cwd))
+
+      write.(
+        ~s(compilers: [:elixir_make], make_cwd: "c_src", make_makefile: "nif.mk", ) <>
+          ~s(make_targets: ["nif"], make_args: ["-s"], make_env: fn -> %{"A" => "1"} end)
+      )
+
+      assert %{
+               cwd: String.to_charlist(Path.join(ctx.root, "c_src")),
+               args: [~c"-f", ~c"nif.mk", ~c"nif", ~c"-s"],
+               env: [{~c"A", ~c"1"}]
+             } == config.()
+
+      write.("compilers: [:leex] ++ Mix.compilers()")
+      assert :none == config.()
+    end
+
+    # The package has no elixir_make: a task of its mix.exs runs make.
+    test "a compiler that mix.exs defines", ctx do
+      ctx.write.(%{
+        "pkg/mix.exs" => """
+        defmodule OwnMake.MixProject do
+          use Mix.Project
+          def project, do: [app: :pkg, version: "1.0.0", compilers: [:own] ++ Mix.compilers()]
+        end
+
+        defmodule Mix.Tasks.Compile.Own do
+          def run(_) do
+            {_, 0} = System.cmd("make", ["out"], stderr_to_stdout: true)
+            :ok
+          end
+        end
+        """,
+        "pkg/Makefile" =>
+          "out: x.c\n\tmkdir -p priv\n\techo $(SHELL) > shell\n" <>
+            "\t$(CC) -shared -o priv/x.so $<\nall:\n\tfalse\n",
+        "pkg/x.c" => "int x;"
+      })
+
+      # make_config/1 reads mix.exs with the environment prod.
+      env = Mix.env()
+      on_exit(fn -> Mix.env(env) end)
+
+      assert %{mix: [~c"compile.own"]} ==
+               :beam_com_elixir.make_config(String.to_charlist(ctx.root))
+
+      what = %{mix: [~c"compile.own"]}
+      assert {:ok, [{~c"x", _}], :none} = ctx.build.(what, ~c"aarch64")
+      refute File.exists?(Path.join(ctx.root, "priv"))
+      refute File.exists?(Path.join(ctx.root, "_build"))
+
+      ctx.write.(%{"pkg/x.c" => "#error no\n"})
+      assert {:error, text} = ctx.build.(what, ~c"aarch64")
+      assert text =~ "error: #error no"
+
+      # With the tools for Windows, and no program in PATH.
+      old = for name <- ["BEAM_COM_CC_SH", "PATH"], do: {name, System.get_env(name)}
+      on_exit(fn -> System.put_env(old) end)
+      System.put_env([{"BEAM_COM_CC_SH", "1"}, {"PATH", "/nowhere"}])
+      ctx.write.(%{"pkg/x.c" => "int y;"})
+      assert {:ok, [{~c"x", _}], :none} = ctx.build.(what, ~c"aarch64")
+      assert File.read!(Path.join(ctx.tree, "pkg/shell")) =~ "/cc-sh/sh"
+      System.put_env(old)
+    end
+
     test "errors", ctx do
       ctx.write.(%{"pkg/Makefile" => "all:\n\techo nothing\n"})
       assert {:error, text} = ctx.build.(%{}, ~c"x86_64")
@@ -218,7 +372,7 @@ defmodule BeamComCcMakeTest do
     end
   end
 
-  test "sync/2: new and changed files, with the time and the mode", ctx do
+  test "files/1 and copy/3: the sources, with the time and the mode", ctx do
     ctx.write.(%{
       "pkg/a.c" => "a",
       "pkg/sub/run.sh" => "#!/bin/sh\n",
@@ -231,17 +385,15 @@ defmodule BeamComCcMakeTest do
     File.chmod!(Path.join(ctx.root, "sub/run.sh"), 0o555)
     File.touch!(Path.join(ctx.root, "a.c"), 1_000_000)
     File.ln_s!("nothing", Path.join(ctx.root, "link"))
-    from = String.to_charlist(ctx.root)
-    to = String.to_charlist(ctx.tree)
-    assert 2 == :beam_com_cc_make.sync(from, to)
+    root = String.to_charlist(ctx.root)
+    files = :beam_com_cc_make.files(root)
+    assert [~c"a.c", ~c"priv", ~c"sub", ~c"sub/run.sh"] == Enum.map(files, &elem(&1, 0))
+    assert :ok == :beam_com_cc_make.copy(files, root, String.to_charlist(ctx.tree))
     assert ["a.c", "priv", "sub"] == Enum.sort(File.ls!(ctx.tree))
     assert [] == File.ls!(Path.join(ctx.tree, "priv"))
+    assert "a" == File.read!(Path.join(ctx.tree, "a.c"))
     assert 1_000_000 == File.stat!(Path.join(ctx.tree, "a.c"), time: :posix).mtime
     assert 0o755 == Bitwise.band(File.stat!(Path.join(ctx.tree, "sub/run.sh")).mode, 0o777)
-    assert 0 == :beam_com_cc_make.sync(from, to)
-    File.write!(Path.join(ctx.root, "a.c"), "b")
-    assert 1 == :beam_com_cc_make.sync(from, to)
-    assert "b" == File.read!(Path.join(ctx.tree, "a.c"))
   end
 
   test "libraries/2: only the shared objects of the CPU", ctx do
@@ -297,6 +449,16 @@ defmodule BeamComCcMakeTest do
         assert String.to_charlist(text) == :beam_com_cc_make.replace(text, [{~c"/a", ~c"/b"}])
       end
     end
+  end
+
+  test "shell/1 and make_flags/1: a path with a space, as a user name of Windows", ctx do
+    assert [] == :beam_com_cc_make.shell(~c"/nowhere")
+    assert false == :beam_com_cc_make.make_flags([])
+    ctx.write.(%{"First Last $x/sh" => ""})
+    links = String.to_charlist(Path.join(ctx.tmp_dir, "First Last $x"))
+    assert [shell] = :beam_com_cc_make.shell(links)
+    assert to_string(shell) =~ ~S"/First\ Last\ $$x/sh"
+    assert to_string(:beam_com_cc_make.make_flags([shell])) =~ ~S"/First\\\ Last\\\ $$$$x/sh"
   end
 
   test "message/1: the first error, else the last line" do
