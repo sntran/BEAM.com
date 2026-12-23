@@ -28,6 +28,15 @@ notes of its release.
   `beam.com`, and not in a program. C code that opens a socket or starts a
   program has no build for the edge, and a warning tells it. See "C code
   at the edge" in `docs/NIFS.md`.
+- The C code of more packages compiles with no compiler on the computer:
+  a package with `rebar.config.script` (esqlite, cache_tab, jiffy), one
+  whose Makefile uses the build path of Mix (picosat_elixir), and one with
+  a compiler of its own in `mix.exs` that runs make (siphash). esqlite and
+  picosat_elixir have a NIF at the edge too. `beam.com` keeps no build of
+  picosat_elixir, so its version is free, and `beam.com` is about 77 KB smaller.
+- A warning names the C code that does not work at the edge as it does on
+  a computer: a function that does not exist there, and a value of 64 bits
+  in a `long`, which has 32 bits there.
 - `beam.com mix` on Windows sets `MAKE` for `elixir_make`, as on the other
   systems. Before, a dep with `elixir_make`, such as exqlite, stopped
   with `"make" not found in the path`.
@@ -269,9 +278,6 @@ notes of its release.
   builds of vix, rusty_csv and ex_pdfium add about 13 MB for each
   platform. `beam.com DIR` gets only the build of the computer. See "One
   program for each platform" in `docs/NIFS.md`.
-- beam.com has the NIF of picosat_elixir 0.2.3 as NIF files: native NIF
-  objects for x86_64 and aarch64 in its zip, not linked. The build option
-  `HEX_FILE_NIFS` names these packages (`HEX_FILE_NIFS=` for none).
 - On FreeBSD, OpenBSD and NetBSD, rustler_precompiled and elixir_make get
   the shared object of Linux for x86_64: beam.com sets `TARGET_ARCH`,
   `TARGET_OS=linux` and `TARGET_ABI=gnu` when none of them has a value.

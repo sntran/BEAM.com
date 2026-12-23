@@ -316,10 +316,9 @@ defmodule BeamComMakeTest do
       assert [] == :beam_com_make.file_nifs(:filename.join(ctx.dir, ~c"none"))
     end
 
-    # This repository has no priv/nifs: the step bundle of
-    # scripts/steps.sh adds the native NIF objects of HEX_FILE_NIFS, and
-    # its step test checks them in the zip. beam.com has no lazy_html: the
-    # package uses its precompiled NIF library.
+    # This repository and a release have no priv/nifs: a custom build adds
+    # it. beam.com has no lazy_html: the package uses its precompiled NIF
+    # library.
     test "nif_files/2 and file_nifs/0: the files of beam.com" do
       assert [] == :beam_com_make.nif_files(:lazy_html, ~c"0.1.16")
       assert [] == :beam_com_make.nif_files(:other, ~c"0.1.16")

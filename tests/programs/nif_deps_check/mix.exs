@@ -2,7 +2,7 @@
 # custom build (tests/run.sh, tests/run.ps1, docs/NIFS.md):
 #
 #   - esqlite, exqlite, bcrypt_elixir and argon2_elixir: linked NIFs.
-#   - picosat_elixir: native NIF objects (FILE_NIFS of scripts/steps.sh).
+#   - picosat_elixir (elixir_make): the C compiler in beam.com.
 #   - vix (elixir_make), rusty_csv and ex_pdfium (rustler_precompiled):
 #     the precompiled NIF libraries of the packages.
 #

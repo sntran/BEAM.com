@@ -61,7 +61,7 @@ gets its NIF in one of these ways, with no custom build of `beam.com`:
   package must be a version that the line gives.
 - The NIF files of `beam.com`: native NIF objects of the package in the
   zip of `beam.com` (below). `beam.com --version` gives them after "NIF
-  files" (picosat_elixir in a release).
+  files" (none in a release).
 - A precompiled NIF library of the package: `beam.com` gets the file of
   the computer, as the package gets it with the usual Mix, and loads it
   (see "Precompiled NIF libraries of Linux" and "Precompiled NIF
@@ -195,7 +195,7 @@ directory of the source of each package before it compiles, as Mix does:
 the mix task `rustler.new` of rustler reads its templates then.
 
 Mix itself builds a project with `config/runtime.exs`, and a project of
-`beam.com mix`. There, two hooks in Mix do the same work:
+`beam.com mix`. There, three hooks in Mix do the same work:
 
 - After the compile of each dep, Mix loads the module `Rustler` of
   `beam.com` again (`beam_com_mix:compiled/0`, `patches/elixir/0004`).
@@ -203,6 +203,9 @@ Mix itself builds a project with `config/runtime.exs`, and a project of
   compiler of C. Its NIF is linked into `beam.com`, so rebar3 gets a
   config with no `pc` (`beam_com_mix:rebar_config/2`,
   `patches/elixir/0006`).
+- A package such as siphash has its own compiler in `mix.exs`, which runs
+  make. The make and the C compiler of `beam.com` do its work ("A
+  Makefile", below; `beam_com_mix:compilers/1`, `patches/elixir/0007`).
 
 `tests/programs/nif_release_check` is such a project, with tiktoken,
 rustler, ex_ratatui and esqlite.
@@ -257,9 +260,11 @@ The C code is one of these:
 
 1. `port_specs` of `rebar.config`, the option of the plugin `pc` of
    rebar3. It names the files of each library, and `port_env` gives the
-   flags. `beam.com` uses the entries for Linux.
+   flags. `beam.com` uses the entries for Linux, and it runs
+   `rebar.config.script` as rebar3 does.
 2. A `Makefile` ("A Makefile", below): the compiler `elixir_make` of
-   `mix.exs`, or a hook of `rebar.config` that only runs make, such as
+   `mix.exs`, a compiler that `mix.exs` itself defines and that runs
+   make, or a hook of `rebar.config` that only runs make, such as
    `{pre_hooks, [{"linux", compile, "make -C c_src"}]}`.
 3. The folder `c_src/`, when the project has none of these and no build
    file (`Makefile`, `CMakeLists.txt`, `configure` and others). Each file
@@ -302,9 +307,8 @@ The limits:
   does `ei.h`.
 - The code is slower than the code of GCC, because TinyCC does not
   optimize. Measured on x86_64: 1.5 times the time for a hash of bcrypt,
-  2 times for SQLite, and 5.6 times for Argon2.
-- `rebar.config.script` counts only with `beam.com mix`: the builder of
-  `beam.com DIR` does not run it.
+  2 times for SQLite, 1.6 to 2.6 times for the SAT solver of
+  picosat_elixir, and 5.6 times for Argon2.
 
 An error in the C code of the project stops the build. For a dep, or when
 `priv/` has the library of another build, it is a warning that names the
@@ -314,7 +318,8 @@ C code yourself.
 
 `tests/programs/c_src_check` is a project with C code, jiffy and b64fast,
 and `tests/programs/c_make_check` is one with Makefiles: its own, and the
-ones of brotli, lz4, cmark and sha3. CI runs them on each system. CI also
+ones of brotli, lz4, cmark, sha3, picosat_elixir and siphash. For the
+edge, it also has the C code of esqlite. CI runs them on each system. CI also
 makes the programs of `-o` one time, on Linux for x86_64 with no compiler
 and no make in `PATH`, and runs them on each system, and at the edge in
 Node.js.
@@ -357,14 +362,26 @@ for `nmake` does not count: `beam.com` uses the `Makefile`.
 
 make runs in a copy of the package, one for each CPU
 (`src/beam_com/beam_com_cc_make.erl`), so the source does not change. With
-`beam.com mix`, the copies stay in `_build/ENV/beam_com_cc/`, and make
-compiles only what changed. Each shared object that the Makefile writes
+`beam.com mix`, the copies stay in `_build/ENV/beam_com_cc/`. make runs
+again only after a change of a file, and then in a new copy, so no object
+of an earlier build stays. Each shared object that the Makefile writes
 into `priv/` or into `$(MIX_APP_PATH)/priv` becomes `priv/NAME.ARCH.so`.
+
+A `mix.exs` can define a compiler of its own, a task of Mix that runs make
+(siphash). `beam.com` runs the task in such a copy when `mix.exs` has the
+name in `:compilers` and the package has a `Makefile` and C files in
+`c_src/`, `src/` or `native/`. With `beam.com mix`, Mix runs the task as
+usual when it makes no library, or when it does not work with the tools of
+`beam.com` (a warning).
 
 The limits:
 
 - The compiler makes libraries, not programs. A package that also makes a
   program for a port gets its NIF, with a warning.
+- make takes a space for the end of a file name. A Makefile that uses the
+  full path of its folder, as the one of sha3 does, does not work in a
+  project folder with a space in its path, with this make and with each
+  other one.
 - In a dep, `beam.com DIR` does not run the aliases of `mix.exs`. A
   project with `elixir_make` in its own `mix.exs`, and each project of
   `beam.com mix`, uses Mix itself.
@@ -386,7 +403,11 @@ Cloudflare Workers, `beam.com --nif-modules` puts it into the Worker.
 
 In a Makefile, `cc` and `ar` are then the ones of `wcc`, and `uname -m`
 gives `wasm32`. The macro `__wasm32__` tells the code which CPU it has:
-`long`, `size_t` and a pointer have 32 bits.
+`long`, `size_t` and a pointer have 32 bits, as in each compiler for
+WebAssembly on the edge. Caution: C code that puts a value of 64 bits into
+a `long` gives wrong results there. siphash 3.2.0 is such a package. The
+compiler looks for such code, and a warning names the package and the
+line. Use `uint64_t` and `enif_make_uint64()` in your own code.
 
 Erlang processes, `gen_tcp` and `ssl` work at the edge, because the
 runtime of `beam.com` makes them with the functions of the host
@@ -402,6 +423,10 @@ a thread or a program and cannot open a connection:
 - `pthread_create()` compiles and gives the error `ENOTSUP` when the code
   calls it. `enif_thread_create()` also fails.
 - `signal()` compiles, and no signal comes from outside the library.
+- A function that the code declares and that no library has at the edge
+  (`sqlite3_load_extension()` in esqlite) does not stop the build. A
+  warning names it, and a call of it stops with `error:{wasm_trap,
+  Message}`. The other functions of the NIF work.
 
 `beam.com` does not compile the C code for the edge when:
 
@@ -411,6 +436,10 @@ a thread or a program and cannot open a connection:
 - The build has no edge part (`--no-edge`), or `beam.com` runs the project.
 - A package of `elixir_make` has a precompiled library: its Makefile does
   not run. With `ELIXIR_MAKE_FORCE_BUILD=1`, it runs.
+
+`beam.com` has a native NIF of esqlite and none for the edge. So the edge
+gets the C code of the package, with the SQLite of the package: 3.50.4 in
+esqlite 0.10.1, and not the version of `beam.com --version`.
 
 The compiler knows C11 and most extensions of GCC. It has no `asm`, no
 vector types, no `__int128`, no computed `goto`, and `long double` is a
@@ -569,10 +598,10 @@ holds files of the priv directory of the package `APP` of version
 `VSN`: a NIF library in WebAssembly, or native NIF objects.
 For example, `nifs/vix-0.44.0/vix.x86_64.o` and
 `nifs/rusty_csv-0.5.0/native/librustycsv.x86_64.o`. A release of
-`beam.com` has the native NIF objects of picosat_elixir 0.2.3 (the build
-option `HEX_FILE_NIFS` of [`BUILDING.md`](BUILDING.md)). `beam.com --version`
-names these packages ("NIF files"). The list comes from the directory,
-so a `beam.com` with more files in its zip needs no other build:
+`beam.com` has none: a custom build and a program assembled from parts
+have them (below). `beam.com --version` names these packages ("NIF
+files"). The list comes from the directory, so a `beam.com` with more
+files in its zip needs no other build:
 
 - `beam.com DIR -o OUT` (a Mix project) writes the files of each
   package into its priv directory before its code compiles (vix loads
