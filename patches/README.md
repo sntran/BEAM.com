@@ -113,6 +113,7 @@ project").
 | `0007-x86_64-registers.patch` | `x86_64-gen.c` | The part of 0006 for x86_64: `rbx` and `r12` to `r15`. | T6 |
 | `0008-arm64-registers.patch` | `arm64-gen.c` | The part of 0006 for arm64: `x19` to `x26`. | T6 |
 | `0009-constant-doubles.patch` | `tccgen.c` | A constant expression of doubles has the value of the same operation at run time. | T7 |
+| `0010-type-attributes.patch` | `tccgen.c` | `mode (QI)` to `mode (DI)` in each place, and an error for an attribute that changes a type and that TinyCC does not have, such as `vector_size`. | T8 |
 
 ## xcc (`patches/xcc/`)
 

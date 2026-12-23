@@ -444,6 +444,46 @@ defmodule BeamComCcTest do
       assert "" ==
                capture_io(:stderr, fn -> [_] = :beam_com_cc.nifs(:cc_app, dir, %{dep: true}) end)
     end
+
+    test "an attribute that changes a type is right or an error", %{dir: dir, write: write} do
+      build = fn text ->
+        write.(%{
+          "c_src/x.c" => """
+          #include <erl_nif.h>
+          #{text}
+          static ErlNifFunc f[] = {};
+          ERL_NIF_INIT(x, f, NULL, NULL, NULL, NULL)
+          """
+        })
+
+        try do
+          {:ok, :beam_com_cc.nifs(:cc_app, dir, %{})}
+        catch
+          {:error, _, [_, text]} -> {:error, to_string(text)}
+        end
+      end
+
+      assert {:ok, [_]} =
+               build.("""
+               typedef unsigned int a __attribute__((mode(QI)));
+               typedef unsigned int __attribute__((__mode__(__HI__))) b;
+               typedef int c __attribute__((mode(DI))), d;
+               typedef int e __attribute__((__mode__(word)));
+               struct s { int a __attribute__((mode(HI))); char b; };
+               _Static_assert(sizeof(a) == 1 && sizeof(b) == 2 && sizeof(c) == 8, "a, b, c");
+               _Static_assert(sizeof(d) == 4 && sizeof(e) == 8 && sizeof(struct s) == 4, "d, e, s");
+               _Static_assert((a)-1 == 255 && (c)-1 < 0, "the sign");
+               """)
+
+      for {attribute, name} <- [
+            {"mode(TI)", "mode (TI)"},
+            {"vector_size(16)", "vector_size"},
+            {~s[scalar_storage_order("big-endian")], "scalar_storage_order"}
+          ] do
+        assert {:error, text} = build.("typedef int t __attribute__((#{attribute}));")
+        assert text =~ "c_src/x.c:2: error: the attribute '#{name}' is not supported"
+      end
+    end
   end
 
   describe "edge/1: the library in WebAssembly" do

@@ -301,7 +301,8 @@ The limits:
 
 - C only, not C++. The compiler knows C11 and most extensions of GCC. It
   does not have `__int128`, and it does not have the vector types of SSE,
-  AVX and NEON. `arm_neon.h` has only the few functions that jiffy needs.
+  AVX and NEON (`vector_size`). Code that needs them stops with an error.
+  `arm_neon.h` has only the few functions that jiffy needs.
 - The C library, `libm` and the `enif_*` functions, and no other library:
   a flag `-lNAME` of `port_env` for another library gives an error, as
   does `ei.h`.
