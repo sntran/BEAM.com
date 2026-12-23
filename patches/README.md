@@ -105,6 +105,7 @@ project").
 | `0001-wchar-arm64.patch` | `include/tccdefs.h` | `wchar_t` of Linux for arm64 is an unsigned int. | T1 |
 | `0002-prfm-arm64.patch` | `arm64-asm.c`, `arm64-tok.h` | The instruction `prfm` in `__asm__` is a hint and gives a `nop`. | T2 |
 | `0003-sync-builtins.patch` | `include/tccdefs.h`, `include/stdatomic.h` | The functions `__sync_*` and `__atomic_*_n` of GCC, with no header. | T4 |
+| `0004-thread-local.patch` | `arm64-gen.c`, `arm64-link.c`, `tccelf.c`, `x86_64-gen.c`, `x86_64-link.c` | A `__thread` variable of a shared object for arm64 is in the library, and x86_64 uses `%fs` only to read the thread pointer. | T5 |
 
 ## xcc (`patches/xcc/`)
 

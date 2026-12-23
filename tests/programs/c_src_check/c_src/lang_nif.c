@@ -292,9 +292,32 @@ static void builtins(void)
     out(__builtin_clzll(1)), out(__builtin_expect(o, 11)), out((int)__builtin_strlen("four"));
 }
 
+/* The data of a thread. "last" comes after its use. A call puts the
+ * values back, because the next one can run in the same thread. */
+extern __thread int last;
+__thread int three[3] = {1, 2, 3};
+static __thread struct { char c; int n[3]; double d; char s[8]; } box = {'x', {4, 5, 6}, 2.5, "tls"};
+static __thread int *place, zero;
+static int *slot(int i) { return &box.n[i]; }
+static void thread_data(void)
+{
+    int i;
+    out(last), out(zero), out(place == NULL);
+    place = &three[1];
+    for (i = 0; i < 3; i++)
+        out(three[i] += i * 10), out(*slot(i) -= i);
+    *place += 100, zero++, last--, box.d *= 3, box.s[1] = 'L';
+    out(three[1]), out(zero), out(last), out((int)(box.d * 2)), out(box.c), text(box.s);
+    out((int)((char *)slot(2) - (char *)slot(0))), out(place - three);
+    for (i = 0; i < 3; i++)
+        three[i] = i + 1, box.n[i] = i + 4;
+    place = NULL, zero = 0, last = 11, box.d = 2.5, box.s[1] = 'l';
+}
+__thread int last = 11;
+
 static ERL_NIF_TERM run(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {
-    static void (*const groups[])(void) = {labels, numbers, structs, macros, functions_, builtins};
+    static void (*const groups[])(void) = {labels, numbers, structs, macros, functions_, builtins, thread_data};
     unsigned n;
     if (argc != 1 || !enif_get_uint(env, argv[0], &n) || n >= sizeof(groups) / sizeof(groups[0]))
         return enif_make_badarg(env);

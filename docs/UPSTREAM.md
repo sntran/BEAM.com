@@ -4975,6 +4975,23 @@ three of the others in `stdatomic.h`. The package cache_tab calls
 Workaround: `patches/tinycc/0003-sync-builtins.patch` defines them in
 `include/tccdefs.h`.
 
+### T5. A `__thread` variable of a shared object for arm64 is in the program
+
+With `-shared`, the code of arm64 reads a `__thread` variable at a fixed
+offset from the thread pointer (the local exec model). That offset is
+right only in the program. So a NIF library read and wrote the first
+bytes of the thread-local data of `beam.com`, with no error, and on macOS
+it stopped with a SIGSEGV at 0x10.
+
+Workaround: `patches/tinycc/0004-thread-local.patch` gets the offset from
+the GOT (the initial exec model), as x86_64 does. The same change is a
+fix upstream.
+
+The patch also changes the code of x86_64, which is correct: `%fs` is
+only in the instruction that reads the thread pointer, so the loader
+needs no stub on Windows and macOS ("Thread-local data on Windows and
+macOS" in [`NIFS.md`](NIFS.md)).
+
 ## xcc
 
 The C compiler that makes WebAssembly for the edge (`scripts/xcc.sh`):

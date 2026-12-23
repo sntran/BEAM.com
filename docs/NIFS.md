@@ -1076,10 +1076,11 @@ FreeBSD. So off Linux, the loader changes each such instruction before
 any code of the library runs (`so_raw_scan()` of
 `c_src/cosmo/beam_com_nif_so.c`):
 
-- The unwind table gives the start and the size of each function. On
-  x86_64, the length decoder of XED (in libcosmo) reads each instruction
-  of a function that has the bytes `0f 05`, and each `syscall` becomes
-  `ud2`. The same bytes inside another instruction do not change.
+- The unwind table, with its index (`.eh_frame_hdr`), gives the start and
+  the size of each function. On x86_64, the length decoder of XED (in
+  libcosmo) reads each instruction of a function that has the bytes
+  `0f 05`, and each `syscall` becomes `ud2`. The same bytes inside another
+  instruction do not change.
 - x86_64: the `SIGILL` of a changed instruction goes to
   `so_sig_entry()`. It runs the call with the functions of the program,
   puts the result of Linux (or a negative error number of Linux) in
@@ -1258,6 +1259,13 @@ With `BEAM_COM_NIF_DEBUG`, the line `nif_tls:` gives the count of the
 instructions and of the stubs. `BEAM_COM_NIF_FS=stub` does this also on
 Linux, for the tests. `forms()` of `tests/cosmo/so_probe_ie.c` checks 12
 forms of instructions.
+
+A library of the C compiler in `beam.com` uses `%fs` only to read the
+thread pointer, so it needs no stub. Its aarch64 file reads the thread
+pointer from `tpidr_el0`, which has no thread pointer on macOS. That code
+does not change `x28`, where the program keeps its thread pointer, so the
+loader makes each of these instructions read `x28` there.
+`BEAM_COM_NIF_FS=stub` does this also on Linux.
 
 ### Libraries that write code
 

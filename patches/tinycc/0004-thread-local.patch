@@ -1,0 +1,182 @@
+Thread-local data in a shared object
+
+The code of arm64 read a __thread variable at a fixed offset from the
+thread pointer (the local exec model), also with -shared. That offset is
+right only in the program itself: a shared object read and wrote the
+first bytes of the thread-local data of the program. The code now gets
+the offset from the GOT (the initial exec model), as x86_64 does.
+
+The code of x86_64 used the thread pointer as the segment of each access
+(%fs:(REG)). It now adds the thread pointer to the offset (add %fs:0,REG),
+as it did for the address of a variable. That instruction has room for
+the segment and the slot of Windows and macOS, so the loader of beam.com
+changes it in its place (so_fs_code()).
+
+--- a/arm64-gen.c
++++ b/arm64-gen.c
+@@ -479,13 +479,25 @@
+         o(0xf9402e40 | r2); // ldr r2, [x18, #88]
+         o(0x8b1e0c1e | r2 << 5); // add x30, r2, x30, lsl #3
+         o(0xf94003c0 | r); // ldr xr, [x30]
+-#else
+-        o(0xd53bd040 | r); /* mrs xr, tpidr_el0 */
+-#endif
+         arm64_reloca(sym, R_AARCH64_TLSLE_ADD_TPREL_HI12, addend);
+         o(ARM64_ADD_IMM | ARM64_SF(1) | ARM64_SH(1) | ARM64_RN(r) | ARM64_RD(r)); /* add xr, xr, #0, lsl #12 */
+         arm64_reloca(sym, R_AARCH64_TLSLE_ADD_TPREL_LO12, addend);
+         o(ARM64_ADD_IMM | ARM64_SF(1) | ARM64_RN(r) | ARM64_RD(r)); /* add xr, xr, #0 */
++#else
++        /* The initial exec model, as x86_64: the offset from the thread
++           pointer comes from the GOT, so it is right in a shared object. */
++        int t = get_reg(RC_R(16));
++        arm64_reloca(sym, R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21, 0);
++        o(ARM64_ADRP | r); /* adrp xr, #sym */
++        arm64_reloca(sym, R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC, 0);
++        o(ARM64_LDR_X | ARM64_RN(r) | r); /* ldr xr, [xr, #sym] */
++        if (addend) {
++            arm64_movimm(t, addend);
++            o(ARM64_ADD_REG | ARM64_SF(1) | ARM64_RM(t) | ARM64_RN(r) | r); /* add xr, xr, xt */
++        }
++        o(0xd53bd040 | t); /* mrs xt, tpidr_el0 */
++        o(ARM64_ADD_REG | ARM64_SF(1) | ARM64_RM(t) | ARM64_RN(r) | r); /* add xr, xr, xt */
++#endif
+ #ifndef TCC_TARGET_PE /* no elf-style GOT on Windows */
+     } else if (!(sym->type.t & VT_STATIC)) {
+         arm64_reloca(sym, R_AARCH64_ADR_GOT_PAGE, 0);
+--- a/arm64-link.c
++++ b/arm64-link.c
+@@ -7,6 +7,7 @@
+ #define R_JMP_SLOT R_AARCH64_JUMP_SLOT
+ #define R_GLOB_DAT R_AARCH64_GLOB_DAT
+ #define R_COPY     R_AARCH64_COPY
++#define R_TPOFF    R_AARCH64_TLS_TPREL64
+ #define R_RELATIVE R_AARCH64_RELATIVE
+ 
+ #define R_NUM      R_AARCH64_NUM
+@@ -43,6 +44,8 @@
+         case R_AARCH64_LDST32_ABS_LO12_NC:
+         case R_AARCH64_LDST16_ABS_LO12_NC:
+         case R_AARCH64_LDST8_ABS_LO12_NC:
++        case R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
++        case R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+         case R_AARCH64_TLSLE_ADD_TPREL_HI12:
+         case R_AARCH64_TLSLE_ADD_TPREL_LO12:
+         case R_AARCH64_GLOB_DAT:
+@@ -95,6 +98,10 @@
+         case R_AARCH64_ADR_GOT_PAGE:
+         case R_AARCH64_LD64_GOT_LO12_NC:
+             return ALWAYS_GOTPLT_ENTRY;
++
++        case R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
++        case R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
++            return BUILD_GOT_ONLY;
+     }
+     return -1;
+ }
+@@ -341,6 +348,18 @@
+                             ((val - addr) >> 2 & 0x3ffffff)));
+             return;
+         }
++#ifndef TCC_TARGET_PE
++        case R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21: {
++            ElfW(Sym) *sym = &((ElfW(Sym) *)symtab_section->data)[sym_index];
++
++            /* The program itself: its data starts after the two words of
++               the thread pointer, at the alignment of the segment. */
++            if (!(s1->output_type & TCC_OUTPUT_DYN) && sym->st_shndx != SHN_UNDEF)
++                write64le(s1->got->data + get_sym_attr(s1, sym_index, 0)->got_offset,
++                          sym->st_value - s1->tls_start + 16);
++        }
++        /* fall through */
++#endif
+         case R_AARCH64_ADR_GOT_PAGE: {
+             uint64_t off =
+                 (((s1->got->sh_addr +
+@@ -352,6 +371,7 @@
+             return;
+         }
+         case R_AARCH64_LD64_GOT_LO12_NC:
++        case R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+             write32le(ptr,
+                       ((read32le(ptr) & 0xfff803ff) |
+                        ((s1->got->sh_addr +
+--- a/tccelf.c
++++ b/tccelf.c
+@@ -1602,11 +1602,11 @@
+ 	       so the types serves as a marker for later (and is retained
+ 	       also for the final output, which is okay because then the
+ 	       got is just normal data).  */
+-#ifdef TCC_TARGET_X86_64
+-	    if (dyn_reloc_type == R_X86_64_TPOFF64) {
++#ifdef R_TPOFF
++	    if (dyn_reloc_type == R_TPOFF) {
+ 		/* stash the symbol index in the addend */
+ 		put_elf_reloca(s1->dynsym, s1->got, got_offset,
+-			       R_X86_64_TPOFF64, 0, sym_index);
++			       R_TPOFF, 0, sym_index);
+ 	    } else
+ #endif
+ 	    put_elf_reloc(s1->dynsym, s1->got, got_offset, R_RELATIVE,
+@@ -1642,7 +1642,7 @@
+     return attr;
+ }
+ 
+-#ifdef TCC_TARGET_X86_64
++#ifdef R_TPOFF
+ /* GOT entry for initial-exec TLS */
+ static void put_tls_got_entry(TCCState *s1, int sym_index)
+ {
+@@ -1660,7 +1660,7 @@
+         attr->got_offset = s1->got->data_offset;
+         section_ptr_add(s1->got, PTR_SIZE);
+     } else {
+-        put_got_entry(s1, R_X86_64_TPOFF64, sym_index);
++        put_got_entry(s1, R_TPOFF, sym_index);
+     }
+ }
+ #endif
+@@ -1790,6 +1790,9 @@
+ #ifdef TCC_TARGET_X86_64
+                 if (type == R_X86_64_GOTTPOFF)
+                     put_tls_got_entry(s1, sym_index);
++#elif defined TCC_TARGET_ARM64
++                if (type == R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21)
++                    put_tls_got_entry(s1, sym_index);
+ #endif
+                 continue;
+             }
+@@ -2295,8 +2298,8 @@
+         return;
+     for_each_elem(s1->got->reloc, 0, rel, ElfW_Rel) {
+ 	int type = ELFW(R_TYPE)(rel->r_info);
+-#ifdef TCC_TARGET_X86_64
+-	if (type == R_X86_64_TPOFF64 && ELFW(R_SYM)(rel->r_info) == 0) {
++#ifdef R_TPOFF
++	if (type == R_TPOFF && ELFW(R_SYM)(rel->r_info) == 0) {
+ 	    int sym_index = rel->r_addend;
+ 	    ElfW(Sym) *sym = &((ElfW(Sym) *) symtab_section->data)[sym_index];
+ 	    rel->r_addend = sym->st_value - s1->tls_start;
+--- a/x86_64-gen.c
++++ b/x86_64-gen.c
+@@ -323,8 +323,10 @@
+         greloca(cur_text_section, sym, ind, R_X86_64_GOTTPOFF, -4);
+         gen_le32(0);
+ 
+-        /* access via %fs:(r) */
++        /* add %fs:0,r: the only use of %fs, with room for each other way
++           to read the thread pointer */
+         o(0x64);
++        gen_modrm_impl(0x03, 1, r, VT_CONST, NULL, 0);
+         gen_modrm_impl(opcode, ll, op_reg_0, r | VT_LVAL | TREG_MEM, NULL, c);
+ #endif
+         return;
+--- a/x86_64-link.c
++++ b/x86_64-link.c
+@@ -8,6 +8,7 @@
+ #define R_JMP_SLOT  R_X86_64_JUMP_SLOT
+ #define R_GLOB_DAT  R_X86_64_GLOB_DAT
+ #define R_COPY      R_X86_64_COPY
++#define R_TPOFF     R_X86_64_TPOFF64
+ #define R_RELATIVE  R_X86_64_RELATIVE
+ 
+ #define R_NUM       R_X86_64_NUM
