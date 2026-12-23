@@ -381,6 +381,21 @@ defmodule BeamComTest do
       assert {false, _} = :beam_com.fresh(out, input, String.to_charlist(other))
     end
 
+    # keep/3: after a failed download of a NIF, the next run builds again,
+    # also when the project gets the data of an older build again.
+    test "a build with a missing NIF does not stay", %{input: input, out: out, exe: exe} do
+      {false, inputs} = :beam_com.fresh(out, input, exe)
+      File.write!(out, "app")
+      assert "" == capture_io(:stderr, fn -> :ok = :beam_com.keep(out, inputs, []) end)
+      assert :beam_com.fresh(out, input, exe)
+
+      text = capture_io(:stderr, fn -> :ok = :beam_com.keep(out, inputs, [:adbc, :vix]) end)
+      assert text =~ "warning: the program has no NIF of adbc, vix, because the download failed"
+      assert {false, _} = :beam_com.fresh(out, input, exe)
+      # No FILE.inputs is there: no error.
+      capture_io(:stderr, fn -> assert :ok == :beam_com.keep(out, inputs, [:adbc]) end)
+    end
+
     test "no executable, or no FILE.inputs that reads", %{input: input, out: out, exe: exe} do
       {false, inputs} = :beam_com.fresh(out, input, exe)
       build(out, inputs)

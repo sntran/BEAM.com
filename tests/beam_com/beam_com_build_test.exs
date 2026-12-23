@@ -16,6 +16,7 @@ defmodule BeamComBuildTest do
   import Bitwise
   import ExUnit.CaptureIO
 
+  alias BeamCom.ArtefactFixture
   alias BeamCom.HexFixture
 
   # The tests compile and load these modules while they run.
@@ -480,6 +481,53 @@ defmodule BeamComBuildTest do
         {:ok, [[exe]]} -> assert exe == :beam_com_build.executable()
         :error -> assert {:error, _, _} = catch_throw(:beam_com_build.executable())
       end
+    end
+  end
+
+  # The packages with no NIF after a failed download: a run does not keep
+  # that build in the cache (beam_com:keep/3).
+  describe "missing_nifs_test_" do
+    setup do
+      project = Mix.Project.get()
+      file = Mix.Project.project_file()
+      env = Mix.env()
+
+      on_exit(fn ->
+        Mix.env(env)
+        if project && Mix.Project.get() != project, do: Mix.Project.push(project, file)
+        :persistent_term.erase({:beam_com_build, :missing_nifs})
+      end)
+    end
+
+    defp elixir_make(name, dir, result) do
+      ArtefactFixture.load(result)
+      pkg = ArtefactFixture.package(:filename.join(dir, Atom.to_charlist(name)), name)
+      priv = :filename.join(pkg, ~c"priv")
+
+      capture_io(:stderr, fn ->
+        assert :ok == :beam_com_build.elixir_make(name, pkg, priv, %{dep: true})
+      end)
+    end
+
+    test "a failed download, and a file that is not there", %{dir: dir} do
+      timeout = ArtefactFixture.failed(ArtefactFixture.status(504, ~c"Gateway Time-out"))
+      none = ArtefactFixture.failed(ArtefactFixture.status(404, ~c"Not Found"))
+
+      assert [] == :beam_com_build.missing_nifs()
+      assert "" == elixir_make(:nif_a, dir, {:ok, "a library"})
+
+      assert elixir_make(:nif_b, dir, none) =~
+               "warning: nif_b: no precompiled NIF: couldn't fetch"
+
+      assert [] == :beam_com_build.missing_nifs()
+
+      assert elixir_make(:nif_c, dir, timeout) =~ "warning: nif_c: no precompiled NIF: couldn't"
+      elixir_make(:nif_d, dir, timeout)
+      assert [:nif_c, :nif_d] == :beam_com_build.missing_nifs()
+
+      # The next build starts with none.
+      catch_throw(:beam_com_build.run(%{input: ~c"no.erl", apps: []}))
+      assert [] == :beam_com_build.missing_nifs()
     end
   end
 

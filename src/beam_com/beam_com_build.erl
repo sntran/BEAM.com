@@ -18,7 +18,8 @@
 %% that the WebAssembly runtime reads, and no native program.
 -module(beam_com_build).
 
--export([run/1, allow/2, check_target/1, split_dir/1, temp_dir/1, executable/0, build_env/1]).
+-export([run/1, missing_nifs/0, allow/2, check_target/1, split_dir/1, temp_dir/1, executable/0,
+         build_env/1]).
 
 -ifdef(TEST).
 -export([default_output/1, base_apps/1, base/1, script/1, app_dir/1,
@@ -29,7 +30,7 @@
          platform_apps/1, nif_platforms/1, nif_edge/1, app_names/1, deps/2, copy_priv/2,
          without_docs/3,
          with_extract/2, compile_all/2, first_names/1, mix_release/3, why/1,
-         install_dep/3,
+         install_dep/3, elixir_make/4,
          programs/1, release_programs/2, release_extract/3, boot_extract/5,
          env_lines/2, boot_env/3, release_boot_env/5, project_boot_env/2]).
 -endif.
@@ -43,6 +44,7 @@
 %% Opts: input, apps, and optionally output. root (the zip, "/zip") and
 %% exe (the path of this executable) are for the tests.
 run(#{input := Input0, apps := ExtraApps} = Opts0) ->
+    _ = persistent_term:erase({?MODULE, missing_nifs}),
     Wasm0 = maps:get(target, Opts0, none) =:= ?WASM,
     Wasm0 andalso maps:get(edge, Opts0, true) =:= false andalso
         throw({error, "--no-edge is for native files, not for --target wasm32", []}),
@@ -70,6 +72,11 @@ build_dir(Input, Output, Opts, ExtraApps, Base, Root) ->
         {true, Rel} -> beam_com_wasm:write(Output, Rel, Opts#{root => Root});
         {false, Rel} -> release_exe(Input, Output, Opts, Rel, Root)
     end.
+
+%% The packages of the last build that have no NIF because a download
+%% failed (elixir_make/4). A later build can give them their NIF.
+missing_nifs() ->
+    persistent_term:get({?MODULE, missing_nifs}, []).
 
 %% A Mix project that only Mix can build (beam_com_mix:reasons/1), or
 %% any Mix project with --tool mix-release: Mix makes its release in a
@@ -1659,7 +1666,8 @@ copy_priv(From, To) ->
 %% package: the precompiled NIF (beam_com_elixir:precompiled_nif/2), else
 %% the library that the make in beam.com makes (beam_com_cc). A failure
 %% gives a warning: the module of the NIF then fails at its load, with the
-%% error of load_nif/2.
+%% error of load_nif/2. After a failed download with no library of the
+%% make, Name is in missing_nifs/0.
 elixir_make(Name, Dir, Priv, #{dep := true} = Options) ->
     Config = beam_com_elixir:mix_config(Dir),
     Compilers = proplists:get_value(compilers, Config, []),
@@ -1667,12 +1675,20 @@ elixir_make(Name, Dir, Priv, #{dep := true} = Options) ->
     case is_list(Compilers) andalso lists:member(elixir_make, Compilers) andalso not Linked of
         true ->
             case beam_com_elixir:precompiled_nif(Dir, Priv) of
-                ok -> ok;
-                none -> make_nif(Name, Dir, Priv, Options);
-                {error, Text} ->
+                ok ->
+                    ok;
+                none ->
+                    _ = make_nif(Name, Dir, Priv, Options),
+                    ok;
+                {Error, Text} ->
                     io:format(standard_error, "~ts: warning: ~p: no precompiled NIF: ~ts~n",
                               [beam_com:name(), Name, Text]),
-                    make_nif(Name, Dir, Priv, Options)
+                    case make_nif(Name, Dir, Priv, Options) of
+                        [] when Error =:= download ->
+                            persistent_term:put({?MODULE, missing_nifs}, missing_nifs() ++ [Name]);
+                        _ ->
+                            ok
+                    end
             end;
         false ->
             ok
@@ -1680,17 +1696,18 @@ elixir_make(Name, Dir, Priv, #{dep := true} = Options) ->
 elixir_make(_Name, _Dir, _Priv, _Options) ->
     ok.
 
+%% The names of the libraries that the make in beam.com made, in Priv.
 make_nif(Name, Dir, Priv, Options) ->
     case os:getenv("BEAM_COM_CC") =/= "0" andalso beam_com_elixir:make_config(Dir) of
         #{} = What ->
             [begin
                  P = filename:join(Priv, F),
                  ok = filelib:ensure_dir(P),
-                 ok = file:write_file(P, D)
-             end || {F, D} <- beam_com_cc:nifs(Name, Dir, Options#{make => What})],
-            ok;
+                 ok = file:write_file(P, D),
+                 F
+             end || {F, D} <- beam_com_cc:nifs(Name, Dir, Options#{make => What})];
         _ ->
-            ok
+            []
     end.
 
 app_file(Dir) ->

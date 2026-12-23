@@ -191,7 +191,8 @@ str(Text) -> unicode:characters_to_list(Text).
 %% of the application. On a BSD system, the target is the target of Linux
 %% (beam_com_rustler:linux_target/0). A program of -o also gets the
 %% builds of the other platforms (other_builds/5). ok, none (no
-%% precompiled NIF), or {error, Text}.
+%% precompiled NIF), {error, Text}, or {download, Text}: the download
+%% failed, and a later one can work.
 precompiled_nif(Dir, Priv) ->
     with_project(Dir, fun(_File, _Project) ->
                               in_dir(Dir, fun() -> precompiled_nif(Priv) end)
@@ -233,7 +234,8 @@ precompiled_nif(Priv) ->
 
 %% The archive of Target and Nif at Url (the file of the cache of
 %% elixir_make, else a download), checked with checksum.exs of the
-%% package and extracted into Dir. ok, or {error, Text}.
+%% package and extracted into Dir. ok, {error, Text}, or
+%% {download, Text} (precompiled_nif/2).
 artefact(Config, Target, Nif, Url, Dir) ->
     Artefact = 'Elixir.ElixirMake.Artefact',
     Archive = Artefact:archive_path(Config, Target, Nif),
@@ -245,7 +247,7 @@ artefact(Config, Target, Nif, Url, Dir) ->
                           ok = filelib:ensure_dir(Archive),
                           file:write_file(Archive, Data);
                       {error, R} ->
-                          {error, R}
+                          {download, R}
                   end
           end,
     case Got of
@@ -255,8 +257,18 @@ artefact(Config, Target, Nif, Url, Dir) ->
                 {error, R2} -> {error, text(R2)}
             end;
         {error, R3} ->
-            {error, text(R3)}
+            {error, text(R3)};
+        {download, R4} ->
+            Text = text(R4),
+            {case no_file(Text) of true -> error; false -> download end, Text}
     end.
+
+%% Whether the server answered that it does not have the file for us: a
+%% status 4xx, but not a timeout (408) or too many requests (425, 429).
+%% Text is the error of the downloader of elixir_make. It has the answer
+%% of httpc, for example {:ok, {{~c"HTTP/1.1", 404, ~c"Not Found"}, ...}}.
+no_file(Text) ->
+    re:run(Text, "HTTP/[0-9.]+[\"'], 4(?!08|25|29)[0-9][0-9],", [{capture, none}]) =:= match.
 
 %% The child of a Mix release for each platform (beam_com_mix:
 %% platform_builds/0): the builds of the other platforms of the dep App
@@ -315,7 +327,7 @@ other_builds(Config, Precompiler, Target, Nif, Priv) ->
              Dir = filename:join(Priv, beam_com_rustler:platform_dir(Platform)),
              try artefact(Config, T, Nif, Url, Dir) of
                  ok -> ok;
-                 {error, Text} -> beam_com_rustler:no_build(App, Platform, Text)
+                 {_, Text} -> beam_com_rustler:no_build(App, Platform, Text)
              catch
                  Class:Reason ->
                      beam_com_rustler:no_build(App, Platform,
