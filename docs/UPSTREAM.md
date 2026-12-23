@@ -5125,6 +5125,17 @@ the frame, and gives the offset of a variable, a member and a constant
 index to the instruction. This follows clang: the engine adds the offset
 with no overflow, so a pointer must be in its object, as C asks.
 
+### XC14. The linker keeps unused functions
+
+An object of the C library went into the output as a whole, with the
+functions and the imports of WASI that nothing uses.
+
+Workaround: `0004-linker.patch` marks what the exports and the
+constructors reach, over the relocations, and leaves out the other
+functions and data. A symbol of LLVM with the flag "exported" or "no
+strip" stays. The libraries of 12 packages
+of Hex are 6 to 43 % smaller. `-Wl,--no-gc-sections` turns it off.
+
 ## OpenSSL
 
 Seen with OpenSSL 4.0.3, built with its assembly code by `step_openssl`

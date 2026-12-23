@@ -55,7 +55,7 @@ index 706de8d3e4..fdc79dd793 100644
  
  bool is_im8(int64_t x);
 diff --git a/src/wcc/wcc.c b/src/wcc/wcc.c
-index 2efda48d77..8e9c3a1d0f 100644
+index 2efda48d77..11b15e2afb 100644
 --- a/src/wcc/wcc.c
 +++ b/src/wcc/wcc.c
 @@ -36,7 +36,9 @@ enum SourceType {
@@ -208,7 +208,34 @@ index 2efda48d77..8e9c3a1d0f 100644
    return 0;
  }
  
-@@ -307,8 +372,32 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+@@ -253,11 +318,15 @@ static void parse_linker_options(const char *arg, WasmLinkerOptions *lopts) {
+     OPT_ALLOW_UNDEFINED,
+     OPT_EXPORT_ALL,
+     OPT_EXPORT_TABLE,
++    OPT_GC_SECTIONS,
++    OPT_NO_GC_SECTIONS,
+   };
+   static const struct option kOptions[] = {
+     {"-allow-undefined", no_argument, OPT_ALLOW_UNDEFINED},
+     {"-export-all", no_argument, OPT_EXPORT_ALL},
+     {"-export-table", no_argument, OPT_EXPORT_TABLE},
++    {"-gc-sections", no_argument, OPT_GC_SECTIONS},
++    {"-no-gc-sections", no_argument, OPT_NO_GC_SECTIONS},
+ 
+     {NULL},
+   };
+@@ -277,6 +346,10 @@ static void parse_linker_options(const char *arg, WasmLinkerOptions *lopts) {
+       case OPT_EXPORT_TABLE:
+         lopts->export_table = true;
+         break;
++      case OPT_GC_SECTIONS:
++      case OPT_NO_GC_SECTIONS:
++        lopts->no_gc_sections = kOptions[i].val == OPT_NO_GC_SECTIONS;
++        break;
+       }
+       return;
+     }
+@@ -307,8 +380,32 @@ static void parse_options(int argc, char *argv[], Options *opts) {
      OPT_STD,
      OPT_PEDANTIC,
      OPT_MMD,
@@ -241,7 +268,7 @@ index 2efda48d77..8e9c3a1d0f 100644
      {"c", no_argument},  // Output .o
      {"E", no_argument},  // Output preprocess result
      {"I", required_argument},  // Add include path
-@@ -319,6 +408,7 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+@@ -319,6 +416,7 @@ static void parse_options(int argc, char *argv[], Options *opts) {
      {"D", required_argument},  // Define macro
      {"U", required_argument},  // Undefine macro
      {"C", no_argument},  // Do not discard comments
@@ -249,7 +276,7 @@ index 2efda48d77..8e9c3a1d0f 100644
      {"o", required_argument},  // Specify output filename
      {"x", required_argument},  // Specify code type
      {"e", required_argument},  // Export names
-@@ -341,12 +431,11 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+@@ -341,12 +439,11 @@ static void parse_options(int argc, char *argv[], Options *opts) {
      {"W", optional_argument},
  
      // Suppress warnings
@@ -264,7 +291,7 @@ index 2efda48d77..8e9c3a1d0f 100644
  
      {NULL},
    };
-@@ -371,6 +460,9 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+@@ -371,6 +468,9 @@ static void parse_options(int argc, char *argv[], Options *opts) {
      case OPT_DUMP_VERSION:
        show_version(NULL, -1);
        exit(0);
@@ -274,7 +301,7 @@ index 2efda48d77..8e9c3a1d0f 100644
      case 'o':
        opts->ofn = optarg;
        break;
-@@ -409,16 +501,11 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+@@ -409,16 +509,11 @@ static void parse_options(int argc, char *argv[], Options *opts) {
        break;
      case 'U':
        {
@@ -296,7 +323,7 @@ index 2efda48d77..8e9c3a1d0f 100644
        }
        break;
      case 'C':
-@@ -512,10 +599,8 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+@@ -512,10 +607,8 @@ static void parse_options(int argc, char *argv[], Options *opts) {
  
      case 'W':
        if (optarg != NULL) {
@@ -309,7 +336,7 @@ index 2efda48d77..8e9c3a1d0f 100644
          if (strcmp(optarg, "all") == 0) {
            // Assume all members are bool.
            for (bool *p = (bool*)&cc_flags.warn; p < (bool*)(&cc_flags.warn + 1); ++p)
-@@ -534,9 +619,7 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+@@ -534,9 +627,7 @@ static void parse_options(int argc, char *argv[], Options *opts) {
          fprintf(stderr, "Warning: missing argument for -W\n");
          break;
        }
@@ -320,7 +347,7 @@ index 2efda48d77..8e9c3a1d0f 100644
          // Silently ignored.
          // fprintf(stderr, "Warning: unknown option for -W: %s\n", optarg);
        }
-@@ -547,9 +630,30 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+@@ -547,9 +638,30 @@ static void parse_options(int argc, char *argv[], Options *opts) {
      case OPT_ANSI:
      case OPT_STD:
      case OPT_PEDANTIC:
@@ -352,7 +379,7 @@ index 2efda48d77..8e9c3a1d0f 100644
      }
    }
  }
-@@ -577,9 +681,9 @@ static int do_link(Vector *obj_files, Options *opts) {
+@@ -577,9 +689,9 @@ static int do_link(Vector *obj_files, Options *opts) {
    return 1;
  #else
    if (!opts->nostdlib)
@@ -364,7 +391,7 @@ index 2efda48d77..8e9c3a1d0f 100644
  
    const char *outfn = opts->ofn != NULL ? opts->ofn : "a.wasm";
  
-@@ -619,11 +723,18 @@ static bool do_compile1(char *src, Options *opts, Vector *obj_files) {
+@@ -619,11 +731,18 @@ static bool do_compile1(char *src, Options *opts, Vector *obj_files) {
        UNUSED(search_library);
        vec_push(obj_files, src);
  #else
@@ -385,7 +412,7 @@ index 2efda48d77..8e9c3a1d0f 100644
          // ++error_count;
          return false;
        }
-@@ -647,7 +758,7 @@ static bool do_compile1(char *src, Options *opts, Vector *obj_files) {
+@@ -647,7 +766,7 @@ static bool do_compile1(char *src, Options *opts, Vector *obj_files) {
  
    switch (st) {
    case UnknownSource:
@@ -394,7 +421,7 @@ index 2efda48d77..8e9c3a1d0f 100644
      return false;  // exit
    case Clanguage:
      {
-@@ -680,6 +791,19 @@ static int do_compile(Options *opts) {
+@@ -680,6 +799,19 @@ static int do_compile(Options *opts) {
    if (opts->out_type < OutExecutable)
      return 0;
  
@@ -414,7 +441,7 @@ index 2efda48d77..8e9c3a1d0f 100644
    if (opts->entry_point == NULL) {
      opts->entry_point = "_start";
    }
-@@ -694,7 +818,12 @@ static int do_compile(Options *opts) {
+@@ -694,7 +826,12 @@ static int do_compile(Options *opts) {
  }
  
  int main(int argc, char *argv[]) {
@@ -428,7 +455,7 @@ index 2efda48d77..8e9c3a1d0f 100644
    const char *root = "/usr";
  #else
    const char *root = dirname(strdup(argv[0]));
-@@ -704,14 +833,17 @@ int main(int argc, char *argv[]) {
+@@ -704,14 +841,17 @@ int main(int argc, char *argv[]) {
    }
  #endif
  
@@ -448,7 +475,7 @@ index 2efda48d77..8e9c3a1d0f 100644
      "__SIZEOF_POINTER__=4",
      "__SIZEOF_INT__=4",
      "__SIZEOF_LONG__=4",
-@@ -732,12 +864,14 @@ int main(int argc, char *argv[]) {
+@@ -732,12 +872,14 @@ int main(int argc, char *argv[]) {
  #endif
    };
    for (size_t i = 0; i < ARRAY_SIZE(kPredefinedMacros); ++i)
@@ -465,7 +492,7 @@ index 2efda48d77..8e9c3a1d0f 100644
      .sources = new_vector(),
      .root = root,
      .ofn = NULL,
-@@ -761,7 +895,8 @@ int main(int argc, char *argv[]) {
+@@ -761,7 +903,8 @@ int main(int argc, char *argv[]) {
    }
  
    if (!opts.nostdinc) {
@@ -475,7 +502,7 @@ index 2efda48d77..8e9c3a1d0f 100644
    }
  
    VERBOSES("### Exports\n");
-@@ -772,7 +907,7 @@ int main(int argc, char *argv[]) {
+@@ -772,7 +915,7 @@ int main(int argc, char *argv[]) {
    VERBOSES("\n");
  
    if (opts.out_type >= OutExecutable) {

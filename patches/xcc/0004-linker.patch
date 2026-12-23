@@ -12,10 +12,17 @@ index 12dc241b23..b7bdc98bfd 100644
    uint32_t symbol_count = read4be(fp);
    ar->symbol_count = symbol_count;
 diff --git a/src/wcc/wasm_linker.c b/src/wcc/wasm_linker.c
-index ebe2b59c84..aac1615b65 100644
+index ebe2b59c84..5c13ff4868 100644
 --- a/src/wcc/wasm_linker.c
 +++ b/src/wcc/wasm_linker.c
-@@ -50,18 +50,18 @@ static int resolve_symbols_wasmobj(WasmLinker *linker, WasmObj *wasmobj) {
+@@ -44,24 +44,25 @@ static int resolve_symbols_wasmobj(WasmLinker *linker, WasmObj *wasmobj) {
+   Vector *symtab = wasmobj->linking.symtab;
+   for (int i = 0; i < symtab->len; ++i) {
+     SymbolInfo *sym = symtab->data[i];
++    sym->obj = wasmobj;
+     if (sym->flags & WASM_SYM_UNDEFINED) {
+       SymbolInfo *prev;
+       if (!table_try_get(&linker->defined, sym->name, (void**)&prev) || prev == NULL) {
          if (!table_try_get(&linker->unresolved, sym->name, NULL))
            table_put(&linker->unresolved, sym->name, sym);
        } else if (sym->kind != prev->kind) {
@@ -37,7 +44,7 @@ index ebe2b59c84..aac1615b65 100644
          ++err_count;
        } else {
          if (prev == NULL || !(sym->flags & WASM_SYM_BINDING_WEAK)) {
-@@ -80,6 +80,7 @@ static void *load_wasmobj(FILE *fp, const char *name, size_t size) {
+@@ -80,6 +81,7 @@ static void *load_wasmobj(FILE *fp, const char *name, size_t size) {
  }
  
  static int resolve_symbols_archive(WasmLinker *linker, Archive *ar) {
@@ -45,7 +52,7 @@ index ebe2b59c84..aac1615b65 100644
    Table *unresolved = &linker->unresolved;
    Table *table = &ar->symbol_table;
    for (;;) {
-@@ -93,7 +94,7 @@ static int resolve_symbols_archive(WasmLinker *linker, Archive *ar) {
+@@ -93,7 +95,7 @@ static int resolve_symbols_archive(WasmLinker *linker, Archive *ar) {
  
        WasmObj *wasmobj = load_archive_content(ar, symbol, load_wasmobj);
        if (wasmobj != NULL) {
@@ -54,12 +61,183 @@ index ebe2b59c84..aac1615b65 100644
          retry = true;
          break;
        }
-@@ -101,7 +102,52 @@ static int resolve_symbols_archive(WasmLinker *linker, Archive *ar) {
+@@ -101,7 +103,223 @@ static int resolve_symbols_archive(WasmLinker *linker, Archive *ar) {
      if (!retry)
        break;
    }
 -  return 0;
 +  return err_count;
++}
++
++// The objects of the files, and the ones that archives gave.
++static Vector *linked_objects(WasmLinker *linker) {
++  Vector *objs = new_vector();
++  for (int i = 0; i < linker->files->len; ++i) {
++    File *file = linker->files->data[i];
++    switch (file->kind) {
++    case FK_WASMOBJ:
++      vec_push(objs, file->wasmobj);
++      break;
++    case FK_ARCHIVE:
++      FOREACH_FILE_ARCONTENT(file->archive, content, { vec_push(objs, content->obj); });
++      break;
++    }
++  }
++  return objs;
++}
++
++// The functions and the data segments that the output needs: the ones that the
++// exports, the constructors and the symbols of LLVM with `used' or
++// `export_name' reach. The relocations of a function or a segment name what it
++// uses.
++
++static bool is_live_func(WasmObj *wasmobj, uint32_t index) {
++  return wasmobj->live.funcs == NULL || wasmobj->live.funcs[index];
++}
++
++static bool is_live_data(WasmObj *wasmobj, uint32_t index) {
++  return wasmobj->live.data == NULL || wasmobj->live.data[index];
++}
++
++static bool is_live_reloc(WasmObj *wasmobj, int is_data, const RelocInfo *reloc) {
++  return wasmobj->live.funcs == NULL ||
++         (is_data ? is_live_data(wasmobj, reloc->part) : is_live_func(wasmobj, reloc->part));
++}
++
++// The function or the segment at an offset of the section.
++static uint32_t find_part(WasmObj *wasmobj, int is_data, uint32_t offset) {
++  uint32_t lo = 0, hi = is_data ? wasmobj->data.count : wasmobj->func.count;
++  while (lo < hi) {
++    uint32_t m = (lo + hi) / 2;
++    const DataSegmentForLink *segment = &wasmobj->data.segments[m];
++    if ((is_data ? segment->offset + segment->size : wasmobj->live.func_ends[m]) <= offset)
++      lo = m + 1;
++    else
++      hi = m;
++  }
++  return lo;
++}
++
++static void init_live(WasmObj *wasmobj) {
++  uint32_t count = wasmobj->func.count;
++  wasmobj->live.funcs = calloc_or_die(sizeof(bool) * (count + 1));
++  wasmobj->live.data = calloc_or_die(sizeof(bool) * (wasmobj->data.count + 1));
++  wasmobj->live.func_ends = calloc_or_die(sizeof(uint32_t) * (count + 1));
++  if (count > 0) {
++    WasmSection *sec = find_section(wasmobj, SEC_CODE);
++    assert(sec != NULL);
++    unsigned char *p = sec->start;
++    uint32_t n = read_uleb128(p, &p);
++    if (n != count)
++      error("the number of functions is not the same in two sections");
++    for (uint32_t i = 0; i < count; ++i) {
++      uint32_t size = read_uleb128(p, &p);
++      p += size;
++      wasmobj->live.func_ends[i] = p - sec->start;
++    }
++  }
++
++  for (int is_data = 0; is_data < 2; ++is_data) {
++    uint32_t parts = is_data ? wasmobj->data.count : count;
++    RelocInfo **heads = calloc_or_die(sizeof(*heads) * (parts + 1));
++    wasmobj->live.relocs[is_data] = heads;
++    for (uint32_t i = 0; i < wasmobj->reloc[is_data].count; ++i) {
++      RelocInfo *reloc = &wasmobj->reloc[is_data].relocs[i];
++      reloc->part = find_part(wasmobj, is_data, reloc->offset);
++      if (reloc->part >= parts)
++        error("illegal offset for reloc: 0x%x", reloc->offset);
++      reloc->next = heads[reloc->part];
++      heads[reloc->part] = reloc;
++    }
++  }
++}
++
++typedef struct {
++  WasmLinker *linker;
++  Vector *work;      // <SymbolInfo*>, each one is live and its relocations are to do.
++  Table referenced;  // The names that a live part uses and no object defines.
++} LiveWork;
++
++static void mark_symbol(LiveWork *lw, SymbolInfo *sym) {
++  if (!(sym->flags & WASM_SYM_BINDING_LOCAL)) {
++    SymbolInfo *target = table_get(&lw->linker->defined, sym->name);
++    if (target == NULL) {
++      table_put(&lw->referenced, sym->name, sym);
++      return;
++    }
++    sym = target;
++  }
++  if (sym->flags & WASM_SYM_UNDEFINED)
++    return;
++
++  WasmObj *obj = sym->obj;
++  bool *live = NULL;
++  if (sym->kind == SIK_SYMTAB_FUNCTION) {
++    uint32_t index = sym->local_index - obj->import.functions->len;
++    assert(index < obj->func.count);
++    live = &obj->live.funcs[index];
++  } else if (sym->kind == SIK_SYMTAB_DATA && sym->local_index < obj->data.count) {
++    live = &obj->live.data[sym->local_index];
++  }
++  if (live != NULL && !*live) {
++    *live = true;
++    vec_push(lw->work, sym);
++  }
++}
++
++// The relocations of the function or the segment of sym.
++static void mark_relocs(LiveWork *lw, SymbolInfo *sym) {
++  WasmObj *obj = sym->obj;
++  int is_data = sym->kind == SIK_SYMTAB_DATA;
++  uint32_t part = is_data ? sym->local_index : sym->local_index - obj->import.functions->len;
++  Vector *symtab = obj->linking.symtab;
++  for (const RelocInfo *reloc = obj->live.relocs[is_data][part]; reloc != NULL; reloc = reloc->next) {
++    if (reloc->type == R_WASM_TYPE_INDEX_LEB)
++      continue;
++    if (reloc->index >= (uint32_t)symtab->len)
++      error("illegal index for reloc: %d", reloc->index);
++    mark_symbol(lw, symtab->data[reloc->index]);
++  }
++}
++
++static void mark_live(WasmLinker *linker, Table *exports) {
++  if (linker->options.no_gc_sections || linker->options.export_all)
++    return;
++
++  LiveWork lw = {.linker = linker, .work = new_vector()};
++  table_init(&lw.referenced);
++  Vector *objs = linked_objects(linker);
++  for (int i = 0; i < objs->len; ++i)
++    init_live(objs->data[i]);
++
++  const Name *name;
++  SymbolInfo *sym;
++  for (int it = 0; (it = table_iterate(exports, it, &name, NULL)) != -1; ) {
++    if ((sym = table_get(&linker->defined, name)) != NULL)
++      mark_symbol(&lw, sym);
++  }
++  for (int i = 0; i < objs->len; ++i) {
++    WasmObj *obj = objs->data[i];
++    for (int j = 0; j < obj->linking.symtab->len; ++j) {
++      sym = obj->linking.symtab->data[j];
++      if (sym->flags & (WASM_SYM_EXPORTED | WASM_SYM_NO_STRIP) && !(sym->flags & WASM_SYM_UNDEFINED))
++        mark_symbol(&lw, sym);
++    }
++    for (int j = 0; obj->linking.init_funcs != NULL && j < obj->linking.init_funcs->len; ++j)
++      mark_symbol(&lw, obj->linking.init_funcs->data[j]);
++  }
++  while (lw.work->len > 0)
++    mark_relocs(&lw, vec_pop(lw.work));
++
++  // A name that only unused functions need is not an import and not an error.
++  Vector *unused = new_vector();
++  for (int it = 0; (it = table_iterate(&linker->unresolved, it, &name, (void**)&sym)) != -1; ) {
++    if (sym != NULL && (sym->kind == SIK_SYMTAB_FUNCTION || sym->kind == SIK_SYMTAB_DATA) &&
++        !table_try_get(&lw.referenced, name, NULL))
++      vec_push(unused, (void*)name);
++  }
++  for (int i = 0; i < unused->len; ++i)
++    table_delete(&linker->unresolved, unused->data[i]);
 +}
 +
 +static bool has_symbol(WasmObj *wasmobj, SymbolInfo *sym) {
@@ -108,7 +286,7 @@ index ebe2b59c84..aac1615b65 100644
  }
  
  static void resolve_symbols_auto_fill(WasmLinker *linker) {
-@@ -114,12 +160,29 @@ static void resolve_symbols_auto_fill(WasmLinker *linker) {
+@@ -114,12 +332,29 @@ static void resolve_symbols_auto_fill(WasmLinker *linker) {
  
      // Funcion type.
      obj->types = new_vector();
@@ -139,7 +317,7 @@ index ebe2b59c84..aac1615b65 100644
      }
  
      File *file = calloc_or_die(sizeof(*file));
-@@ -128,14 +191,6 @@ static void resolve_symbols_auto_fill(WasmLinker *linker) {
+@@ -128,14 +363,6 @@ static void resolve_symbols_auto_fill(WasmLinker *linker) {
      file->wasmobj = obj;
      vec_push(linker->files, file);
  
@@ -154,7 +332,7 @@ index ebe2b59c84..aac1615b65 100644
      // Function
      int section_count = 1;
      WasmSection *sections = calloc_or_die(sizeof(*sections) * section_count);
-@@ -147,7 +202,6 @@ static void resolve_symbols_auto_fill(WasmLinker *linker) {
+@@ -147,7 +374,6 @@ static void resolve_symbols_auto_fill(WasmLinker *linker) {
        p->start = NULL;
        p->size = 0;
      }
@@ -162,10 +340,29 @@ index ebe2b59c84..aac1615b65 100644
    }
  
    if (obj != NULL) {
-@@ -178,6 +232,18 @@ static bool resolve_symbols(WasmLinker *linker) {
-   return err_count == 0;
+@@ -157,7 +383,7 @@ static void resolve_symbols_auto_fill(WasmLinker *linker) {
+   }
  }
  
+-static bool resolve_symbols(WasmLinker *linker) {
++static bool resolve_symbols(WasmLinker *linker, Table *exports) {
+   int err_count = 0;
+ 
+   // Traverse all wasmobj files and enumerate defined and unresolved symbols.
+@@ -173,9 +399,25 @@ static bool resolve_symbols(WasmLinker *linker) {
+     }
+   }
+ 
++  if (err_count > 0)
++    return false;
++
++  mark_live(linker, exports);
+   resolve_symbols_auto_fill(linker);
+ 
+-  return err_count == 0;
++  return true;
++}
++
 +// Data symbols of LLVM that the linker defines.
 +static bool is_linker_data(const Name *name) {
 +  static const char *const kNames[] = {
@@ -176,12 +373,10 @@ index ebe2b59c84..aac1615b65 100644
 +      return true;
 +  }
 +  return false;
-+}
-+
- static bool enumerate_unresolved(WasmLinker *linker) {
-   int err_count = 0;
+ }
  
-@@ -187,7 +253,7 @@ static bool enumerate_unresolved(WasmLinker *linker) {
+ static bool enumerate_unresolved(WasmLinker *linker) {
+@@ -187,7 +429,7 @@ static bool enumerate_unresolved(WasmLinker *linker) {
    SymbolInfo *sym;
    for (int it = 0; (it = table_iterate(&linker->unresolved, it, &name, (void**)&sym)) != -1; ) {
      if (sym == NULL) {
@@ -190,7 +385,7 @@ index ebe2b59c84..aac1615b65 100644
        ++err_count;
        continue;
      }
-@@ -199,16 +265,17 @@ static bool enumerate_unresolved(WasmLinker *linker) {
+@@ -199,16 +441,17 @@ static bool enumerate_unresolved(WasmLinker *linker) {
          break;
        }
  
@@ -212,7 +407,7 @@ index ebe2b59c84..aac1615b65 100644
          // TODO: Check type, etc.
          table_delete(&linker->unresolved, name);
          table_put(&linker->defined, name, (void*)sym);
-@@ -216,7 +283,7 @@ static bool enumerate_unresolved(WasmLinker *linker) {
+@@ -216,7 +459,7 @@ static bool enumerate_unresolved(WasmLinker *linker) {
        }
        // Fallthrough.
      case SIK_SYMTAB_EVENT:
@@ -221,7 +416,7 @@ index ebe2b59c84..aac1615b65 100644
        ++err_count;
        break;
  
-@@ -226,7 +293,7 @@ static bool enumerate_unresolved(WasmLinker *linker) {
+@@ -226,7 +469,7 @@ static bool enumerate_unresolved(WasmLinker *linker) {
          table_put(&linker->defined, name, (void*)sym);
          break;
        }
@@ -230,7 +425,7 @@ index ebe2b59c84..aac1615b65 100644
        ++err_count;
        break;
      }
-@@ -275,7 +342,7 @@ static void generate_init_funcs(WasmLinker *linker) {
+@@ -275,7 +518,7 @@ static void generate_init_funcs(WasmLinker *linker) {
    assert(codesec->id == SEC_CODE);
    DataStorage ds;
    data_init(&ds);
@@ -239,7 +434,7 @@ index ebe2b59c84..aac1615b65 100644
    {
      curcodeds = &ds;
  
-@@ -289,6 +356,15 @@ static void generate_init_funcs(WasmLinker *linker) {
+@@ -289,12 +532,26 @@ static void generate_init_funcs(WasmLinker *linker) {
      ADD_CODE(OP_END);
      data_close_chunk(&ds, -1);
  
@@ -255,7 +450,18 @@ index ebe2b59c84..aac1615b65 100644
      curcodeds = NULL;
    }
    codesec->start = ds.buf;
-@@ -304,7 +380,7 @@ static void renumber_symbols_wasmobj(WasmObj *wasmobj, uint32_t *defined_count)
+   codesec->size = ds.len;
+ }
+ 
++// The data section of the output has the segment.
++static bool has_content(WasmObj *wasmobj, uint32_t segment) {
++  return is_live_data(wasmobj, segment) && !wasmobj->data.segments[segment].is_bss;
++}
++
+ static void renumber_symbols_wasmobj(WasmObj *wasmobj, uint32_t *defined_count) {
+   Vector *symtab = wasmobj->linking.symtab;
+   uint32_t import_count[6];
+@@ -304,21 +561,29 @@ static void renumber_symbols_wasmobj(WasmObj *wasmobj, uint32_t *defined_count)
    uint32_t data_count = 0;
    for (int i = 0; i < symtab->len; ++i) {
      SymbolInfo *sym = symtab->data[i];
@@ -264,32 +470,52 @@ index ebe2b59c84..aac1615b65 100644
        continue;
      switch (sym->kind) {
      default: assert(false); // Fallthrough to suppress warning.
-@@ -317,8 +393,10 @@ static void renumber_symbols_wasmobj(WasmObj *wasmobj, uint32_t *defined_count)
-         DataSegmentForLink *segment = &wasmobj->data.segments[sym->local_index];
-         if (segment->is_bss)
+     case SIK_SYMTAB_FUNCTION:
++      {
++        uint32_t local = sym->local_index - import_count[sym->kind], index = 0;
++        for (uint32_t j = 0; j < local; ++j)
++          index += is_live_func(wasmobj, j);
++        sym->combined_index = index + defined_count[sym->kind];
++      }
++      break;
+     case SIK_SYMTAB_TABLE:
+       sym->combined_index = sym->local_index + defined_count[sym->kind] - import_count[sym->kind];
+       break;
+     case SIK_SYMTAB_DATA:
+       {
+-        DataSegmentForLink *segment = &wasmobj->data.segments[sym->local_index];
+-        if (segment->is_bss)
++        if (!has_content(wasmobj, sym->local_index))
            continue;
 -        sym->combined_index = data_count + defined_count[sym->kind] - import_count[sym->kind];
 -        ++data_count;
 +        uint32_t index = 0;
 +        for (uint32_t j = 0; j < sym->local_index; ++j)
-+          index += !wasmobj->data.segments[j].is_bss;
++          index += has_content(wasmobj, j);
 +        sym->combined_index = index + defined_count[sym->kind];
        }
        break;
      case SIK_SYMTAB_GLOBAL:
-@@ -338,6 +416,9 @@ static void renumber_symbols_wasmobj(WasmObj *wasmobj, uint32_t *defined_count)
+@@ -338,8 +603,12 @@ static void renumber_symbols_wasmobj(WasmObj *wasmobj, uint32_t *defined_count)
      }
    }
  
 +  for (uint32_t i = 0; i < wasmobj->data.count; ++i)
-+    data_count += !wasmobj->data.segments[i].is_bss;
++    data_count += has_content(wasmobj, i);
 +
    // Increment count_table according to defined counts.
-   defined_count[0] += wasmobj->func.count;
+-  defined_count[0] += wasmobj->func.count;
++  for (uint32_t i = 0; i < wasmobj->func.count; ++i)
++    defined_count[0] += is_live_func(wasmobj, i);
    defined_count[1] += data_count;
-@@ -410,12 +491,9 @@ static uint32_t remap_data_address_wasmobj(WasmObj *wasmobj, uint32_t address) {
-   // Detect max p2align.
-   uint32_t p2align = 0;
+   // Assume table is not defined in wasmobj.
+ }
+@@ -407,28 +676,16 @@ static void renumber_func_types(WasmLinker *linker) {
+ }
+ 
+ static uint32_t remap_data_address_wasmobj(WasmObj *wasmobj, uint32_t address) {
+-  // Detect max p2align.
+-  uint32_t p2align = 0;
    Vector *symtab = wasmobj->linking.symtab;
 -  for (int i = 0; i < symtab->len; ++i) {
 -    SymbolInfo *sym = symtab->data[i];
@@ -297,13 +523,29 @@ index ebe2b59c84..aac1615b65 100644
 -      continue;
 -    if (sym->data.p2align > p2align)
 -      p2align = sym->data.p2align;
-+  for (uint32_t i = 0; i < wasmobj->data.count; ++i) {
-+    if (wasmobj->data.segments[i].p2align > p2align)
-+      p2align = wasmobj->data.segments[i].p2align;
+-  }
+-
+-  // Remap data segments.
+-  address = ALIGN(address, 1U << p2align);
+-  uint32_t max = address;
+   for (uint32_t i = 0; i < wasmobj->data.count; ++i) {
+     DataSegmentForLink *d = &wasmobj->data.segments[i];
+-    d->start += address;
+-    uint32_t end = d->start + d->size;
+-    if (end > max)
+-      max = end;
++    if (!is_live_data(wasmobj, i)) {
++      d->start = 0;
++      continue;
++    }
++    d->start = ALIGN(address, 1U << d->p2align);
++    address = d->start + d->size;
    }
+-  address = max;
  
-   // Remap data segments.
-@@ -464,18 +542,13 @@ static void renumber_indirect_functions_wasmobj(WasmLinker *linker, WasmObj *was
+   // Apply to data symbols.
+   for (int i = 0; i < symtab->len; ++i) {
+@@ -464,26 +721,26 @@ static void renumber_indirect_functions_wasmobj(WasmLinker *linker, WasmObj *was
    Vector *indirect_functions = linker->indirect_functions;
    uint32_t segnum = wasmobj->elem.count;
    ElemSegmentForLink *segments = wasmobj->elem.segments;
@@ -325,7 +567,20 @@ index ebe2b59c84..aac1615b65 100644
        if (!(sym->flags & WASM_SYM_BINDING_LOCAL)) {
          const Name *name = sym->name;
          if (!table_try_get(&linker->defined, name, (void**)&sym)) {
-@@ -548,6 +621,8 @@ static void put_i32(unsigned char *p, int32_t x) {
+           if (!table_try_get(&linker->unresolved, name, (void**)&sym)) {
++            if (wasmobj->live.funcs != NULL)
++              continue;  // Only unused functions use its address.
+             error("indirect function not found: %.*s", NAMES(name));
+           }
+         }
+       }
++      if (!(sym->flags & WASM_SYM_UNDEFINED) &&
++          !is_live_func(sym->obj, sym->local_index - sym->obj->import.functions->len))
++        continue;
+       vec_push(indirect_functions, sym);
+     }
+   }
+@@ -548,6 +805,8 @@ static void put_i32(unsigned char *p, int32_t x) {
    }
  }
  
@@ -334,7 +589,16 @@ index ebe2b59c84..aac1615b65 100644
  static void apply_relocation_wasmobj(WasmLinker *linker, WasmObj *wasmobj) {
    Vector *symtab = wasmobj->linking.symtab;
    for (int i = 0; i < 2; ++i) {
-@@ -584,6 +659,19 @@ static void apply_relocation_wasmobj(WasmLinker *linker, WasmObj *wasmobj) {
+@@ -561,6 +820,8 @@ static void apply_relocation_wasmobj(WasmLinker *linker, WasmObj *wasmobj) {
+     for (uint32_t j = 0; j < count; ++j) {
+       RelocInfo *p = &relocs[j];
+       unsigned char *q = sec->start + p->offset;
++      if (!is_live_reloc(wasmobj, i, p))
++        continue;
+       switch (p->type) {
+       case R_WASM_TYPE_INDEX_LEB:
+         {
+@@ -584,6 +845,19 @@ static void apply_relocation_wasmobj(WasmLinker *linker, WasmObj *wasmobj) {
            table_try_get(&linker->unresolved, sym->name, (void**)&target);
        }
  
@@ -354,7 +618,7 @@ index ebe2b59c84..aac1615b65 100644
        enum ValueType { COMBIDX = 1, MEMADDR, FUNCIDX };
        enum DstType { VARU = 1, VARI, I32 };
        static const struct {
-@@ -655,7 +743,7 @@ static void out_import_section(WasmLinker *linker) {
+@@ -655,7 +929,7 @@ static void out_import_section(WasmLinker *linker) {
      const Name *modname = sym->module_name;
      if (modname == NULL)
        modname = alloc_name(linker->options.import_module_name, NULL, false);
@@ -363,7 +627,7 @@ index ebe2b59c84..aac1615b65 100644
  
      data_string(&imports_section, modname->chars, modname->bytes);  // import module name
      data_string(&imports_section, name->chars, name->bytes);  // import name
-@@ -674,24 +762,12 @@ static void out_import_section(WasmLinker *linker) {
+@@ -674,24 +948,17 @@ static void out_import_section(WasmLinker *linker) {
  }
  
  static uint32_t out_function_section_wasmobj(WasmObj *wasmobj, DataStorage *functions_section) {
@@ -378,23 +642,79 @@ index ebe2b59c84..aac1615b65 100644
 -      error("illegal defined function index: %.*s", NAMES(sym->name));
 -    uint32_t index = sym->local_index - import_function_count;
 -    if (index < function_count)
--      continue;
++  Vector *types = wasmobj->func.types;
++  if (types == NULL)  // An object with no function.
++    return 0;
++  uint32_t count = 0;
++  for (int i = 0; i < types->len; ++i) {
++    if (!is_live_func(wasmobj, i))
+       continue;
 -    assert(index == function_count);  // Assume symtab order is arranged in ascending order.
 -    ++function_count;
 -    int type_index = sym->func.type_index;
 -    data_uleb128(functions_section, -1, type_index);  // function i signature index
--  }
--  return function_count;
-+  Vector *types = wasmobj->func.types;
-+  if (types == NULL)  // An object with no function.
-+    return 0;
-+  for (int i = 0; i < types->len; ++i)
 +    data_uleb128(functions_section, -1, VOIDP2INT(wasmobj->types->data[VOIDP2INT(types->data[i])]));
-+  return types->len;
++    ++count;
+   }
+-  return function_count;
++  return count;
  }
  
  static void out_function_section(WasmLinker *linker) {
-@@ -1051,7 +1127,10 @@ static void out_custom_section(WasmLinker *linker, const char *ofn, Vector *glob
+@@ -909,8 +1176,20 @@ static uint32_t out_code_section_wasmobj(WasmObj *wasmobj, DataStorage *codesec)
+   unsigned char *p = sec->start;
+   assert(p != NULL);
+   uint32_t num = read_uleb128(p, &p);
+-  data_append(codesec, p, sec->size - (p - sec->start));
+-  return num;
++  if (wasmobj->live.funcs == NULL) {
++    data_append(codesec, p, sec->size - (p - sec->start));
++    return num;
++  }
++  uint32_t count = 0;
++  for (uint32_t i = 0; i < num; ++i) {
++    unsigned char *end = sec->start + wasmobj->live.func_ends[i];
++    if (is_live_func(wasmobj, i)) {
++      data_append(codesec, p, end - p);
++      ++count;
++    }
++    p = end;
++  }
++  return count;
+ }
+ 
+ static void out_code_section(WasmLinker *linker) {
+@@ -946,7 +1225,7 @@ static uint32_t out_data_section_wasmobj(WasmObj *wasmobj, DataStorage *datasec)
+   uint32_t data_count = 0;
+   for (uint32_t j = 0, count = wasmobj->data.count; j < count; ++j) {
+     DataSegmentForLink *segment = &segments[j];
+-    if (segment->is_bss)
++    if (!has_content(wasmobj, j))
+       continue;
+     uint32_t size = segment->size;
+ 
+@@ -1011,14 +1290,13 @@ static void collect_custom_name_wasmobj(WasmObj *wasmobj, Vector *funcs, Vector
+     if (sym->flags & (WASM_SYM_UNDEFINED | WASM_SYM_EXPORTED))
+       continue;
+     switch (sym->kind) {
+-    case SIK_SYMTAB_FUNCTION: vec_push(funcs, sym); break;
++    case SIK_SYMTAB_FUNCTION:
++      if (is_live_func(wasmobj, sym->local_index - wasmobj->import.functions->len))
++        vec_push(funcs, sym);
++      break;
+     case SIK_SYMTAB_DATA:
+-      if (sym->data.offset == 0) {
+-        DataSegmentForLink *segment = &wasmobj->data.segments[sym->local_index];
+-        if (!segment->is_bss) {
+-          vec_push(datas, sym);
+-        }
+-      }
++      if (sym->data.offset == 0 && has_content(wasmobj, sym->local_index))
++        vec_push(datas, sym);
+       break;
+     default: break;
+     }
+@@ -1051,7 +1329,10 @@ static void out_custom_section(WasmLinker *linker, const char *ofn, Vector *glob
  
      data_push(&name_section, CN_MODULE);
      data_open_chunk(&name_section);
@@ -406,7 +726,16 @@ index ebe2b59c84..aac1615b65 100644
      data_close_chunk(&name_section, -1);
  
      DataStorage *ds = &name_section;
-@@ -1243,11 +1322,27 @@ bool link_wasm_objs(WasmLinker *linker, Table *exports, uint32_t stack_size) {
+@@ -1222,7 +1503,7 @@ bool link_wasm_objs(WasmLinker *linker, Table *exports, uint32_t stack_size) {
+     table_put(&linker->unresolved, name, NULL);
+   }
+ 
+-  if (!resolve_symbols(linker) || !enumerate_unresolved(linker))
++  if (!resolve_symbols(linker, exports) || !enumerate_unresolved(linker))
+     return false;
+ 
+   uint32_t data_end_address = remap_data_address(linker, stack_size);
+@@ -1243,11 +1524,27 @@ bool link_wasm_objs(WasmLinker *linker, Table *exports, uint32_t stack_size) {
        heapbasesym->data.offset = 0;
        heapbasesym->data.size = 0;
      }
@@ -435,14 +764,15 @@ index ebe2b59c84..aac1615b65 100644
    generate_init_funcs(linker);
  
 diff --git a/src/wcc/wasm_linker.h b/src/wcc/wasm_linker.h
-index 844b9a4e7c..bf7d783bc1 100644
+index 844b9a4e7c..4abd64cc1d 100644
 --- a/src/wcc/wasm_linker.h
 +++ b/src/wcc/wasm_linker.h
-@@ -14,6 +14,7 @@ typedef struct Vector Vector;
+@@ -14,6 +14,8 @@ typedef struct Vector Vector;
  typedef struct {
    const char *import_module_name;
    bool allow_undefined;
 +  bool stub_undefined;  // A function that no object has stops its caller.
++  bool no_gc_sections;  // Unused functions and data stay.
    bool export_all;
    bool export_table;
  } WasmLinkerOptions;
@@ -594,10 +924,27 @@ index 178f71be1a..ca539c577b 100644
          }
        }
 diff --git a/src/wcc/wasm_obj.h b/src/wcc/wasm_obj.h
-index 8d1ef6d174..79f140932b 100644
+index 8d1ef6d174..d257d472a2 100644
 --- a/src/wcc/wasm_obj.h
 +++ b/src/wcc/wasm_obj.h
-@@ -82,6 +82,7 @@ typedef struct {
+@@ -67,11 +67,15 @@ enum RelocType {
+   R_WASM_FUNCTION_INDEX_I32    = 26,
+ };
+ 
+-typedef struct {
++typedef struct RelocInfo {
+   uint32_t offset;  // from its function top (not section top).
+   uint32_t index;
+   int32_t addend;
+   uint8_t type;     // enum RelocType
++  // The linker: the function or the data segment that has the relocation, and
++  // the next relocation of it.
++  uint32_t part;
++  struct RelocInfo *next;
+ } RelocInfo;
+ 
+ typedef struct {
+@@ -82,11 +86,13 @@ typedef struct {
  
  typedef struct {
    const Name *module_name;
@@ -605,7 +952,13 @@ index 8d1ef6d174..79f140932b 100644
    const Name *name;
    enum SymInfoKind kind;
    uint32_t flags;
-@@ -123,6 +124,7 @@ typedef struct DataSegmentForLink {
+   uint32_t local_index;  // Local index.
+   uint32_t combined_index;
++  struct WasmObj *obj;
+   union {
+     struct {
+       uint32_t type_index;
+@@ -123,6 +129,7 @@ typedef struct DataSegmentForLink {
    uint32_t start;
    uint32_t size;
    uint32_t offset;
@@ -613,7 +966,7 @@ index 8d1ef6d174..79f140932b 100644
    bool is_bss;
  } DataSegmentForLink;
  
-@@ -132,7 +134,8 @@ typedef struct TagData {
+@@ -132,7 +139,8 @@ typedef struct TagData {
  } TagData;
  
  typedef struct ElemSegmentForLink {
@@ -623,3 +976,17 @@ index 8d1ef6d174..79f140932b 100644
    uint32_t start;
    uint32_t count;
  } ElemSegmentForLink;
+@@ -178,6 +186,13 @@ typedef struct WasmObj {
+     uint32_t section_index;
+     uint32_t count;
+   } reloc[2];  // 0=code, 1=data
++  // The linker: which functions and data segments the output has (NULL: all).
++  struct {
++    bool *funcs;
++    bool *data;
++    uint32_t *func_ends;  // The end of each function in the code section.
++    RelocInfo **relocs[2];  // The first one of each function, of each segment.
++  } live;
+ } WasmObj;
+ 
+ void wasmobj_init(WasmObj *wasmobj);

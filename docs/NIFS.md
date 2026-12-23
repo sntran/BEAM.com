@@ -453,6 +453,10 @@ Node.js against `clang -O2`: the same time for jiffy, b64fast and the SAT
 solver of picosat_elixir, 1.4 times for brotli, 1.6 times for lz4 and 5
 times for sha3, whose loops clang unrolls.
 
+The library has only the functions and the data that `ERL_NIF_INIT` and
+the constructors reach: 26 KB for cache_tab, 174 KB for jiffy and 1.2 MB
+for esqlite with SQLite.
+
 The compiler is xcc, the commit of `scripts/xcc_pins.sh` with the patches
 of `patches/xcc`, built by `scripts/xcc.sh` with `cosmocc`. It adds about
 1.1 MB to `beam.com`, and a program of `-o` does not have it. A build of
