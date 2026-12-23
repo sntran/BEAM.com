@@ -653,10 +653,8 @@ defmodule BeamComTest do
       end
     end
 
-    # This repository has no NIF files (priv/nifs). A release has the
-    # native NIF objects of HEX_FILE_NIFS, and a program assembled from
-    # parts adds its own: the step test of scripts/steps.sh checks them.
-    # beam.com has no lazy_html.
+    # This repository and a release have no NIF files (priv/nifs). A
+    # program assembled from parts adds its own. beam.com has no lazy_html.
     test "the packages with NIF files in the zip" do
       {:ok, text} = output([~c"--version"])
       refute text =~ "lazy_html"

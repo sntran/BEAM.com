@@ -433,7 +433,7 @@ if (Test-Path "examples") {
     Check "beam.com" '(?m)^exqlite_check: darwin: .*: skip@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "darwin", (Join-Path $Dir "exqlite-darwin"))
     # A Mix project with eight packages that have a NIF
     # (tests/programs/nif_deps_check), with no custom build: the linked
-    # NIFs, the native NIF objects of picosat_elixir, and the precompiled
+    # NIFs, picosat_elixir with the C compiler, and the precompiled
     # NIF libraries of Linux of vix, rusty_csv and ex_pdfium.
     $script:Limit = 600
     Check "beam.com" '(?m)^nif_deps_check: esqlite: ok@@(?m)^nif_deps_check: exqlite: ok@@(?m)^nif_deps_check: bcrypt_elixir: ok@@(?m)^nif_deps_check: argon2_elixir: ok@@(?m)^nif_deps_check: picosat_elixir: ok@@(?m)^nif_deps_check: vix: ok@@(?m)^nif_deps_check: rusty_csv: ok@@(?m)^nif_deps_check: ex_pdfium: ok@@(?m)^nif_deps_check: 8 of 8 work' @("tests/programs/nif_deps_check") -Net
@@ -462,10 +462,11 @@ if (Test-Path "examples") {
     Remove-Item env:BEAM_COM_NIF_NATIVE
     Remove-Item $edge -Force -ErrorAction SilentlyContinue
     # The same for C code with a Makefile: the project uses elixir_make,
-    # and its packages use elixir_make or a hook of rebar3. The make, the
-    # compiler, sh, mkdir and cp come from beam.com: PATH has only the
-    # folders of Windows. Then the program from the job build.
-    $make = '(?m)^c_make_check: the Makefile of the project: ok@@(?m)^c_make_check: brotli: ok@@(?m)^c_make_check: lz4: ok@@(?m)^c_make_check: cmark: ok@@(?m)^c_make_check: sha3: ok@@(?m)^c_make_check: ok'
+    # and its packages use elixir_make, a hook of rebar3 or a compiler of
+    # their own. The make, the compiler, sh, mkdir and cp come from
+    # beam.com: PATH has only the folders of Windows. Then the program from
+    # the job build.
+    $make = '(?m)^c_make_check: the Makefile of the project: ok@@(?m)^c_make_check: brotli: ok@@(?m)^c_make_check: lz4: ok@@(?m)^c_make_check: cmark: ok@@(?m)^c_make_check: sha3: ok@@(?m)^c_make_check: picosat_elixir: ok@@(?m)^c_make_check: esqlite: ok@@(?m)^c_make_check: siphash: ok@@(?m)^c_make_check: ok'
     $path = $env:PATH
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     $limitSaved = $script:Limit

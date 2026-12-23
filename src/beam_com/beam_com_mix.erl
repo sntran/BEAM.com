@@ -19,8 +19,8 @@
 -module(beam_com_mix).
 
 -export([reasons/1, release/2, child/0]).
-%% The hooks of Mix in the tools of Elixir (patches/elixir/0004 to 0006).
--export([start_hook/1, compiled/0, started/0, rebar_config/2, linked/0]).
+%% The hooks of Mix in the tools of Elixir (patches/elixir/0004 to 0007).
+-export([start_hook/1, compiled/0, started/0, rebar_config/2, compilers/1, linked/0]).
 
 -define(NPM, "https://registry.npmjs.org").
 %% The metadata of one version of a package on npm has some KB.
@@ -435,8 +435,8 @@ start_hook(Priv) ->
     persistent_term:put({?MODULE, priv}, Priv),
     persistent_term:put({?MODULE, linked}, linked_apps()),
     [{module, M} = code:ensure_loaded(M)
-     || M <- [?MODULE, beam_com, beam_com_cc, beam_com_cc_make, beam_com_make, beam_com_rustler,
-             beam_com_wasm, beam_com_build]],
+     || M <- [?MODULE, beam_com, beam_com_cc, beam_com_cc_make, beam_com_make, beam_com_elixir,
+             beam_com_rustler, beam_com_wasm, beam_com_build]],
     ok.
 
 %% The packages whose NIF is linked into beam.com.
@@ -496,6 +496,37 @@ c_dep(App, Options) ->
 c_priv(App) ->
     filename:join([unicode:characters_to_list('Elixir.Mix.Project':build_path()), "lib",
                    atom_to_list(App), "priv"]).
+
+%% The compilers of the project or the dep that Mix compiles, the call of
+%% patches/elixir/0007. mix.exs of a package such as siphash has its own
+%% compiler, a task that runs make. The task runs in a copy with the tools
+%% of beam.com (beam_com_cc_make), and Mix does not run it. Mix runs a task
+%% that makes no library, and one that does not work with the tools of
+%% beam.com: it can use the tools of the computer.
+compilers(Compilers) ->
+    File = text('Elixir.Mix.Project':project_file()),
+    case os:getenv("BEAM_COM_CC") =/= "0" andalso is_list(File)
+        andalso beam_com_elixir:has_c_makefile(filename:dirname(File))
+        andalso beam_com_elixir:own_compilers(File, Compilers) of
+        [_ | _] = Own ->
+            App = proplists:get_value(app, 'Elixir.Mix.Project':config()),
+            What = #{root => filename:dirname(File), mix => beam_com_elixir:own_tasks(Own)},
+            Path = unicode:characters_to_list('Elixir.Mix.Project':app_path()),
+            Priv = filename:join(Path, "priv"),
+            case lists:member(App, linked()) orelse beam_com_cc:make(App, What, Priv) of
+                none ->
+                    Compilers;
+                {error, Why} ->
+                    io:format(standard_error,
+                              "beam.com: warning: the tools of beam.com did not compile the C code "
+                              "of ~ts, so its own compiler runs: ~ts~n", [App, Why]),
+                    Compilers;
+                _ ->
+                    Compilers -- Own
+            end;
+        _ ->
+            Compilers
+    end.
 
 compiled(Env, ProjectFile, DepsPath, Write) ->
     case dependency(ProjectFile, DepsPath) of

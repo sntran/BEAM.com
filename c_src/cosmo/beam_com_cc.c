@@ -6,7 +6,9 @@
  * BEAM_COM_CC_ARCH, the CPU of the code to make, and with a directory at
  * the start of PATH that has these names of this file (beam_com_cc_names):
  *
- *   make, gmake             the make of the zip (GNU Make, from cosmocc)
+ *   make, gmake             the make of the zip (GNU Make, from cosmocc);
+ *                           on Windows, a program of Erlang or Elixir
+ *                           finds it as make.exe
  *   cc, gcc, clang, c99     TinyCC of the zip for BEAM_COM_CC_ARCH, or wcc
  *                           (scripts/xcc.sh) for wasm32, the edge
  *   ar                      the ar of that compiler
@@ -77,15 +79,17 @@ static int run(const char *program, char **argv)
 /*
  * The arguments of a compiler of Linux or macOS, for TinyCC. Out: the
  * options of a linker and of its optimizer, which a shared object of a NIF
- * does not need (TinyCC stops at most of them), and the libraries of
- * erl_interface and GCC. -bundle of macOS is -shared.
+ * does not need, the ones that only ask for errors or files of GCC (TinyCC
+ * stops at most of them), and the libraries of erl_interface and GCC.
+ * -bundle of macOS is -shared. The folders of -iquote and -idirafter are
+ * the ones of -I: TinyCC has one list for "" and <>.
  */
 static int cc(int argc, char **argv, const char *arch)
 {
     static const char *const out[] = {
         "-static-libgcc", "-flat_namespace", "-lei", "-lerl_interface", "-lerl_interface_st",
         "-lei_st", "-lgcc", "-lgcc_s", "-latomic", "-lstdc++", "-lc++", "-s", "-dynamic",
-        "-rdynamic", NULL};
+        "-rdynamic", "-ansi", "-pedantic-errors", "-save-temps", "-Qunused-arguments", NULL};
     static const char *const out_pair[] = {"-undefined", "-arch", "-isysroot", "-Xlinker", NULL};
     static const char *const modes[] = {"-shared", "-c", "-E", "-S", "-r", "-M", "-MM", "-run", NULL};
     char **args = calloc(argc + 4, sizeof(char *));
@@ -108,6 +112,10 @@ static int cc(int argc, char **argv, const char *arch)
             argv[i] = "-shared";
         if (strcmp(argv[i], "--version") == 0)
             argv[i] = "-v";
+        if (strcmp(argv[i], "-iquote") == 0 || strcmp(argv[i], "-idirafter") == 0)
+            argv[i] = "-I";
+        if (starts(argv[i], "--std="))
+            argv[i]++;
         mode |= one_of(argv[i], modes);
         input |= argv[i][0] != '-' && (ends(argv[i], ".c") || ends(argv[i], ".o"));
         args[n++] = argv[i];
@@ -165,6 +173,7 @@ static int uname_main(int argc, char **argv, const char *arch)
  * of a build, or it is erl. */
 int beam_com_cc_main(const char *name, int argc, char **argv)
 {
+    static const char *const makes[] = {"make", "gmake", "make.exe", NULL};
     static const char *const compilers[] = {"cc", "gcc", "clang", "c99", NULL};
     static const char *const cxx[] = {"c++", "g++", "clang++", NULL};
     static const char *const others[] = {"cargo", "cmake", NULL};
@@ -174,7 +183,7 @@ int beam_com_cc_main(const char *name, int argc, char **argv)
 
     if (!arch || !one_of(arch, archs))
         return -1;
-    if (strcmp(name, "make") == 0 || strcmp(name, "gmake") == 0) {
+    if (one_of(name, makes)) {
         /* The name for $(MAKE): make finds it in PATH. */
         argv[0] = "make";
         return run("make", argv);

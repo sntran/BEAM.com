@@ -5070,6 +5070,38 @@ Workaround: `0001-front-end.patch` counts the `break` and the `continue`
 of a loop, and `0003-wasm-code.patch` makes each `return` a real one when
 the function ends with `unreachable`.
 
+### XC9. One function that does not exist stops the link
+
+A library that calls a function that wasi-libc does not have, such as
+`sqlite3_load_extension()` in the NIF of esqlite, gave the error
+"undefined symbol", and no library. `--allow-undefined` makes an import of
+it, and then the engine refuses the module.
+
+Workaround: with `-shared`, `0004-linker.patch` makes a function with
+`unreachable` in its place, with a warning. A program (`-o` without
+`-shared`), a weak function and an import with its own name stay as they
+were.
+
+### XC10. A value of 64 bits in a `long` has no warning
+
+A `long` has 32 bits. `(unsigned long)x` of an `unsigned long long` loses
+half of the value, and neither `wcc` nor clang with `-Wall` tells it. The
+code of siphash 3.2.0 for Hex does this, and its hash was wrong at the
+edge without a message.
+
+Workaround: `0001-front-end.patch` has a warning for each conversion to
+the type `long` of the source, not to `size_t`, `ssize_t`, `ptrdiff_t`,
+`intptr_t` and `uintptr_t`. `-w` does not hide it, and `-Wno-long-bits`
+does. In 12 packages of Hex that compile for the edge, only siphash gets
+it.
+
+### XC11. A header that includes itself stops `wcc` with a signal
+
+There was no limit for `#include`, so the stack of the compiler ended.
+
+Workaround: `0002-preprocessor.patch` stops with an error after 200
+levels, the limit of GCC.
+
 ## OpenSSL
 
 Seen with OpenSSL 4.0.3, built with its assembly code by `step_openssl`

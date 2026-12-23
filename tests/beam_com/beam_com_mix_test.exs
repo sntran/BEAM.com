@@ -647,6 +647,74 @@ defmodule BeamComMixTest do
       assert cpp == :beam_com_mix.rebar_config(:other, cpp)
     end
 
+    # The copy of the project has no other task: Mix starts in it again.
+    test "compilers/1: a compiler that mix.exs defines", %{dir: dir} do
+      root = Path.join(to_string(dir), "own_cc")
+      File.mkdir_p!(Path.join(root, "c_src"))
+
+      write = fn files ->
+        for {name, text} <- files, do: File.write!(Path.join(root, name), text)
+      end
+
+      write.(%{
+        "mix.exs" => """
+        defmodule OwnCc.MixProject do
+          use Mix.Project
+          def project, do: [app: :own_cc, version: "1.0.0"]
+        end
+
+        defmodule Mix.Tasks.Compile.OwnCc do
+          def run(_), do: {_, 0} = System.cmd("make", ["lib"], stderr_to_stdout: true)
+        end
+        """,
+        "c_src/x.c" => "int x;"
+      })
+
+      lib = "lib: c_src/x.c\n\tmkdir -p priv\n\t$(CC) -shared -o priv/x.so $<\n"
+      build = Path.join(root, "_build")
+      old = for name <- ["MIX_BUILD_PATH", "BEAM_COM_CC"], do: {name, System.get_env(name)}
+      on_exit(fn -> System.put_env(old) end)
+      System.put_env("MIX_BUILD_PATH", build)
+
+      # The result, the output and the errors.
+      compilers = fn ->
+        errors =
+          capture_io(:stderr, fn ->
+            output =
+              capture_io(fn ->
+                Mix.Project.in_project(:own_cc, root, fn _ ->
+                  send(self(), {:compilers, :beam_com_mix.compilers([:own_cc, :elixir])})
+                end)
+              end)
+
+            send(self(), {:output, output})
+          end)
+
+        assert_received {:compilers, result}
+        assert_received {:output, output}
+        {result, output, errors}
+      end
+
+      # No Makefile, then one that makes a NIF.
+      assert {[:own_cc, :elixir], "", ""} == compilers.()
+      write.(%{"Makefile" => lib})
+      assert {[:elixir], output, ""} = compilers.()
+      assert output =~ "beam.com: compiled the C code of own_cc: x."
+      assert [_] = Path.wildcard(Path.join(build, "lib/own_cc/priv/x.*.so"))
+      assert {[:elixir], "", ""} == compilers.()
+
+      # A task that makes no NIF, and one with an error: Mix runs them.
+      write.(%{"Makefile" => "lib: c_src/x.c\n\ttouch header.h\n"})
+      assert {[:own_cc, :elixir], "", ""} == compilers.()
+      write.(%{"Makefile" => lib, "c_src/x.c" => "#error no\n"})
+      assert {[:own_cc, :elixir], "", errors} = compilers.()
+      assert errors =~ "of own_cc, so its own compiler runs: "
+      assert errors =~ "#error no"
+
+      System.put_env("BEAM_COM_CC", "0")
+      assert {[:own_cc, :elixir], "", ""} == compilers.()
+    end
+
     test "dependency/2: a project file in the directory of the deps" do
       assert :beam_com_mix.dependency(~c"/p/deps/tailwind/mix.exs", ~c"/p/deps")
       assert :beam_com_mix.dependency(~c"/p/deps/a/b/mix.exs", ~c"/p/deps/")

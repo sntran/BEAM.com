@@ -818,7 +818,7 @@ if [ -d examples ]; then
     done
     # A Mix project with eight packages that have a NIF
     # (tests/programs/nif_deps_check), with no custom build: the linked
-    # NIFs, the native NIF objects of picosat_elixir, and the precompiled
+    # NIFs, picosat_elixir with the C compiler, and the precompiled
     # NIF libraries of vix, rusty_csv and ex_pdfium. On Apple silicon,
     # dyld loads the builds of vix and ex_pdfium for macOS, which need
     # frameworks of macOS. An Intel Mac gets the builds of Linux for
@@ -862,9 +862,10 @@ if [ -d examples ]; then
         rm -f "$dir/c_edge_check.com"
     fi
     # The same for C code with a Makefile: the project uses elixir_make,
-    # and its packages use elixir_make or a hook of rebar3. The make and
-    # the compiler come from beam.com, and sh, mkdir and cp from the system.
-    c_make_want='^c_make_check: the Makefile of the project: ok$@@^c_make_check: brotli: ok$@@^c_make_check: lz4: ok$@@^c_make_check: cmark: ok$@@^c_make_check: sha3: ok$@@^c_make_check: ok$'
+    # and its packages use elixir_make, a hook of rebar3 or a compiler of
+    # their own. The make and the compiler come from beam.com, and sh, mkdir
+    # and cp from the system.
+    c_make_want='^c_make_check: the Makefile of the project: ok$@@^c_make_check: brotli: ok$@@^c_make_check: lz4: ok$@@^c_make_check: cmark: ok$@@^c_make_check: sha3: ok$@@^c_make_check: picosat_elixir: ok$@@^c_make_check: esqlite: ok$@@^c_make_check: siphash: ok$@@^c_make_check: ok$'
     if [ -n "$nif_deps" ]; then
         limit_saved=$limit
         limit=600

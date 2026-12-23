@@ -53,7 +53,7 @@ index 6f961c8d76..8b238863d1 100644
  
      vfprintf(stderr, fmt, ap);
 diff --git a/src/cpp/preprocessor.c b/src/cpp/preprocessor.c
-index fae452d4a5..7c814b58ad 100644
+index fae452d4a5..12e2492255 100644
 --- a/src/cpp/preprocessor.c
 +++ b/src/cpp/preprocessor.c
 @@ -128,8 +128,20 @@ static bool handle_block_comment(const char **pp, Stream *stream) {
@@ -159,7 +159,7 @@ index fae452d4a5..7c814b58ad 100644
      error("Cannot open file: %.*s", (int)(p - orgp), orgp);
      // unreachable.
    }
-@@ -362,6 +390,7 @@ static void handle_include(const char *p, Stream *stream, bool is_next) {
+@@ -362,11 +390,19 @@ static void handle_include(const char *p, Stream *stream, bool is_next) {
  
    FILE *fp = fopen(fn, "r");
    if (fp == NULL) {
@@ -167,7 +167,19 @@ index fae452d4a5..7c814b58ad 100644
      error("Cannot open file: %.*s", (int)(p - orgp), orgp);
      // unreachable.
    }
-@@ -381,9 +410,35 @@ static void handle_pragma(const char **pp, const char *filename) {
+ 
++  // The limit of GCC. A header that includes itself has no end.
++  static int depth;
++  if (++depth > 200) {
++    fprintf(stderr, "%s:%d: ", stream->filename, stream->lineno);
++    error("#include has more than 200 levels");
++  }
+   preprocess(fp, fn);
++  --depth;
+   fclose(fp);
+ 
+   // Put linemarker to restore line and filename.
+@@ -381,9 +417,35 @@ static void handle_pragma(const char **pp, const char *filename) {
      if (!registered_pragma_once(filename))
        register_pragma_once(filename);
      *pp = end;
@@ -205,7 +217,7 @@ index fae452d4a5..7c814b58ad 100644
    }
  }
  
-@@ -791,8 +846,11 @@ static const char *process_directive(PreprocessFile *ppf, const char *line) {
+@@ -791,8 +853,11 @@ static const char *process_directive(PreprocessFile *ppf, const char *line) {
    } else if ((next = keyword(directive, "pragma")) != NULL) {
      handle_pragma(&next, ppf->stream.filename);
    } else if ((next = keyword(directive, "error")) != NULL) {
@@ -218,7 +230,7 @@ index fae452d4a5..7c814b58ad 100644
    } else if ((next = keyword(directive, "line")) != NULL) {
      handle_line_directive(&next, &ppf->stream);
      int flag = 1;
-@@ -845,7 +903,12 @@ const char *get_processed_next_line(void) {
+@@ -845,7 +910,12 @@ const char *get_processed_next_line(void) {
    }
  }
  

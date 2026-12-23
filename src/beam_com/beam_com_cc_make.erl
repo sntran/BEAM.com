@@ -8,8 +8,12 @@
 %%   - The objects of the two CPUs, and the objects of a compiler of the
 %%     computer, do not mix.
 %%   - The source of the package does not change.
-%%   - The copy keeps the times of the files, so make compiles only what
-%%     changed when the copy stays (beam_com_cc:write/4).
+%%   - make does not find the files of an earlier build. A run with the
+%%     same files, arguments and beam.com gives the libraries of the last
+%%     one that worked (beam_com_cc:write/4). After a change, the copy is
+%%     new.
+%%   - Its path has no space and no other character with a meaning in a
+%%     Makefile, so a project in "My Projects" works too (work_dir/1).
 %%
 %% The libraries that make writes into priv/ of the copy, or into priv/ of
 %% MIX_APP_PATH, are the result, when they are shared objects of Linux for
@@ -22,7 +26,8 @@
 -export([build/3]).
 
 -ifdef(TEST).
--export([sync/2, replace/2, libraries/2, message/1]).
+-export([files/1, copy/3, replace/2, libraries/2, shell/1, make_flags/1,
+         message/1, work_dir/1]).
 -endif.
 
 -include_lib("kernel/include/file.hrl").
@@ -42,53 +47,126 @@
 %%   cwd       the directory of make, in root (default: root)
 %%   args      the arguments of make
 %%   env       the variables of make, [{Name, Value}]
+%%   mix       the tasks of Mix that run make, in place of args and cwd: the
+%%             compilers that mix.exs of the package defines
 %%   app_path  the MIX_APP_PATH of the caller, for the values of env
 %% {ok, [{NAME, Data}], none} (NAME: the path in priv/ without ".so"), or
 %% {error, Text}. make goes on after an error (-k), because some packages
 %% also make a program for a port, and the compiler makes only libraries:
-%% {ok, Libraries, Text}, with the error.
+%% {ok, Libraries, Text}, with the error. {ok, [], none}: the tasks of mix
+%% worked and made no library.
 build(#{root := Root0} = What, Arch, Tree0) ->
     Root = filename:absname(Root0),
     Tree = filename:absname(Tree0),
-    Src = filename:join(Tree, maps:get(name, What, filename:basename(Root))),
-    App = filename:join(Tree, "mix_app"),
-    Cwd = filename:absname(maps:get(cwd, What, Root), Root),
     case links() of
         {error, _} = E ->
             E;
         {ok, Links} ->
-            Changed = sync(Root, Src),
-            ok = filelib:ensure_path(filename:join(App, "priv")),
-            Paths = [{P, To} || {P, To} <- [{maps:get(app_path, What, ""), App}, {Root, Src}], P =/= ""],
-            Env = env(Arch, Links, App, [{N, replace(V, Paths)} || {N, V} <- maps:get(env, What, [])]),
-            Args = [replace(A, Paths) || A <- maps:get(args, What, [])],
-            Libs = fun() ->
-                           libraries([filename:join(Src, "priv"), filename:join(App, "priv")], Arch)
-                   end,
-            %% A run that worked with the same files, arguments and
-            %% beam.com does not run again.
-            Stamp = filename:join(Tree, "stamp"),
-            Key = term_to_binary({Args, Env, application:get_key(beam_com, vsn)}),
-            case Changed =:= 0 andalso file:read_file(Stamp) =:= {ok, Key} andalso Libs() of
-                [_ | _] = Old ->
-                    {ok, Old, none};
-                _ ->
-                    _ = file:delete(Stamp),
-                    {Status, Text} = run(filename:join(Links, "make"),
-                                         ["-k"] ++ shell(Links) ++ Args, Env, replace(Cwd, Paths)),
-                    case Libs() of
-                        [_ | _] = New when Status =:= 0 ->
-                            ok = file:write_file(Stamp, Key),
-                            {ok, New, none};
-                        [_ | _] = New ->
-                            {ok, New, message(Text)};
-                        [] when Status =:= 0 ->
-                            {error, ["make made no NIF library in priv/", last_line(Text)]};
-                        [] ->
-                            {error, message(Text)}
+            Files = files(Root),
+            Last = filename:join(Tree, "last"),
+            Key = {Files, maps:with([args, cwd, env, mix, app_path], What), Links,
+                   application:get_key(beam_com, vsn)},
+            case last(Last, Key) of
+                {ok, Libs} ->
+                    {ok, Libs, none};
+                none ->
+                    _ = file:del_dir_r(Tree),
+                    ok = filelib:ensure_path(Tree),
+                    Work = work_dir(Tree),
+                    Result = try make(What#{root := Root}, Arch, Links, Files, Work)
+                             after
+                                 Work =:= Tree orelse file:del_dir_r(Work)
+                             end,
+                    case Result of
+                        {0, Libs, Note} ->
+                            ok = file:write_file(Last, term_to_binary({Key, Libs})),
+                            {ok, Libs, Note};
+                        {_, [_ | _] = Libs, Text} ->
+                            {ok, Libs, Text};
+                        {_, [], Text} ->
+                            {error, Text}
                     end
             end
     end.
+
+%% The libraries of the last run that worked, when it had the same Key.
+last(File, Key) ->
+    try
+        {ok, Bin} = file:read_file(File),
+        {Key, Libs} = binary_to_term(Bin),
+        {ok, Libs}
+    catch
+        error:_ -> none
+    end.
+
+%% The run in the directory Work: {Status, Libraries, Text}. Status 0: it
+%% worked, and Text is what does not work at the edge, or none.
+make(#{root := Root} = What, Arch, Links, Files, Work) ->
+    Src = filename:join(Work, maps:get(name, What, filename:basename(Root))),
+    %% The build path of Mix, with the application in lib/NAME.
+    Build = filename:join(Work, "mix_build"),
+    App = filename:join([Build, "lib", filename:basename(Src)]),
+    Cwd = filename:absname(maps:get(cwd, What, Root), Root),
+    Paths = paths(maps:get(app_path, What, ""), App, Build) ++ [{Root, Src}],
+    %% The compiler writes what does not work at the edge into this file
+    %% too: a task of Mix can hide the output of make.
+    Notes = filename:join(Work, "notes"),
+    Env = [{"BEAM_COM_CC_NOTES", Notes}
+           | env(Arch, Links, App, [{N, replace(V, Paths)} || {N, V} <- maps:get(env, What, [])])],
+    ok = filelib:ensure_path(filename:join(App, "priv")),
+    ok = copy(Files, Root, Src),
+    {Status, Text} =
+        case What of
+            #{mix := Tasks} ->
+                run(beam_com_build:executable(), ["mix", "do" | lists:join("+", Tasks)],
+                    lists:keystore("MAKEFLAGS", 1, Env, {"MAKEFLAGS", make_flags(shell(Links))}), Src);
+            _ ->
+                Args = [replace(A, Paths) || A <- maps:get(args, What, [])],
+                run(filename:join(Links, "make"), ["-k"] ++ shell(Links) ++ Args, Env,
+                    replace(Cwd, Paths))
+        end,
+    case libraries([filename:join(Src, "priv"), filename:join(App, "priv")], Arch) of
+        Libs when Status =:= 0, Libs =/= [] ->
+            {0, Libs, note(file:read_file(Notes))};
+        [] when Status =:= 0, is_map_key(mix, What) ->
+            %% The compiler of mix.exs makes something else.
+            {0, [], none};
+        [] when Status =:= 0 ->
+            {1, [], ["make made no NIF library in priv/", last_line(Text)]};
+        Libs ->
+            {Status, Libs, message(Text)}
+    end.
+
+%% The directory for make: Tree, or a new directory for temporary files
+%% when make cannot read the path of Tree. It splits a path at a space,
+%% and it has no quotes for a target. On Windows, the path of the user can
+%% have a space (C:\Users\First Last): then a directory of all users.
+work_dir(Tree) ->
+    Name = "beam_com_cc_" ++ string:lowercase(binary_to_list(binary:encode_hex(rand:bytes(12)))),
+    Bases = [D || V <- ["TMPDIR", "TMP", "TEMP"], D <- [os:getenv(V)], D =/= false, D =/= ""]
+        ++ ["/tmp"] ++ [D || D <- [os:getenv("PROGRAMDATA")], D =/= false],
+    Dirs = [Dir || not is_plain(Tree), Base <- Bases, Dir <- [filename:join(Base, Name)],
+                   is_plain(Dir)],
+    make_first(Dirs, Tree).
+
+make_first([], Tree) -> Tree;
+make_first([Dir | Dirs], Tree) ->
+    case file:make_dir(Dir) of
+        ok -> Dir;
+        {error, _} -> make_first(Dirs, Tree)
+    end.
+
+%% No character of Path has a meaning in a Makefile or in a shell.
+is_plain(Path) ->
+    re:run(Path, "[\\s#$%:;=&|<>()\\[\\]{}*?!'\"`\\\\]", [unicode, {capture, none}]) =:= nomatch.
+
+%% The paths of the caller for replace/2: its MIX_APP_PATH, and its build
+%% path when MIX_APP_PATH is BUILD/lib/NAME.
+paths("", _App, _Build) ->
+    [];
+paths(AppPath, App, Build) ->
+    Lib = filename:dirname(AppPath),
+    [{AppPath, App} | [{filename:dirname(Lib), Build} || filename:basename(Lib) =:= "lib"]].
 
 %% --- the tools ----------------------------------------------------------------
 
@@ -101,11 +179,23 @@ links() ->
         {_, Out} -> {error, string:trim(Out)}
     end.
 
-%% The shell of the recipes, when the directory has one: make does not take
-%% it from the environment.
+%% The argument for the shell of the recipes, when the directory has one:
+%% make does not take it from the environment. make reads the value as the
+%% start of a command, so a space in the path has a \ before it.
 shell(Links) ->
     Shell = filename:join(Links, "sh"),
-    ["SHELL=" ++ Shell || filelib:is_regular(Shell)].
+    ["SHELL=" ++ escape(Shell) || filelib:is_regular(Shell)].
+
+%% The arguments of shell/1 as MAKEFLAGS, for a make that a task of Mix
+%% starts: false (no variable), or the argument as a word, which make
+%% expands one time more.
+make_flags([]) -> false;
+make_flags([Arg]) -> escape(Arg).
+
+%% A \ before a space and a \, and $$ for $.
+escape(Text) ->
+    Words = re:replace(Text, "[\\s\\\\]", "\\\\&", [global, unicode, {return, list}]),
+    re:replace(Words, "[$]", "$$", [global, unicode, {return, list}]).
 
 run(Program, Args, Env, Cwd) ->
     Port = open_port({spawn_executable, Program},
@@ -129,7 +219,8 @@ env(Arch, Links, App, Env) ->
     Usr = filename:join(code:root_dir(), "usr"),
     Include = filename:join(Erts, "include"),
     Default = [{"MIX_TARGET", "host"}, {"MIX_ENV", "prod"}, {"MIX_APP_PATH", App},
-               {"MIX_BUILD_PATH", App}, {"MIX_COMPILE_PATH", filename:join(App, "ebin")},
+               {"MIX_BUILD_PATH", filename:dirname(filename:dirname(App))},
+               {"MIX_COMPILE_PATH", filename:join(App, "ebin")},
                {"ERL_EI_LIBDIR", filename:join(Usr, "lib")},
                {"ERL_EI_INCLUDE_DIR", filename:join(Usr, "include")},
                {"ERL_INTERFACE_LIB_DIR", filename:join(Usr, "lib")},
@@ -157,42 +248,43 @@ replace(Text, Paths) ->
 
 %% --- the copy -----------------------------------------------------------------
 
-%% To gets each file of From that is new or changed, with its time and mode.
-%% The number of these files.
-sync(From, To) ->
-    ok = filelib:ensure_path(To),
-    {ok, Names} = file:list_dir(From),
-    lists:sum([sync(N, filename:join(From, N), filename:join(To, N)) || N <- Names]).
+%% The directories and the files of Root that the copy gets, a directory
+%% before its files: [{Path, directory | {Size, Mode, Time}}].
+files(Root) ->
+    files(Root, "").
 
-sync(Name, From, To) ->
-    case file:read_file_info(From, [{time, posix}]) of
+%% Dir is "" or "DIR/": filename:join/2 makes an absolute path of "".
+files(Root, Dir) ->
+    {ok, Names} = file:list_dir(filename:join(Root, Dir)),
+    lists:append([file(Root, Name, Dir ++ Name) || Name <- lists:sort(Names)]).
+
+file(Root, Name, Path) ->
+    case file:read_file_info(filename:join(Root, Path), [{time, posix}]) of
         {ok, #file_info{type = directory}} ->
             case lists:member(Name, ?SKIP_DIRS) of
-                true -> 0;
-                false -> sync(From, To)
+                true -> [];
+                false -> [{Path, directory} | files(Root, Path ++ "/")]
             end;
-        {ok, #file_info{type = regular} = Info} ->
-            case lists:member(filename:extension(Name), ?SKIP_SUFFIXES) of
-                true -> 0;
-                false -> copy(From, Info, To)
-            end;
+        {ok, #file_info{type = regular, size = Size, mode = Mode, mtime = Time}} ->
+            [{Path, {Size, Mode, Time}} || not lists:member(filename:extension(Name), ?SKIP_SUFFIXES)];
         _ ->
             %% A link to nothing, or a socket.
-            0
+            []
     end.
 
-copy(From, #file_info{size = Size, mtime = Time, mode = Mode}, To) ->
-    case file:read_file_info(To, [{time, posix}]) of
-        {ok, #file_info{size = Size, mtime = Time}} ->
-            0;
-        _ ->
-            _ = file:delete(To),
-            {ok, _} = file:copy(From, To),
-            %% The owner can write the copy: a Makefile can change it.
-            ok = file:write_file_info(To, #file_info{mode = Mode bor 8#600, mtime = Time,
-                                                     atime = Time}, [{time, posix}]),
-            1
-    end.
+%% To gets the files of files/1, with their times and modes.
+copy(Files, From, To) ->
+    ok = filelib:ensure_path(To),
+    lists:foreach(
+      fun({Path, directory}) ->
+              ok = file:make_dir(filename:join(To, Path));
+         ({Path, {_, Mode, Time}}) ->
+              New = filename:join(To, Path),
+              {ok, _} = file:copy(filename:join(From, Path), New),
+              %% The owner can write the copy: a Makefile can change it.
+              ok = file:write_file_info(New, #file_info{mode = Mode bor 8#600, mtime = Time,
+                                                        atime = Time}, [{time, posix}])
+      end, Files).
 
 %% The shared objects of Linux for Arch in Dirs, or for wasm32 the modules
 %% of WebAssembly with the same names: [{NAME, Data}].
@@ -208,6 +300,15 @@ is_library(<<0, "asm", 1:32/little, _/binary>>, "wasm32") -> true;
 is_library(_, _) -> false.
 
 %% --- the messages ---------------------------------------------------------------
+
+%% What does not work at the edge in the C code (beam_com_cc:note/1), or none.
+note({ok, Lines}) ->
+    case beam_com_cc:note(Lines) of
+        none -> none;
+        Note -> ["the C code ", Note]
+    end;
+note({error, enoent}) ->
+    none.
 
 %% The first error of a compiler, else the last line of make that names a
 %% problem.

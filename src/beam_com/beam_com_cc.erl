@@ -17,6 +17,7 @@
 %%
 %%   1. port_specs of rebar.config, the option of the rebar3 plugin pc:
 %%      the files and the name of each library. port_env gives the flags.
+%%      rebar.config.script can change these terms, as in rebar3.
 %%   2. A hook of rebar.config that runs make, or elixir_make: the make in
 %%      the zip runs the Makefile (beam_com_cc_make).
 %%   3. With no port_specs and no build file (?BUILD_FILES): each file
@@ -29,10 +30,11 @@
 %% BEAM_COM_CC=0 turns this module off.
 -module(beam_com_cc).
 
--export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/4, make_hook/1, edge/1, file/2]).
+-export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/3, make/4, make_hook/1, edge/1, file/2,
+         note/1]).
 
 -ifdef(TEST).
--export([flags/2, words/1, inputs/2, fresh/2]).
+-export([flags/2, words/1, inputs/2, fresh/2, rebar_config/1]).
 -endif.
 
 -include_lib("kernel/include/file.hrl").
@@ -72,7 +74,7 @@ nifs(Name, Dir, Options) ->
 libraries(Name, Dir, {ok, Libs}, Archs, Tmp, Dep) ->
     Priv = filename:join(Dir, "priv"),
     lists:append([begin
-                      {Files, Errors} = library(Dir, L, for(Archs, Priv, Lib), Tmp, Dep),
+                      {Files, Errors} = library(Name, Dir, L, for(Archs, Priv, Lib), Tmp, Dep),
                       problems(Dep, Name, Priv, Lib, Errors),
                       Files
                   end || #{name := Lib} = L <- Libs]);
@@ -84,11 +86,11 @@ libraries(Name, Dir, {make, What}, Archs, Tmp, Dep) ->
     Files.
 
 %% {[{File, Data}], [{Arch, Text}]}: one library, for each CPU.
-library(Dir, #{name := Lib} = L, Archs, Tmp, Dep) ->
+library(Name, Dir, #{name := Lib} = L, Archs, Tmp, Dep) ->
     Results = [begin
                    Path = filename:join(Tmp, file(Lib, Arch)),
                    ok = filelib:ensure_dir(Path),
-                   {Arch, Path, compile(Dir, L, Arch, Path, Dep)}
+                   {Arch, Path, compile(Name, Dir, L, Arch, Path, Dep)}
                end || Arch <- Archs],
     {[{file(Lib, Arch), Data} || {Arch, Path, ok} <- Results, {ok, Data} <- [file:read_file(Path)]],
      [{Arch, Why} || {Arch, _, {error, Why}} <- Results]}.
@@ -119,7 +121,7 @@ write(Name, Dir, Priv, Options) ->
             ok;
         {ok, Libs} ->
             Failed = fun(Arch) -> filename:join(tree(Priv, Name, Arch), "failed") end,
-            Results = [{Lib, Arch, compile(Dir, L, Arch, Path, Dep)}
+            Results = [{Lib, Arch, compile(Name, Dir, L, Arch, Path, Dep)}
                        || #{name := Lib} = L <- Libs, Arch <- for(Archs, filename:join(Dir, "priv"), Lib),
                           Path <- [filename:join(Priv, file(Lib, Arch))],
                           Inputs <- [inputs(Dir, L)],
@@ -153,7 +155,8 @@ write(Name, Dir, Priv, Options) ->
 
 write_make(Name, What, Priv, Archs0, Dep, Again) ->
     Archs = [Arch || Arch <- Archs0, not (Again andalso filelib:is_dir(tree(Priv, Name, Arch)))],
-    problems(Dep, Name, Priv, "*", make_write(Name, What, Priv, Archs)).
+    {_, Errors} = make_write(Name, What, Priv, Archs),
+    problems(Dep, Name, Priv, "*", Errors).
 
 compiled(_Name, []) -> ok;
 compiled(Name, Outs) ->
@@ -184,16 +187,26 @@ make(App, Cwd, Args, AppPath) ->
                         string:find(Value, Root) =/= nomatch
                             orelse string:find(Value, AppPath) =/= nomatch],
             What = #{root => Root, cwd => Cwd, args => Args, env => Env, app_path => AppPath},
-            ok = filelib:ensure_dir(recipe(Priv, App)),
-            ok = file:write_file(recipe(Priv, App), term_to_binary(What)),
-            Errors = make_write(App, What, Priv, lists:uniq(archs() ++ archs(App))),
-            case lists:keyfind(host(), 1, Errors) of
-                {_, Why} ->
-                    {error, Why};
-                false ->
-                    _ = problems(true, App, Priv, "*", Errors),
-                    ok
+            case make(App, What, Priv) of
+                none -> {error, "no compiler"};
+                Result -> Result
             end
+    end.
+
+%% The same for the build What of beam_com_cc_make:build/3, into Priv.
+%% none: it worked and made no library.
+make(App, What, Priv) ->
+    ok = filelib:ensure_dir(recipe(Priv, App)),
+    ok = file:write_file(recipe(Priv, App), term_to_binary(What)),
+    {Files, Errors} = make_write(App, What, Priv, lists:uniq(archs() ++ archs(App))),
+    case lists:keyfind(host(), 1, Errors) of
+        {_, Why} ->
+            {error, Why};
+        false when Files =:= [], Errors =:= [] ->
+            none;
+        false ->
+            _ = problems(true, App, Priv, "*", Errors),
+            ok
     end.
 
 %% The directory of the package: the first one from Dir up with mix.exs.
@@ -208,8 +221,8 @@ root(Dir) ->
     end.
 
 %% The copy of the package for make, in the build path of Priv
-%% (_build/ENV/lib/APP/priv). It stays there, so make compiles only what
-%% changed.
+%% (_build/ENV/lib/APP/priv). It stays there, so make runs again only
+%% after a change.
 tree(Priv, Name, Arch) ->
     Build = filename:dirname(filename:dirname(filename:dirname(filename:absname(Priv)))),
     filename:join([Build, "beam_com_cc", Arch, Name]).
@@ -218,7 +231,7 @@ tree(Priv, Name, Arch) ->
 %% write/4 with the option again.
 recipe(Priv, Name) -> tree(Priv, atom_to_list(Name) ++ ".recipe", "make").
 
-%% The errors: [{Arch, Text}].
+%% The result of make_files/4.
 make_write(Name, #{root := Root} = What, Priv, Archs) ->
     {Files, Errors} = make_files(Name, What, for(Archs, filename:join(Root, "priv"), "**/*"),
                                  fun(Arch) -> tree(Priv, Name, Arch) end),
@@ -227,7 +240,7 @@ make_write(Name, #{root := Root} = What, Priv, Archs) ->
                             file:read_file(Path) =/= {ok, Data},
                             ok =:= filelib:ensure_dir(Path),
                             ok =:= file:write_file(Path, Data)]),
-    Errors.
+    {Files, Errors}.
 
 %% {[{File, Data}], [{Arch, Text}]}: the libraries and the errors. The
 %% makes of the two CPUs run at the same time.
@@ -351,11 +364,42 @@ host() -> hd(string:split(erlang:system_info(system_architecture), "-")).
 %% function of the CPU. none: no code for this module. {error, Text}: code
 %% that it cannot compile.
 plan(Dir) ->
-    Config = case file:consult(filename:join(Dir, "rebar.config")) of
-                 {ok, Terms} -> Terms;
-                 _ -> []
-             end,
-    plan(Dir, Config).
+    case os:getenv("BEAM_COM_CC") =/= "0" andalso rebar_config(Dir) of
+        false -> none;
+        {ok, Config} -> plan(Dir, Config);
+        {error, _} = E ->
+            %% The script can be for something else than C code.
+            case filelib:is_dir(filename:join(Dir, "c_src")) of
+                true -> E;
+                false -> none
+            end
+    end.
+
+%% {ok, Terms} of rebar.config, [] with no file. rebar3 and Mix then run
+%% rebar.config.script, when the package has one: CONFIG has the terms,
+%% SCRIPT its path, and its value takes the place of the terms. It runs in
+%% the directory of the package, as in Mix. {error, Text}: the script
+%% failed.
+rebar_config(Dir) ->
+    Terms = case file:consult(filename:join(Dir, "rebar.config")) of
+                {ok, Ts} -> Ts;
+                _ -> []
+            end,
+    Script = filename:absname(filename:join(Dir, "rebar.config.script")),
+    case filelib:is_regular(Script) of
+        true ->
+            Run = fun() -> file:script(Script, [{'CONFIG', Terms}, {'SCRIPT', Script}]) end,
+            try beam_com_elixir:in_dir(Dir, Run) of
+                {ok, Value} when is_list(Value) -> {ok, Value};
+                {ok, _} -> {error, "rebar.config.script gives no list"};
+                {error, Why} -> {error, ["rebar.config.script: ", file:format_error(Why)]}
+            catch
+                Class:Reason ->
+                    {error, io_lib:format("rebar.config.script: ~tp: ~tP", [Class, Reason, 20])}
+            end;
+        false ->
+            {ok, Terms}
+    end.
 
 plan(Dir, Config) ->
     case {os:getenv("BEAM_COM_CC"), proplists:get_value(port_specs, Config, [])} of
@@ -512,7 +556,7 @@ nif_init(File) ->
 
 %% --- the compiler ------------------------------------------------------------
 
-compile(Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
+compile(Name, Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
     %% A function with no declaration is a name that no library has, so the
     %% NIF would not load. Not -w for a package: it hides this error too.
     %% For wcc it is an error always.
@@ -530,11 +574,38 @@ compile(Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
             case output(Port, []) of
                 {0, Text} ->
                     Dep orelse Text =:= <<>> orelse io:put_chars(standard_error, Text),
+                    [io:format(standard_error, "~ts: warning: the C code of ~ts ~ts~n",
+                               [beam_com_make:name(), Name, Note])
+                     || Dep, Note <- [note(Text)], Note =/= none],
                     ok;
                 {_, Text} ->
                     _ = file:delete(Out),
                     {error, message(Text)}
             end
+    end.
+
+%% What does not work at the edge in C code that compiles (the warnings of
+%% wcc), as a text after the name of the package, or none:
+%%
+%%   - It calls a function that no library at the edge has. The rest of the
+%%     NIF works.
+%%   - It is for systems where a long has 64 bits.
+note(Text) ->
+    Calls = found(Text, "^warning: (\\S+) does not exist in WebAssembly"),
+    Longs = found(Text, "([^/\\\\\\s:]+:\\d+): warning: a `long' has 32 bits"),
+    Notes = [["calls functions that do not exist at the edge: ", lists:join(", ", Calls),
+              ". Such a call stops there with an error"] || Calls =/= []]
+        ++ [["puts a value of 64 bits into a long, which has 32 bits at the edge (", hd(Longs),
+             "). Its results can be wrong there"] || Longs =/= []],
+    case Notes of
+        [] -> none;
+        _ -> lists:join(". It ", Notes)
+    end.
+
+found(Text, Pattern) ->
+    case re:run(Text, Pattern, [global, multiline, {capture, all_but_first, binary}]) of
+        {match, Found} -> lists:usort(lists:append(Found));
+        nomatch -> []
     end.
 
 %% The program of the compiler for Arch: of this beam_com, else of the zip
@@ -572,11 +643,12 @@ message(Text) ->
 %% --- the files -----------------------------------------------------------------
 
 %% The files that a library comes from: its sources, the other files of
-%% their folders (the headers) and rebar.config.
+%% their folders (the headers), rebar.config and its script.
 inputs(Dir, #{files := Files}) ->
     Dirs = lists:usort([filename:dirname(F) || F <- Files]),
     Heads = [F || D <- Dirs, F <- filelib:wildcard(filename:join(D, "*"), Dir)],
-    [F || N <- lists:usort(Files ++ Heads ++ ["rebar.config"]), F <- [filename:join(Dir, N)],
+    [F || N <- lists:usort(Files ++ Heads ++ ["rebar.config", "rebar.config.script"]),
+          F <- [filename:join(Dir, N)],
           filelib:is_regular(F)].
 
 fresh(Path, Inputs) ->

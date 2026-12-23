@@ -94,7 +94,7 @@ X
 while read -r h; do
     rm -f "$zip/include/$h"
 done < "$root/c_src/wcc/no_headers.txt"
-cp "$root"/c_src/wcc/include/*.h "$zip/include/"
+cp -R "$root/c_src/wcc/include/." "$zip/include/"
 for h in erl_nif.h erl_nif_api_funcs.h erl_drv_nif.h erl_int_sizes_config.h; do
     for i in $erts; do
         [ ! -f "$i/$h" ] || cp "$i/$h" "$zip/erl/"
@@ -123,7 +123,7 @@ o=$(echo "$f" | tr '/' '_')
 def=
 # The linker gives the addresses of the stack: no asm.
 case $f in */__init_tls.c) def=-D__pic__ ;; esac
-sh "$work/wcc.com" "-B$work/zip" -c -w $def -DNDEBUG -DBULK_MEMORY_THRESHOLD=32 \
+sh "$work/wcc.com" "-B$work/zip" -c -w -Wno-long-bits $def -DNDEBUG -DBULK_MEMORY_THRESHOLD=32 \
     "-I$(dirname "$libc/$f")" "-I$top/src/include" "-I$top/src/internal" "-I$work/ldbl" \
     "-I$top/arch/wasm32" "-I$top/arch/generic" "-I$libc/libc-top-half/headers/private" \
     "-I$libc/libc-bottom-half/cloudlibc/src/include" "-I$libc/libc-bottom-half/cloudlibc/src" \
@@ -133,7 +133,7 @@ X
 xargs -P "$jobs" -n 1 sh "$work/one.sh" "$libc" "$work" < "$work/files"
 sh "$work/wcc.com" -ar rcs "$zip/lib/libc.a" "$work"/obj/*.o
 for c in crt1-reactor crt1-command; do
-    sh "$work/wcc.com" "-B$zip" -c -w -o "$zip/lib/$c.o" "$bottom/crt/$c.c"
+    sh "$work/wcc.com" "-B$zip" -c -w -Wno-long-bits -o "$zip/lib/$c.o" "$bottom/crt/$c.c"
 done
 
 # zip adds ".zip" to a name with no dot.
