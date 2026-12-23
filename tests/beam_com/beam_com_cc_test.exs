@@ -554,6 +554,43 @@ defmodule BeamComCcTest do
                "warning: the C code of cc_app calls functions that do not exist at the edge: no_such."
     end
 
+    # The library has only the functions that the NIF reaches.
+    test "leaves out the functions and the data that nothing uses", ctx do
+      ctx.code.()
+      :beam_com_cc.edge(:optional)
+
+      sum = fn more ->
+        ctx.write.(%{
+          "c_src/sum.c" => "#include \"add.h\"\nint sum(int a, int b) { return a + b; }\n" <> more
+        })
+
+        assert capture_io(:stderr, fn ->
+                 files = :beam_com_cc.nifs(:cc_app, ctx.dir, %{dep: true})
+                 {_, wasm} = List.keyfind(files, ~c"add.wasm", 0)
+                 send(self(), wasm)
+               end) == ""
+
+        assert_received <<"\0asm", _::binary>> = wasm
+        wasm
+      end
+
+      small = sum.("")
+
+      # This code needs a function that does not exist, and printf().
+      unused = """
+      #include <stdio.h>
+      extern int no_such(int);
+      const char text[] = "a text of data that nothing uses";
+      int uncalled(int a) { return printf("%f %s", no_such(a) * 0.5, text); }
+      int (*const table[])(int) = {uncalled};
+      """
+
+      wasm = sum.(unused)
+      for text <- ["uncalled", "nothing uses", "printf"], do: refute(wasm =~ text)
+      # Only the types of the functions stay.
+      assert byte_size(wasm) - byte_size(small) < 300
+    end
+
     # C code for 64-bit systems only: siphash 3.2.0 of Hex.
     test "names a long that must have 64 bits", ctx do
       ctx.code.()

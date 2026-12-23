@@ -5102,6 +5102,51 @@ There was no limit for `#include`, so the stack of the compiler ended.
 Workaround: `0002-preprocessor.patch` stops with an error after 200
 levels, the limit of GCC.
 
+### XC12. A `memcpy()` of 4 bytes is a call
+
+Portable C code reads a number at any address with `memcpy()` of a
+constant size, and expects a load. `wcc` called the function of the C
+library: the compression of lz4 took 8 times the time of clang.
+
+Workaround: `0003-wasm-code.patch` makes loads and stores of `memcpy()`,
+`memmove()` and `memset()` with a constant size of 32 bytes or fewer. All
+loads come first, because the areas can overlap. Not with `-fno-builtin`,
+and not when the file has its own function of this name. The compression
+now takes 2.3 times the time of clang.
+
+### XC13. The address of a member is an addition
+
+A load and a store of WebAssembly have an offset, which `wcc` did not
+use. A variable in memory was below the base pointer, so its offset was
+negative.
+
+Workaround: `0003-wasm-code.patch` puts the base pointer at the low end of
+the frame, and gives the offset of a variable, a member and a constant
+index to the instruction. This follows clang: the engine adds the offset
+with no overflow, so a pointer must be in its object, as C asks.
+
+### XC14. The linker keeps unused functions
+
+An object of the C library went into the output as a whole, with the
+functions and the imports of WASI that nothing uses.
+
+Workaround: `0004-linker.patch` marks what the exports and the
+constructors reach, over the relocations, and leaves out the other
+functions and data. A symbol of LLVM with the flag "exported" or "no
+strip" stays. The libraries of 12 packages of Hex are 6 to 43 % smaller.
+`-Wl,--no-gc-sections` turns it off.
+
+### XC15. A weak function that no object defines
+
+`if (hook) hook();` with a weak `hook` calls the function only when an
+object defines it. `wcc` took each function for one that exists, so the
+code called it, and the linker stopped at such a symbol of an object of
+LLVM. `!hook` was an error.
+
+Workaround: `0001-front-end.patch` compares the address of a weak symbol
+with 0, and `0004-linker.patch` gives it the address 0 when no object
+defines it.
+
 ## OpenSSL
 
 Seen with OpenSSL 4.0.3, built with its assembly code by `step_openssl`

@@ -25,7 +25,8 @@ notes of its release.
 - `beam.com` also compiles the C code of NIFs to WebAssembly, for the edge
   part of a program of `-o` and for `--target wasm32`, with the same
   sources and Makefiles. The compiler is wcc of xcc: about 1.1 MB in
-  `beam.com`, and not in a program. C code that opens a socket or starts a
+  `beam.com`, and not in a program. A library has only the functions that
+  the NIF uses, for example 26 KB for cache_tab. C code that opens a socket or starts a
   program has no build for the edge, and a warning tells it. See "C code
   at the edge" in `docs/NIFS.md`.
 - The C code of more packages compiles with no compiler on the computer:

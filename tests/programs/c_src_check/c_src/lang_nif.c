@@ -279,6 +279,9 @@ static int vla(int n)
     return s;
 }
 static int by(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+/* No file defines the first one, so its address is 0. */
+extern int nowhere(int) __attribute__((weak));
+__attribute__((weak)) int somewhere(int n) { return n * 3; }
 static void functions_(void)
 {
     static int calls;
@@ -294,6 +297,7 @@ static void functions_(void)
              'z', "abcdef");
     text(buf);
     out((int)strtol("-0x1f", NULL, 16)), out((int)(strtod("2.5e3", NULL) * 2)), out((int)strlen(strstr("one two", "tw")));
+    out(nowhere ? nowhere(1) : 2), out(!nowhere), out(nowhere == NULL), out(somewhere ? somewhere(4) : 5);
 }
 
 /* The builtin functions of GCC, with no header. */
@@ -344,9 +348,42 @@ static void thread_data(void)
 }
 __thread int last = 11;
 
+/* Copies and fills with each small constant size: a compiler makes loads and
+ * stores of them. The areas can overlap, and each argument counts once. */
+static u8 *at(u8 *p, int i, int *calls) { ++*calls; return p + i; }
+#define COPY(n)                                                                                    \
+    for (i = 0; i < 80; i++) a[i] = i * 7 + 3, b[i] = i * 13 + 5;                                  \
+    out((int)((u8 *)memcpy(at(a, n % 5, &calls), at(b, n % 3, &calls), n) - a));                   \
+    out((int)((u8 *)memset(a + 40, n * 37 - 300, n) - a));                                         \
+    memmove(b + n % 7 + 1, b + n % 4, n);                                                          \
+    memmove(b + 40 + n % 4, b + 40 + n % 7 + 1, n);                                                \
+    for (i = 0; i < 80; i++) out(a[i]), out(b[i]);
+static void copies(void)
+{
+    u8 a[80], b[80];
+    int i, calls = 0;
+    double d = 1.5;
+    uint64_t u;
+    struct { int x, y, z; } p = {1, 2, 3}, q;
+    struct { struct deep d; int last; } r[2] = {{{'r', {1, {2, 3}}}, 7}}, *s = r;
+
+    COPY(1) COPY(2) COPY(3) COPY(4) COPY(5) COPY(6) COPY(7) COPY(8) COPY(9) COPY(10) COPY(11)
+    COPY(12) COPY(13) COPY(14) COPY(15) COPY(16) COPY(17) COPY(20) COPY(23) COPY(24) COPY(25)
+    COPY(31) COPY(32) COPY(33)
+    out(calls);
+    memcpy(&u, &d, sizeof(u));
+    out((int)(u >> 32));
+    memcpy(&q, &p, sizeof(q));
+    memset(&p, 0, sizeof(p));
+    out(q.x + q.y * 10 + q.z * 100 + p.x + p.y + p.z);
+    r[1] = *s++;
+    out(s->d.c + s->d.in.s + s->d.in.x[1] + s->last + (s[-1].last == s[0].last));
+}
+
 static ERL_NIF_TERM run(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {
-    static void (*const groups[])(void) = {labels, numbers, structs, macros, functions_, builtins, thread_data};
+    static void (*const groups[])(void) = {labels, numbers, structs, macros, functions_, builtins, thread_data,
+                                          copies};
     unsigned n;
     if (argc != 1 || !enif_get_uint(env, argv[0], &n) || n >= sizeof(groups) / sizeof(groups[0]))
         return enif_make_badarg(env);
