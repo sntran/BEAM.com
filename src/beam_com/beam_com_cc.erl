@@ -1,0 +1,520 @@
+%% The C code of a NIF, compiled by beam.com itself (docs/NIFS.md, "C code
+%% of a project"). The compiler is TinyCC (scripts/tcc.sh): the zip of
+%% beam.com has one program for each CPU, with the headers of C and of
+%% erl_nif.h, so the computer needs no compiler.
+%%
+%% The code of a library NAME gives NAME.x86_64.so and NAME.aarch64.so,
+%% shared objects of Linux. The loader of beam.com runs them on each system
+%% (c_src/cosmo/beam_com_nif_so.c), and takes the one of its CPU. A
+%% program of -o has both. The run of a project has only the one of the
+%% computer.
+%%
+%% The code of a project or a package is (plan/1):
+%%
+%%   1. port_specs of rebar.config, the option of the rebar3 plugin pc:
+%%      the files and the name of each library. port_env gives the flags.
+%%   2. A hook of rebar.config that runs make, or elixir_make: the make in
+%%      the zip runs the Makefile (beam_com_cc_make).
+%%   3. With no port_specs and no build file (?BUILD_FILES): each file
+%%      c_src/NAME.c with ERL_NIF_INIT is the library priv/NAME, with the
+%%      other files of c_src/*.c.
+%%
+%% TinyCC compiles C. C++ code, and code that needs a library of the
+%% computer, gives a warning for a package, and an error for the project
+%% (a warning when its priv directory has the library of another build).
+%% BEAM_COM_CC=0 turns this module off.
+-module(beam_com_cc).
+
+-export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/4, make_hook/1]).
+
+-ifdef(TEST).
+-export([flags/2, words/1, inputs/2, fresh/2]).
+-endif.
+
+-include_lib("kernel/include/file.hrl").
+
+%% A project with one of these files says itself how to compile its code.
+-define(BUILD_FILES, ["[Mm]akefile*", "GNUmakefile", "*.mk", "CMakeLists.txt", "configure", "*.sh",
+                      "build.zig", "meson.build", "binding.gyp"]).
+%% The system that the libraries are for, in the form of the regular
+%% expressions of port_specs and port_env.
+-define(SYSTEM(Arch), Arch ++ "-unknown-linux-gnu-64-unix").
+-define(ARCHS, ["x86_64", "aarch64"]).
+-define(TIMEOUT, 600000).
+
+%% The libraries of the C code of the application Name in Dir, for its priv
+%% directory: [{File, Data}]. Options: dep (true: a problem is a warning),
+%% config (the terms of rebar.config, when the caller has them), and make
+%% (the build of elixir_make, see beam_com_cc_make:build/3).
+nifs(Name, Dir, Options) ->
+    Dep = maps:get(dep, Options, false),
+    case linked(Name) orelse plan_of(Dir, Options) of
+        true ->
+            [];
+        {error, Why} ->
+            problem(Dep, Name, any, Why),
+            [];
+        none ->
+            [];
+        Plan ->
+            Tmp = beam_com_build:temp_dir("cc"),
+            try libraries(Name, Dir, Plan, Tmp, Dep)
+            after file:del_dir_r(Tmp)
+            end
+    end.
+
+libraries(Name, Dir, {ok, Libs}, Tmp, Dep) ->
+    [{Out, Data} || Lib <- Libs, Arch <- archs(),
+                    {ok, Out, Data} <- [library(Name, Dir, Lib, Arch, Tmp, Dep)]];
+libraries(Name, Dir, {make, What}, Tmp, Dep) ->
+    {Files, Errors} = make_files(Name, What#{root => Dir}, archs(),
+                                 fun(Arch) -> filename:join(Tmp, Arch) end),
+    [problem(Dep orelse built(filename:join(Dir, "priv"), "*"), Name, Arch, Why)
+     || {Arch, Why} <- Errors],
+    Files.
+
+library(Name, Dir, #{name := Lib} = L, Arch, Tmp, Dep) ->
+    Out = Lib ++ "." ++ Arch ++ ".so",
+    Path = filename:join(Tmp, Out),
+    ok = filelib:ensure_dir(Path),
+    case compile(Dir, L, Arch, Path, Dep) of
+        ok -> {ok, Data} = file:read_file(Path), {ok, Out, Data};
+        {error, Why} ->
+            problem(Dep orelse built(filename:join(Dir, "priv"), Lib), Name, Arch, Why),
+            error
+    end.
+
+%% The same for the tools of Elixir: the libraries go into Priv, the priv
+%% directory of the application in the build path. A library that is newer
+%% than its files stays. ok, or error: a library is not there, and a
+%% warning told it.
+%%
+%% The option again (true): Mix compiled the application before, and calls
+%% this after each compile of the project. Then it makes only what no
+%% earlier call tried, so an error gives one warning: for example the
+%% library of the other CPU, when a program of -o comes after a run.
+write(Name, Dir, Priv, Options) ->
+    Dep = maps:get(dep, Options, false),
+    Again = maps:get(again, Options, false),
+    case linked(Name) orelse plan_of(Dir, Options) of
+        true ->
+            ok;
+        {ok, Libs} ->
+            Results = [begin
+                           Failed = filename:join(tree(Priv, Name, Arch), "failed"),
+                           case compile(Dir, L, Arch, Path, Dep) of
+                               ok ->
+                                   _ = file:delete(Failed),
+                                   {ok, Out};
+                               {error, Why} ->
+                                   problem(Dep orelse built(Priv, Lib), Name, Arch, Why),
+                                   ok = filelib:ensure_dir(Failed),
+                                   ok = file:write_file(Failed, ""),
+                                   error
+                           end
+                       end || #{name := Lib} = L <- Libs, Arch <- archs(),
+                              Out <- [Lib ++ "." ++ Arch ++ ".so"],
+                              Path <- [filename:join(Priv, Out)],
+                              Inputs <- [inputs(Dir, L)],
+                              not fresh(Path, Inputs),
+                              not (Again andalso fresh(filename:join(tree(Priv, Name, Arch), "failed"),
+                                                       Inputs)),
+                              ok =:= filelib:ensure_dir(Path)],
+            compiled(Name, [Out || {ok, Out} <- Results]),
+            case lists:member(error, Results) of true -> error; false -> ok end;
+        {make, What} ->
+            write_make(Name, What#{root => Dir}, Priv, Dep, Again);
+        {error, Why} ->
+            Again orelse problem(Dep, Name, any, Why),
+            error;
+        none when Again ->
+            %% elixir_make made the libraries (make/4).
+            case file:read_file(recipe(Priv, Name)) of
+                {ok, Bin} -> write_make(Name, binary_to_term(Bin, [safe]), Priv, Dep, Again);
+                {error, _} -> ok
+            end;
+        none ->
+            ok
+    end.
+
+write_make(Name, What, Priv, Dep, Again) ->
+    Archs = [Arch || Arch <- archs(), not (Again andalso filelib:is_dir(tree(Priv, Name, Arch)))],
+    Errors = make_write(Name, What, Priv, Archs),
+    [problem(Dep orelse built(Priv, "*"), Name, Arch, Why) || {Arch, Why} <- Errors],
+    case Errors of [] -> ok; _ -> error end.
+
+compiled(_Name, []) -> ok;
+compiled(Name, Outs) ->
+    io:format("beam.com: compiled the C code of ~ts: ~ts~n", [Name, lists:join(", ", Outs)]).
+
+plan_of(_Dir, #{make := What}) -> {make, What};
+plan_of(Dir, #{config := Config}) -> plan(Dir, Config);
+plan_of(Dir, _Options) -> plan(Dir).
+
+%% --- a Makefile ----------------------------------------------------------------
+
+%% elixir_make in the tools of Elixir: beam_com_make calls this for the
+%% package App, with the directory and the arguments of make, and
+%% MIX_APP_PATH. The variables of elixir_make are in the environment.
+%% {error, Text} when there is no library for this computer.
+make(App, Cwd, Args, AppPath) ->
+    Priv = filename:join(AppPath, "priv"),
+    case {os:getenv("BEAM_COM_CC"), lists:member("clean", Args)} of
+        {_, true} ->
+            [file:del_dir_r(tree(Priv, App, Arch)) || Arch <- ?ARCHS],
+            _ = file:delete(recipe(Priv, App)),
+            ok;
+        {"0", _} ->
+            {error, "no compiler"};
+        _ ->
+            Root = root(Cwd),
+            Env = [V || {_, Value} = V <- os:env(),
+                        string:find(Value, Root) =/= nomatch
+                            orelse string:find(Value, AppPath) =/= nomatch],
+            What = #{root => Root, cwd => Cwd, args => Args, env => Env, app_path => AppPath},
+            ok = filelib:ensure_dir(recipe(Priv, App)),
+            ok = file:write_file(recipe(Priv, App), term_to_binary(What)),
+            Errors = make_write(App, What, Priv, archs()),
+            case lists:keytake(host(), 1, Errors) of
+                {value, {_, Why}, _} ->
+                    {error, Why};
+                false ->
+                    [problem(true, App, Arch, Why) || {Arch, Why} <- Errors],
+                    ok
+            end
+    end.
+
+%% The directory of the package: the first one from Dir up with mix.exs.
+root(Dir) ->
+    case filelib:is_regular(filename:join(Dir, "mix.exs")) of
+        true -> Dir;
+        false ->
+            case filename:dirname(Dir) of
+                Dir -> Dir;
+                Up -> root(Up)
+            end
+    end.
+
+%% The copy of the package for make, in the build path of Priv
+%% (_build/ENV/lib/APP/priv). It stays there, so make compiles only what
+%% changed.
+tree(Priv, Name, Arch) ->
+    Build = filename:dirname(filename:dirname(filename:dirname(filename:absname(Priv)))),
+    filename:join([Build, "beam_com_cc", Arch, Name]).
+
+%% The file with the last arguments and variables of elixir_make, for
+%% write/4 with the option again.
+recipe(Priv, Name) -> tree(Priv, atom_to_list(Name) ++ ".recipe", "make").
+
+%% The errors: [{Arch, Text}].
+make_write(Name, What, Priv, Archs) ->
+    {Files, Errors} = make_files(Name, What, Archs, fun(Arch) -> tree(Priv, Name, Arch) end),
+    compiled(Name, [File || {File, Data} <- Files,
+                            Path <- [filename:join(Priv, File)],
+                            file:read_file(Path) =/= {ok, Data},
+                            ok =:= filelib:ensure_dir(Path),
+                            ok =:= file:write_file(Path, Data)]),
+    Errors.
+
+%% {[{File, Data}], [{Arch, Text}]}: the libraries and the errors. The
+%% makes of the two CPUs run at the same time.
+make_files(Name, What0, Archs, Tree) ->
+    What = What0#{name => atom_to_list(Name)},
+    Runs = [{Arch, spawn_monitor(fun() ->
+                                         exit({made, beam_com_cc_make:build(What, Arch, Tree(Arch))})
+                                 end)} || Arch <- Archs],
+    Results = [receive
+                   {'DOWN', Ref, process, _, {made, Result}} -> {Arch, Result};
+                   {'DOWN', Ref, process, _, Reason} -> {Arch, {error, io_lib:format("~tP", [Reason, 20])}}
+               end || {Arch, {_Pid, Ref}} <- Runs],
+    [io:format(standard_error, "~ts: warning: the Makefile of ~ts for ~ts: ~ts~n",
+               [beam_com_make:name(), Name, Arch, Note])
+     || {Arch, {ok, _, Note}} <- Results, Note =/= none],
+    {[{Lib ++ "." ++ Arch ++ ".so", Data} || {Arch, {ok, Libs, _}} <- Results, {Lib, Data} <- Libs],
+     [{Arch, Why} || {Arch, {error, Why}} <- Results]}.
+
+%% The make of a hook of rebar.config ({pre_hooks, [{"linux", compile,
+%% "make -C c_src"}]}), or none.
+hook(Config) ->
+    Hooks = [Args || {Key, Hooks} <- Config, Key =:= pre_hooks orelse Key =:= post_hooks,
+                     is_list(Hooks), Hook <- Hooks, {compile, Args} <- [make_hook(Hook)]],
+    case Hooks of
+        [Args | _] -> {make, #{args => Args}};
+        [] -> none
+    end.
+
+%% {Provider, Args} for a hook that only runs make, else none.
+make_hook({Regex, Provider, Command}) ->
+    case matches(Regex, "x86_64") of
+        true -> make_hook({Provider, Command});
+        false -> none
+    end;
+make_hook({Provider, Command}) when is_atom(Provider), is_list(Command) ->
+    case {re:run(Command, "[;|&<>`$()]", [{capture, none}]), words(Command)} of
+        {nomatch, [Make | Args]} when Make =:= "make"; Make =:= "gmake" -> {Provider, Args};
+        _ -> none
+    end;
+make_hook(_) ->
+    none.
+
+%% Priv has the library Lib of another build: a compiler of the computer,
+%% or a file of the project.
+built(Priv, Lib) -> filelib:wildcard(Lib ++ ".{so,dll,wasm,x86_64.o,aarch64.o}", Priv) =/= [].
+
+%% beam.com has the NIF of the package: ERTS finds it before a file.
+linked(Name) -> lists:member(Name, beam_com_mix:linked()).
+
+problem(true, Name, Arch, Why) ->
+    {For, Where} = case Arch of
+                       any -> {"", ""};
+                       _ -> {" for " ++ Arch, " on that CPU"}
+                   end,
+    io:format(standard_error, "~ts: warning: the C code of ~ts is not compiled~ts, so its NIF "
+              "does not load~ts: ~ts~n", [beam_com_make:name(), Name, For, Where, Why]);
+problem(false, _Name, any, Why) ->
+    throw({error, "the C code: ~ts", [Why]});
+problem(false, _Name, Arch, Why) ->
+    throw({error, "the C code, for ~ts: ~ts", [Arch, Why]}).
+
+%% The CPUs of a build: both for a program of -o, else the CPU of the
+%% computer (beam_com_rustler:platforms/1).
+archs() ->
+    case beam_com_rustler:all_platforms() orelse os:getenv("BEAM_COM_NIF_PLATFORMS") =:= "all" of
+        true -> ?ARCHS;
+        false -> [host()]
+    end.
+
+host() -> hd(string:split(erlang:system_info(system_architecture), "-")).
+
+%% --- what to compile ---------------------------------------------------------
+
+%% {ok, [#{name, files, flags}]}: the libraries of the code in Dir. name
+%% is the path in the priv directory with no suffix, and flags is a
+%% function of the CPU. none: no code for this module. {error, Text}: code
+%% that it cannot compile.
+plan(Dir) ->
+    Config = case file:consult(filename:join(Dir, "rebar.config")) of
+                 {ok, Terms} -> Terms;
+                 _ -> []
+             end,
+    plan(Dir, Config).
+
+plan(Dir, Config) ->
+    case {os:getenv("BEAM_COM_CC"), proplists:get_value(port_specs, Config, [])} of
+        {"0", _} -> none;
+        {_, [_ | _] = Specs} -> port_specs(Dir, Specs, Config);
+        {_, _} ->
+            case hook(Config) of
+                {make, _} = Make -> Make;
+                _ -> c_src(Dir)
+            end
+    end.
+
+%% How this module compiles the C code of a package with Config: port_specs
+%% (the plugin pc has nothing to do), make (a hook), or false.
+can_build(Config) ->
+    case {os:getenv("BEAM_COM_CC"), proplists:get_value(port_specs, Config, [])} of
+        {"0", _} ->
+            false;
+        {_, [_ | _] = Specs} ->
+            is_list(catch_error(fun() -> specs(Specs, Config) end)) andalso port_specs;
+        {_, _} ->
+            hook(Config) =/= none andalso make
+    end.
+
+catch_error(F) ->
+    try F() catch throw:{cc, Why} -> {error, Why} end.
+
+port_specs(Dir, Specs, Config) ->
+    Plan = fun() ->
+                   [L#{files := sources(Dir, P)} || #{files := P} = L <- specs(Specs, Config)]
+           end,
+    case catch_error(Plan) of
+        {error, _} = E -> E;
+        [] -> none;
+        Libs -> {ok, Libs}
+    end.
+
+%% The forms of pc: {Target, Sources}, {ArchRegex, Target, Sources} and
+%% {ArchRegex, Target, Sources, Options}, with {env, PortEnv} in Options.
+specs(Specs, Config) ->
+    Env = proplists:get_value(port_env, Config, []),
+    lists:append([spec(S, Env) || S <- Specs]).
+
+spec({Target, Sources}, Env) -> spec({".*", Target, Sources, []}, Env);
+spec({Regex, Target, Sources}, Env) -> spec({Regex, Target, Sources, []}, Env);
+spec({Regex, Target, Sources, Options}, Env0) ->
+    Env = Env0 ++ proplists:get_value(env, Options, []),
+    case matches(Regex, "x86_64") orelse matches(Regex, "aarch64") of
+        false ->
+            [];
+        true ->
+            [throw({cc, [F, " is C++ code, and the compiler of beam.com takes C"]})
+             || F <- Sources, lists:member(filename:extension(F), [".cc", ".cpp", ".cxx", ".C"])],
+            Name = case {filename:split(Target), filename:extension(Target)} of
+                       {["priv", _ | _], ".so"} ->
+                           filename:rootname(string:prefix(Target, "priv/"));
+                       _ ->
+                           throw({cc, io_lib:format("~ts is not a NIF library in priv/", [Target])})
+                   end,
+            [throw({cc, io_lib:format("it needs the library ~ts of the computer", [L])})
+             || "-l" ++ L <- flags("x86_64", Env),
+                not lists:member(L, ["ei", "erl_interface", "c", "m", "pthread", "dl", "rt"])],
+            [#{name => Name, files => Sources,
+               flags => fun(Arch) -> [F || F <- flags(Arch, Env), for_tcc(F)] end}]
+    end;
+spec(Other, _Env) ->
+    throw({cc, io_lib:format("a port_specs entry of another form: ~tP", [Other, 10])}).
+
+matches(Regex, Arch) ->
+    re:run(?SYSTEM(Arch), Regex, [{capture, none}]) =:= match.
+
+sources(Dir, Patterns) ->
+    Files = lists:append([case filelib:wildcard(P, Dir) of
+                              [] -> throw({cc, io_lib:format("no file ~ts", [P])});
+                              Fs -> Fs
+                          end || P <- Patterns]),
+    lists:uniq(Files).
+
+%% The words of CFLAGS, DRV_CFLAGS, LDFLAGS, DRV_LDFLAGS and EXE_CFLAGS
+%% of port_env for the CPU Arch. An entry is {Name, Value} or {ArchRegex,
+%% Name, Value}. $NAME and ${NAME} in a value: the value before it.
+flags(Arch, Env) ->
+    Values = lists:foldl(
+               fun({Name, Value}, Acc) -> Acc#{Name => expand(Value, Acc)};
+                  ({Regex, Name, Value}, Acc) ->
+                       case matches(Regex, Arch) of
+                           true -> Acc#{Name => expand(Value, Acc)};
+                           false -> Acc
+                       end;
+                  (_, Acc) -> Acc
+               end, #{}, Env),
+    lists:append([words(maps:get(N, Values, ""))
+                  || N <- ["CFLAGS", "DRV_CFLAGS", "LDFLAGS", "DRV_LDFLAGS"]]).
+
+expand(Value, Values) ->
+    case re:run(Value, "\\$(?:(\\w+)|\\{(\\w+)\\})", [{capture, all, list}]) of
+        {match, [Whole | Names]} ->
+            Name = lists:last(Names),
+            [Before, After] = string:split(Value, Whole),
+            Before ++ maps:get(Name, Values, "") ++ expand(After, Values);
+        nomatch ->
+            Value
+    end.
+
+%% The words of a line of flags, with the quotes of a shell. "-I DIR" and
+%% "-D NAME" are one word here.
+words(Line) -> joined(words(Line, [], none, [])).
+
+words([], [], _, Acc) -> lists:reverse(Acc);
+words([], Word, _, Acc) -> lists:reverse([lists:reverse(Word) | Acc]);
+words([Q | T], Word, Q, Acc) -> words(T, Word, none, Acc);
+words([C | T], Word, none, Acc) when C =:= $"; C =:= $' -> words(T, Word, C, Acc);
+words([$\\, C | T], Word, Q, Acc) when Q =/= $' -> words(T, [C | Word], Q, Acc);
+words([C | T], [], none, Acc) when C =:= $\s; C =:= $\t; C =:= $\n -> words(T, [], none, Acc);
+words([C | T], Word, none, Acc) when C =:= $\s; C =:= $\t; C =:= $\n ->
+    words(T, [], none, [lists:reverse(Word) | Acc]);
+words([C | T], Word, Q, Acc) -> words(T, [C | Word], Q, Acc).
+
+joined([F, V | T]) when F =:= "-I"; F =:= "-D"; F =:= "-U"; F =:= "-l"; F =:= "-L" ->
+    [F ++ V | joined(T)];
+joined([F | T]) -> [F | joined(T)];
+joined([]) -> [].
+
+%% The flags that change the meaning of the code. The others are for the
+%% warnings, the optimizer or the linker of another compiler.
+for_tcc("-I" ++ _) -> true;
+for_tcc("-D" ++ _) -> true;
+for_tcc("-U" ++ _) -> true;
+for_tcc("-std=" ++ _) -> true;
+for_tcc(_) -> false.
+
+%% A folder c_src with no build file. A file with ERL_NIF_INIT gives its
+%% name to a library, and each library has the files with no ERL_NIF_INIT.
+c_src(Dir) ->
+    Build = [F || Pattern <- ?BUILD_FILES, D <- ["", "c_src/"],
+                  F <- filelib:wildcard(D ++ Pattern, Dir)],
+    Files = filelib:wildcard("c_src/*.c", Dir),
+    {Inits, Others} = lists:partition(fun(F) -> nif_init(filename:join(Dir, F)) end, Files),
+    case {Build, Inits} of
+        {[], [_ | _]} ->
+            {ok, [#{name => filename:basename(F, ".c"), files => [F | Others],
+                    flags => fun(_Arch) -> ["-Ic_src"] end} || F <- Inits]};
+        _ ->
+            none
+    end.
+
+nif_init(File) ->
+    case file:read_file(File) of
+        {ok, Bin} ->
+            re:run(Bin, "^[ \\t]*ERL_NIF_INIT[ \\t]*\\(", [multiline, {capture, none}]) =:= match;
+        {error, _} ->
+            false
+    end.
+
+%% --- the compiler ------------------------------------------------------------
+
+compile(Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
+    %% A function with no declaration is a name that no library has, so the
+    %% NIF would not load. Not -w for a package: it hides this error too.
+    Args = ["-shared", "-o", filename:absname(Out), "-Werror=implicit-function-declaration"]
+        ++ Flags(Arch) ++ Files,
+    case compiler(Arch) of
+        false ->
+            {error, "this beam.com has no C compiler"};
+        Tcc ->
+            Port = open_port({spawn_executable, Tcc}, [{args, Args}, {cd, Dir}, exit_status,
+                                                       stderr_to_stdout, binary, hide]),
+            case output(Port, []) of
+                {0, Text} ->
+                    Dep orelse Text =:= <<>> orelse io:put_chars(standard_error, Text),
+                    ok;
+                {_, Text} ->
+                    _ = file:delete(Out),
+                    {error, message(Text)}
+            end
+    end.
+
+%% The program of the compiler for Arch: of this beam_com, else of the zip
+%% (the unit tests run another copy of this application).
+compiler(Arch) ->
+    Dirs = [persistent_term:get({beam_com_mix, priv}, beam_com_make:priv()),
+            "/zip/lib/beam_com/priv"],
+    case [P || D <- Dirs, P <- [filename:join([D, "cc", "tcc-" ++ Arch])], filelib:is_regular(P)] of
+        [Path | _] -> Path;
+        [] -> false
+    end.
+
+output(Port, Acc) ->
+    receive
+        {Port, {data, Data}} -> output(Port, [Acc, Data]);
+        {Port, {exit_status, Status}} -> {Status, iolist_to_binary(Acc)}
+    after ?TIMEOUT ->
+            port_close(Port),
+            {1, <<"the compiler did not end">>}
+    end.
+
+%% The first error of the compiler, without the lines before it (the
+%% include files and the warnings).
+message(Text) ->
+    Lines = binary:split(Text, [<<"\n">>, <<"\r\n">>], [global, trim_all]),
+    case [L || L <- Lines, binary:match(L, <<"error:">>) =/= nomatch] of
+        [Line | _] -> Line;
+        [] -> Text
+    end.
+
+%% --- the files -----------------------------------------------------------------
+
+%% The files that a library comes from: its sources, the other files of
+%% their folders (the headers) and rebar.config.
+inputs(Dir, #{files := Files}) ->
+    Dirs = lists:usort([filename:dirname(F) || F <- Files]),
+    Heads = [F || D <- Dirs, F <- filelib:wildcard(filename:join(D, "*"), Dir)],
+    [F || N <- lists:usort(Files ++ Heads ++ ["rebar.config"]), F <- [filename:join(Dir, N)],
+          filelib:is_regular(F)].
+
+fresh(Path, Inputs) ->
+    case filelib:last_modified(Path) of
+        0 -> false;
+        Time -> lists:all(fun(F) -> filelib:last_modified(F) < Time end, Inputs)
+    end.

@@ -248,8 +248,8 @@ For a restart with no failed request, see the spike
 - **A Phoenix app on Windows.** The Mix steps work on Windows (C16 of
   [`UPSTREAM.md`](UPSTREAM.md)). CI builds a new Phoenix app with no
   database (`mix phx.new --no-ecto`) there, and the file serves its
-  start page. CI does not test a database or a dep with C code on
-  Windows: `elixir_make` needs `make` and a C compiler there. The
+  start page. CI does not test a database on Windows. A dep with C code
+  works there ("C code of a project" in [`NIFS.md`](NIFS.md)). The
   tailwind and esbuild packages choose their Linux programs on Windows,
   because `os:type()` is `{unix, windows}`. Thus the builder gives
   tailwind the path of `tailwindcss-windows-x64.exe` of its version,

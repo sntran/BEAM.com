@@ -1,0 +1,5 @@
+{application, c_src_check,
+ [{description, "A project with C code and no build file for it"},
+  {vsn, "1.0.0"},
+  {registered, []},
+  {applications, [kernel, stdlib, crypto, jiffy, b64fast]}]}.

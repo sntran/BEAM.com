@@ -27,8 +27,11 @@
 %%     load_nif/2 then loads them. Of another version: an error. The
 %%     list of these packages comes from the directory, so a program
 %%     with more files in its zip needs no other build.
-%%   - Another package: the make of PATH (gmake or make) runs, with the
-%%     same arguments. Without make, an error.
+%%   - Another package: the make and the C compiler in beam.com make its
+%%     libraries (beam_com_cc:make/4). When that does not work (C++ code,
+%%     a library of the computer, Windows, or BEAM_COM_CC=0), the make of
+%%     PATH (gmake or make) runs, with the same arguments. Without make,
+%%     an error.
 %%
 %% elixir_make runs make for a package with a precompiled NIF only when
 %% the package is in the env force_build of elixir_make. Else it gets a
@@ -36,7 +39,7 @@
 %% tools of Elixir run force_build/0 at their start (beam_com.c).
 -module(beam_com_make).
 
--export([main/0, force_build/0, nif_files/2, nif_files/3, file_nifs/0, file_nifs/1,
+-export([main/0, name/0, force_build/0, nif_files/2, nif_files/3, file_nifs/0, file_nifs/1,
          priv/0, linked_nifs/0, nif_dirs/1, match_nifs/2, source_text/1, has_link/2,
          link_text/3]).
 
@@ -54,6 +57,7 @@ main() ->
             nifs => nifs(),
             file_nifs => file_nifs(Priv),
             priv => Priv,
+            cc => fun beam_com_cc:make/4,
             make => os:getenv("MAKE", "")},
     Status = try run(init:get_plain_arguments(), Env) of
                  ok -> 0;
@@ -101,19 +105,35 @@ run(Args, App, Nifs, #{cwd := Cwd} = Env) ->
                     ok
             end;
         [] ->
-            case find_make(maps:get(make, Env)) of
-                false ->
-                    throw({error, "~ts has C code (a NIF) that is not in ~ts, and there "
-                           "is no make in PATH. The NIFs in ~ts: ~ts",
-                           [App, name(), name(),
-                            case Nifs of
-                                [] -> "none";
-                                _ -> lists:join(", ", [[atom_to_list(A), " ", V]
-                                                       || {A, V} <- Nifs])
-                            end]});
-                Make ->
-                    {make, Make, Args}
+            case c_code(App, Cwd, Args, Env) of
+                ok -> ok;
+                {error, Why} -> system_make(App, Args, Nifs, Why, Env)
             end
+    end.
+
+c_code(App, Cwd, Args, #{cc := Make, app_path := [_ | _] = AppPath}) ->
+    Make(list_to_atom(App), Cwd, Args, AppPath);
+c_code(_App, _Cwd, _Args, _Env) ->
+    {error, none}.
+
+system_make(App, Args, Nifs, Why, Env) ->
+    case find_make(maps:get(make, Env)) of
+        false when Why =/= none ->
+            throw({error, "the C code of ~ts, with the compiler in ~ts: ~ts (and there is no "
+                   "make in PATH)", [App, name(), Why]});
+        false ->
+            throw({error, "~ts has C code (a NIF) that is not in ~ts, and there "
+                   "is no make in PATH. The NIFs in ~ts: ~ts",
+                   [App, name(), name(),
+                    case Nifs of
+                        [] -> "none";
+                        _ -> lists:join(", ", [[atom_to_list(A), " ", V] || {A, V} <- Nifs])
+                    end]});
+        Make ->
+            Why =:= none orelse
+                io:format("~ts: make: the C code of ~ts, with the compiler in ~ts: ~ts. The make "
+                          "of PATH runs.~n", [name(), App, name(), Why]),
+            {make, Make, Args}
     end.
 
 %% A package with NIF files in beam.com (Vsns: the versions in
@@ -501,13 +521,18 @@ make_loop(Port) ->
     end.
 
 %% The name of beam.com for the messages. This program is a link named
-%% make to it (a script on macOS, which starts the file itself).
+%% make to it (a script on macOS, which starts the file itself, and a
+%% hard link make.exe on Windows, which does not name the file).
 name() ->
     case init:get_argument(beam_com_exe) of
         {ok, [[Exe | _] | _]} ->
             case file:read_link_all(Exe) of
                 {ok, Target} -> filename:rootname(filename:basename(Target)) ++ ".com";
-                {error, _} -> beam_com:name()
+                {error, _} ->
+                    case filename:rootname(filename:basename(Exe)) of
+                        "make" -> "beam.com";
+                        _ -> beam_com:name()
+                    end
             end;
         _ ->
             beam_com:name()

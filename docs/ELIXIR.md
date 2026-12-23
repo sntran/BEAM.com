@@ -185,12 +185,12 @@ iex.com -S mix phx.server        # http://localhost:4000
   `file_system` does not compile its own watcher (which needs the
   command line tools of Xcode).
 - PostgreSQL (`--database postgres`, the default) uses Postgrex, which
-  is Elixir only. Other databases with a NIF, and other packages with C
-  code, need `make` and a C compiler, and a NIF that `beam.com` can load:
-  a static NIF of a custom build, or a NIF library in WebAssembly
-  (`priv/NAME.wasm`, see [`NIFS.md`](NIFS.md)).
-- CI does not test these packages on Windows (`elixir_make` needs
-  `make` and a C compiler there).
+  is Elixir only. `beam.com` compiles the C code of a package itself, with
+  `port_specs` (jiffy) or a `Makefile` (brotli) ("C code of a project" in
+  [`NIFS.md`](NIFS.md)). A package with C++ code needs a precompiled NIF,
+  or `make` and a compiler.
+- These packages also compile on Windows: `beam.com` gives `elixir_make`
+  its own `make`. CI does not test a database there.
 
 CI runs these steps on Linux: `phx.new --database sqlite3`,
 `phx.gen.auth`, `deps.get`, `ecto.migrate`, an account with a password

@@ -589,23 +589,62 @@ defmodule BeamComMixTest do
         provider_hooks: [
           pre: [{:compile, {:other, :compile}}],
           post: [{:compile, {:pc, :compile}}, {:clean, {:pc, :clean}}, {:compile, :other}]
-        ]
+        ],
+        artifacts: [~c"priv/x.so", ~c"priv/x.dll", ~c"priv/data.bin"]
       ]
 
       key = {:beam_com_mix, :linked}
       old = :persistent_term.get(key, [])
       on_exit(fn -> :persistent_term.put(key, old) end)
       :persistent_term.put(key, [:esqlite])
+
+      without_pc = [
+        erl_opts: [:debug_info],
+        plugins: [:other],
+        provider_hooks: [
+          pre: [{:compile, {:other, :compile}}],
+          post: [{:compile, :other}]
+        ],
+        artifacts: [~c"priv/data.bin"]
+      ]
+
+      assert without_pc == :beam_com_mix.rebar_config(:esqlite, config)
+      # beam.com compiles the C code of port_specs itself (beam_com_cc), for
+      # a dep of the project. stream_data has no such file: a warning.
       assert config == :beam_com_mix.rebar_config(:other, config)
 
-      assert [
-               erl_opts: [:debug_info],
-               plugins: [:other],
-               provider_hooks: [
-                 pre: [{:compile, {:other, :compile}}],
-                 post: [{:compile, :other}]
-               ]
-             ] == :beam_com_mix.rebar_config(:esqlite, config)
+      assert capture_io(:stderr, fn ->
+               assert without_pc == :beam_com_mix.rebar_config(:stream_data, config)
+             end) =~ "the C code of stream_data is not compiled"
+
+      # The same for a hook that runs make. The Makefile does not work, and
+      # the make of the computer runs only when there is one.
+      hooks = [
+        pre_hooks: [
+          {~c"linux", :compile, ~c"make -C c_src"},
+          {~c"freebsd", :compile, ~c"gmake -C c_src"},
+          {:compile, ~c"echo"}
+        ],
+        post_hooks: [{:clean, ~c"make clean"}, {:eunit, ~c"make test"}]
+      ]
+
+      path = System.get_env("PATH")
+
+      on_exit(fn ->
+        System.put_env("PATH", path)
+        File.rm_rf!(Path.join(Mix.Project.build_path(), "beam_com_cc"))
+      end)
+
+      System.put_env("PATH", "/nowhere")
+
+      assert capture_io(:stderr, fn ->
+               assert [pre_hooks: [{:compile, ~c"echo"}], post_hooks: [{:eunit, ~c"make test"}]] ==
+                        :beam_com_mix.rebar_config(:stream_data, hooks)
+             end) =~ "the C code of stream_data is not compiled"
+
+      # C++ code stays the work of pc.
+      cpp = Keyword.put(config, :port_specs, [{~c"priv/x.so", [~c"c_src/x.cc"]}])
+      assert cpp == :beam_com_mix.rebar_config(:other, cpp)
     end
 
     test "dependency/2: a project file in the directory of the deps" do

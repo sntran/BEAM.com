@@ -11,7 +11,7 @@
 -module(beam_com_elixir).
 
 -export([available/0, script/1, is_mix/1, mix_project/1, mix_config/1, in_project/2,
-         compile/3, sys_config/1, precompiled_nif/2, platform_builds/3]).
+         compile/3, sys_config/1, precompiled_nif/2, platform_builds/3, make_config/1]).
 
 -ifdef(TEST).
 -export([mix_deps/1]).
@@ -146,6 +146,39 @@ compile_mix_exs(File) ->
     catch Class:Reason:Stack ->
             throw({error, "~ts: ~ts", [File, 'Elixir.Exception':format(Class, Reason, Stack)]})
     end.
+
+%% The make of the package of Dir for beam_com_cc_make, when its mix.exs
+%% has the compiler elixir_make: the directory, the arguments and the
+%% variables of make, as elixir_make reads them. Else none.
+make_config(Dir) ->
+    with_project(Dir, fun(_File, _Project) ->
+                              in_dir(Dir, fun() -> make_config_of(Dir, 'Elixir.Mix.Project':config()) end)
+                      end).
+
+make_config_of(Dir, Config) ->
+    Get = fun(Key, Default) -> proplists:get_value(Key, Config, Default) end,
+    Compilers = Get(compilers, []),
+    case is_list(Compilers) andalso lists:member(elixir_make, Compilers) of
+        true ->
+            Env = case Get(make_env, #{}) of
+                      F when is_function(F, 0) -> F();
+                      E -> E
+                  end,
+            File = case Get(make_makefile, default) of
+                       default -> [];
+                       Makefile -> ["-f", str(Makefile)]
+                   end,
+            #{cwd => filename:absname(str(Get(make_cwd, ".")), filename:absname(Dir)),
+              args => File ++ [str(A) || A <- Get(make_targets, []) ++ Get(make_args, [])],
+              env => [{str(K), str(V)} || {K, V} <- maps:to_list(maps:from_list(pairs(Env)))]};
+        false ->
+            none
+    end.
+
+pairs(Env) when is_map(Env) -> maps:to_list(Env);
+pairs(Env) -> Env.
+
+str(Text) -> unicode:characters_to_list(Text).
 
 %% The precompiled NIF of the package of Dir, as the compiler elixir_make
 %% of Mix gets it: the package has make_precompiler (elixir_make 0.7 and

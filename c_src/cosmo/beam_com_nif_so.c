@@ -5113,14 +5113,18 @@ static int so_raw_scan(bcn_so_t *s, const bcn_phdr *ph, unsigned phnum, const bc
     return 1;
 }
 
+/* The headers declare it only with _GNU_SOURCE. */
+void *memmem(const void *, size_t, const void *, size_t);
+
 /* 1 when BYTES is an ELF shared object of Linux for this CPU. */
 static int bcn_is_so(const uint8_t *bytes, size_t size)
 {
     const bcn_ehdr *eh = (const bcn_ehdr *)bytes;
 #if defined(__aarch64__)
     /* The code uses x18, which macOS reserves. On Windows, the stubs keep
-     * it (so_win()). */
-    if (!IsLinux() && !IsWindows())
+     * it (so_win()). A library of the C compiler in beam.com has the name
+     * beam_com_no_x18: TinyCC does not use x18 (beam_com_cc.erl). */
+    if (!IsLinux() && !IsWindows() && !memmem(bytes, size, "beam_com_no_x18", 15))
         return 0;
 #endif
     return size >= sizeof(*eh) && !memcmp(bytes, "\177ELF", 4) && bytes[4] == 2 && bytes[5] == 1 &&

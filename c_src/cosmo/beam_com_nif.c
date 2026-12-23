@@ -2399,9 +2399,9 @@ static int bcn_platform_file(const char *path, char *file, size_t size)
                     path + dir) < (int)size;
 }
 
-/* PATH.ARCH.o, else PATH.so when it is a shared object of Linux for this
- * CPU (beam_com_nif_so.c) or, on macOS on Apple silicon, a dylib of macOS
- * for aarch64 (beam_com_nif_macho.c), else the loader of WebAssembly. The
+/* PATH.ARCH.o, else PATH.ARCH.so or PATH.so when it is a shared object of
+ * Linux for this CPU (beam_com_nif_so.c) or, on macOS on Apple silicon, a
+ * dylib of macOS for aarch64 (beam_com_nif_macho.c), else the loader of WebAssembly. The
  * build of this platform in a program of -o (bcn_platform_file()) comes
  * before PATH.so. A PATH.so of another system goes to the loader of
  * WebAssembly. The entry of a native object is the function
@@ -2425,10 +2425,13 @@ static ErlNifEntry *native_open(const char *path, char *error, size_t size)
         snprintf(file, sizeof(file), "%s%s", path, bcn_suffix()) >= (int)sizeof(file))
         goto next;
     r = read_whole(file, &bytes, &n);
-    /* PATH.so, after the build of this platform in a program of -o. */
-    for (i = 0; r == 0 && i < 2; i++) {
-        if (i == 0 ? !bcn_platform_file(path, file, sizeof(file))
-                   : snprintf(file, sizeof(file), "%s.so", path) >= (int)sizeof(file))
+    /* PATH.ARCH.so (the C compiler of beam.com, beam_com_cc.erl), then the
+     * build of this platform in a program of -o, then PATH.so. */
+    for (i = 0; r == 0 && i < 3; i++) {
+        if (i == 0   ? snprintf(file, sizeof(file), "%s%.*sso", path, (int)strlen(bcn_suffix()) - 1,
+                                bcn_suffix()) >= (int)sizeof(file)
+            : i == 1 ? !bcn_platform_file(path, file, sizeof(file))
+                     : snprintf(file, sizeof(file), "%s.so", path) >= (int)sizeof(file))
             continue;
         r = read_whole(file, &bytes, &n);
         if (r > 0) {

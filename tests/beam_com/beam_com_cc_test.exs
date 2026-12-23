@@ -1,0 +1,406 @@
+defmodule BeamComCcTest do
+  @moduledoc """
+  The tests of `:beam_com_cc`: the C code of a NIF, compiled by the C
+  compiler in beam.com.
+
+  A test changes the environment of the OS, so the module is not async.
+  """
+  use ExUnit.Case, async: false
+  use ExUnitProperties
+  import ExUnit.CaptureIO
+
+  @moduletag :tmp_dir
+
+  @nif """
+  #include <erl_nif.h>
+  #include "add.h"
+  static ERL_NIF_TERM add(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
+      int a, b;
+      if (!enif_get_int(env, argv[0], &a) || !enif_get_int(env, argv[1], &b))
+          return enif_make_badarg(env);
+      return enif_make_int(env, sum(a, b) + OFFSET);
+  }
+  static ErlNifFunc funcs[] = {{"add", 2, add}};
+  ERL_NIF_INIT(beam_com_cc_nif, funcs, NULL, NULL, NULL, NULL)
+  """
+  @sum "#include \"add.h\"\nint sum(int a, int b) { return a + b; }\n"
+  @head "int sum(int a, int b);\n#ifndef OFFSET\n#define OFFSET 0\n#endif\n"
+
+  setup %{tmp_dir: tmp_dir} do
+    old = System.get_env("BEAM_COM_CC")
+    on_exit(fn -> System.put_env([{"BEAM_COM_CC", old}]) end)
+    System.delete_env("BEAM_COM_CC")
+
+    write = fn files ->
+      for {name, data} <- files do
+        path = Path.join(tmp_dir, name)
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, data)
+      end
+    end
+
+    code = fn ->
+      write.(%{"c_src/add.c" => @nif, "c_src/sum.c" => @sum, "c_src/add.h" => @head})
+    end
+
+    [cpu | _] = String.split(to_string(:erlang.system_info(:system_architecture)), "-")
+    %{dir: String.to_charlist(tmp_dir), write: write, code: code, cpu: cpu}
+  end
+
+  describe "plan/1" do
+    test "no code", %{dir: dir} do
+      assert :none == :beam_com_cc.plan(dir)
+    end
+
+    test "c_src: each file with ERL_NIF_INIT is a library", %{dir: dir, code: code, write: write} do
+      code.()
+      write.(%{"c_src/two.c" => "  ERL_NIF_INIT (two, f, NULL, NULL, NULL, NULL)\n"})
+      write.(%{"c_src/note.c" => "// see ERL_NIF_INIT(x)\n"})
+      assert {:ok, libs} = :beam_com_cc.plan(dir)
+
+      assert [
+               {~c"add", [~c"c_src/add.c", ~c"c_src/note.c", ~c"c_src/sum.c"], [~c"-Ic_src"]},
+               {~c"two", [~c"c_src/two.c", ~c"c_src/note.c", ~c"c_src/sum.c"], [~c"-Ic_src"]}
+             ] == for(l <- libs, do: {l.name, l.files, l.flags.(~c"aarch64")})
+    end
+
+    test "c_src with a build file, or with no NIF", %{dir: dir, code: code, write: write} do
+      write.(%{"c_src/main.c" => "int main(void) { return 0; }\n"})
+      assert :none == :beam_com_cc.plan(dir)
+      code.()
+
+      for file <- ["Makefile", "Makefile.unix", "c_src/makefile", "c_src/build.sh", "configure"] do
+        assert {:ok, [_]} = :beam_com_cc.plan(dir)
+        write.(%{file => ""})
+        assert {file, :none} == {file, :beam_com_cc.plan(dir)}
+        File.rm!(Path.join(dir, file))
+      end
+    end
+
+    test "port_specs: the forms of pc", %{dir: dir, code: code, write: write} do
+      code.()
+
+      write.(%{
+        "rebar.config" => """
+        {port_env, [{"CFLAGS", "$CFLAGS -Wall -DA=1"}, {"aarch64", "CFLAGS", "${CFLAGS} -DARM"},
+                    {"darwin", "CFLAGS", "-DMAC"}, odd,
+                    {"ERL_LDFLAGS", " -L$ERL_EI_LIBDIR -lei"}, {"LDFLAGS", "$LDFLAGS -lm"}]}.
+        {port_specs, [{"priv/a.so", ["c_src/a*.c", "c_src/add.c"]},
+                      {"linux", "priv/sub/b.so", ["c_src/sum.c"]},
+                      {"win32", "priv/w.dll", ["c_src/none.c"]},
+                      {".*", "priv/c.so", ["c_src/sum.c"], [{env, [{"DRV_CFLAGS", "-I c_src -DC"}]}]}]}.
+        """
+      })
+
+      assert {:ok, libs} = :beam_com_cc.plan(dir)
+
+      assert [
+               {~c"a", [~c"c_src/add.c"], [~c"-DA=1"], [~c"-DA=1", ~c"-DARM"]},
+               {~c"sub/b", [~c"c_src/sum.c"], [~c"-DA=1"], [~c"-DA=1", ~c"-DARM"]},
+               {~c"c", [~c"c_src/sum.c"], [~c"-DA=1", ~c"-Ic_src", ~c"-DC"],
+                [~c"-DA=1", ~c"-DARM", ~c"-Ic_src", ~c"-DC"]}
+             ] ==
+               for(l <- libs, do: {l.name, l.files, l.flags.(~c"x86_64"), l.flags.(~c"aarch64")})
+    end
+
+    test "port_specs for other systems only", %{dir: dir} do
+      assert :none ==
+               :beam_com_cc.plan(dir, port_specs: [{~c"win32", ~c"priv/w.dll", [~c"c_src/w.c"]}])
+    end
+
+    test "port_specs that it cannot compile", %{dir: dir} do
+      for {specs, env, text} <- [
+            {[{~c"priv/x.so", [~c"c_src/x.cc"]}], [], "c_src/x.cc is C++ code"},
+            {[{~c"bin/x", [~c"c_src/x.c"]}], [], "bin/x is not a NIF library in priv/"},
+            {[{~c"priv/x_drv.exe", [~c"c_src/x.c"]}], [], "is not a NIF library"},
+            {[{~c"priv/x.so", [~c"c_src/x.c"]}], [{~c"LDFLAGS", ~c"-l ssl"}],
+             "it needs the library ssl"},
+            {[{~c"priv/x.so", [~c"c_src/x.c"]}], [], "no file c_src/x.c"},
+            {[:odd], [], "a port_specs entry of another form: odd"}
+          ] do
+        config = [port_specs: specs, port_env: env]
+        assert {:error, why} = :beam_com_cc.plan(dir, config)
+        assert to_string(why) =~ text
+        # The files come later: the plugin pc has nothing to do for them.
+        assert if(text =~ "no file", do: :port_specs, else: false) ==
+                 :beam_com_cc.can_build(config)
+      end
+    end
+
+    test "BEAM_COM_CC=0", %{dir: dir, code: code} do
+      code.()
+      config = [port_specs: [{~c"priv/x.so", [~c"c_src/add.c"]}]]
+      assert :port_specs == :beam_com_cc.can_build(config)
+      refute :beam_com_cc.can_build([])
+      System.put_env("BEAM_COM_CC", "0")
+      assert :none == :beam_com_cc.plan(dir)
+      assert :none == :beam_com_cc.plan(dir, config)
+      refute :beam_com_cc.can_build(config)
+    end
+  end
+
+  describe "a hook of rebar.config that runs make" do
+    test "make_hook/1" do
+      for {hook, result} <- [
+            {{:compile, ~c"make -C c_src"}, {:compile, [~c"-C", ~c"c_src"]}},
+            {{~c"(linux|darwin)", :compile, ~c"make nif -j"}, {:compile, [~c"nif", ~c"-j"]}},
+            {{~c"freebsd", :compile, ~c"gmake -C c_src"}, :none},
+            {{~c"linux", :clean, ~c"gmake clean"}, {:clean, [~c"clean"]}},
+            {{:compile, ~c"make -C c_src && cp a b"}, :none},
+            {{:compile, ~c"./build.sh"}, :none},
+            {{:compile, {:pc, :compile}}, :none},
+            {:odd, :none}
+          ] do
+        assert result == :beam_com_cc.make_hook(hook)
+      end
+    end
+
+    test "plan/2 and can_build/1", %{dir: dir, code: code} do
+      code.()
+      hook = {~c"(linux|darwin)", :compile, ~c"make -C c_src"}
+      config = [pre_hooks: [{:clean, ~c"make clean"}, hook]]
+      assert {:make, %{args: [~c"-C", ~c"c_src"]}} == :beam_com_cc.plan(dir, config)
+      assert :make == :beam_com_cc.can_build(config)
+      refute :beam_com_cc.can_build(pre_hooks: [{:clean, ~c"make clean"}])
+      # port_specs come first.
+      config = [port_specs: [{~c"priv/x.so", [~c"c_src/add.c"]}]] ++ config
+      assert {:ok, [_]} = :beam_com_cc.plan(dir, config)
+    end
+
+    test "nifs/3 and write/4", %{dir: dir, code: code, write: write, cpu: cpu} do
+      code.()
+
+      write.(%{
+        "rebar.config" => ~s({post_hooks, [{compile, "make -C c_src"}]}.\n),
+        "c_src/Makefile" =>
+          "../priv/add.so: add.c sum.c\n\tmkdir -p ../priv\n\t$(CC) -shared -o $@ $^\n"
+      })
+
+      file = String.to_charlist("add.#{cpu}.so")
+      assert [{^file, data}] = :beam_com_cc.nifs(:cc_app, dir, %{})
+      priv = :filename.join(dir, ~c"_build/dev/lib/cc_app/priv")
+      write_nif = fn options -> :beam_com_cc.write(:cc_app, dir, priv, options) end
+      line = "beam.com: compiled the C code of cc_app: add.#{cpu}.so\n"
+      assert line == capture_io(fn -> :ok = write_nif.(%{}) end)
+      assert {:ok, data} == :file.read_file(:filename.join(priv, file))
+      assert "" == capture_io(fn -> :ok = write_nif.(%{}) end)
+      assert "" == capture_io(fn -> :ok = write_nif.(%{again: true}) end)
+
+      # The library of the other CPU, after a run with one.
+      on_exit(fn -> :beam_com_rustler.platforms(:host) end)
+      :beam_com_rustler.platforms(:all)
+      other = if cpu == "x86_64", do: "aarch64", else: "x86_64"
+
+      assert "beam.com: compiled the C code of cc_app: add.#{other}.so\n" ==
+               capture_io(fn -> :ok = write_nif.(%{again: true}) end)
+
+      :beam_com_rustler.platforms(:host)
+      write.(%{"c_src/add.c" => "#error no\n"})
+      warning = capture_io(:stderr, fn -> [] = :beam_com_cc.nifs(:cc_app, dir, %{dep: true}) end)
+      assert warning =~ "the C code of cc_app is not compiled for #{cpu}"
+      assert warning =~ "add.c:1: error: #error no"
+
+      assert {:error, ~c"the C code, for ~ts: ~ts", _} =
+               catch_throw(:beam_com_cc.nifs(:cc_app, dir, %{}))
+    end
+  end
+
+  test "make/4: the make of elixir_make", %{dir: dir, code: code, write: write, cpu: cpu} do
+    code.()
+
+    write.(%{
+      "mix.exs" => "",
+      "c_src/Makefile" =>
+        "$(MIX_APP_PATH)/priv/add.so: add.c sum.c\n\t$(CC) -shared -o $@ $^ -DOFFSET=$(BY)\n" <>
+          "clean:\n"
+    })
+
+    app = :filename.join(dir, ~c"_build/dev/lib/cc_app")
+    cwd = :filename.join(dir, ~c"c_src")
+    make = fn args -> :beam_com_cc.make(:cc_app, cwd, args, app) end
+    lib = Path.join(app, "priv/add.#{cpu}.so")
+    assert capture_io(fn -> :ok = make.([~c"BY=2"]) end) =~ "compiled the C code of cc_app"
+    assert File.exists?(lib)
+
+    # A later program of -o makes the other CPU with the same arguments.
+    on_exit(fn -> :beam_com_rustler.platforms(:host) end)
+    :beam_com_rustler.platforms(:all)
+    priv = :filename.join(app, ~c"priv")
+
+    assert capture_io(fn ->
+             :ok = :beam_com_cc.write(:cc_app, dir, priv, %{dep: true, again: true})
+           end) =~ "compiled the C code of cc_app: add."
+
+    :beam_com_rustler.platforms(:host)
+    assert 2 == length(Path.wildcard(Path.join(app, "priv/*.so")))
+    assert :ok == make.([~c"clean"])
+    assert [] == Path.wildcard(Path.join(dir, "_build/dev/beam_com_cc/*/cc_app"))
+    assert {:error, why} = make.([~c"BY=x"])
+    assert to_string(why) =~ "error: "
+    System.put_env("BEAM_COM_CC", "0")
+    assert {:error, ~c"no compiler"} == make.([])
+  end
+
+  test "write/4: one warning for an error after each compile of Mix", ctx do
+    ctx.write.(%{
+      "rebar.config" => ~s({port_specs, [{"priv/x.so", ["c_src/x.c"]}]}.\n),
+      "c_src/x.c" => "#error no\n"
+    })
+
+    for f <- ["rebar.config", "c_src/x.c"] do
+      File.touch!(Path.join(ctx.dir, f), System.os_time(:second) - 60)
+    end
+
+    priv = :filename.join(ctx.dir, ~c"_build/dev/lib/cc_app/priv")
+    write = fn -> :beam_com_cc.write(:cc_app, ctx.dir, priv, %{dep: true, again: true}) end
+    assert capture_io(:stderr, fn -> :error = write.() end) =~ "error: #error no"
+    assert "" == capture_io(:stderr, fn -> :ok = write.() end)
+    ctx.write.(%{"c_src/x.c" => "int x;\n"})
+    assert capture_io(fn -> :ok = write.() end) =~ "x.#{ctx.cpu}.so"
+  end
+
+  describe "words/1" do
+    test "the quotes of a shell" do
+      for {line, words} <- [
+            {~c"", []},
+            {~c" -O2\t -g\n", [~c"-O2", ~c"-g"]},
+            {~S(-DV=\"1.0\" '-DW="a b"' "-DX=a\"b") |> String.to_charlist(),
+             [~c"-DV=\"1.0\"", ~c"-DW=\"a b\"", ~c"-DX=a\"b"]},
+            {~c"-I a -D B -U C -l m -L d", [~c"-Ia", ~c"-DB", ~c"-UC", ~c"-lm", ~c"-Ld"]}
+          ] do
+        assert words == :beam_com_cc.words(line)
+      end
+    end
+
+    property "words with no quote or space stay the same" do
+      word = string([?a..?z, ?0..?9, ?=, ?_, ?/, ?.], min_length: 1)
+
+      check all(words <- list_of(word)) do
+        words = Enum.map(words, &String.to_charlist/1)
+        assert words == :beam_com_cc.words(Enum.join(words, "  ") |> String.to_charlist())
+      end
+    end
+  end
+
+  describe "nifs/3" do
+    test "the library loads", %{dir: dir, code: code, cpu: cpu} do
+      code.()
+      assert [{file, data}] = :beam_com_cc.nifs(:cc_app, dir, %{})
+      assert to_string(file) == "add.#{cpu}.so"
+      path = Path.join(dir, "add")
+      File.write!("#{path}.#{cpu}.so", data)
+
+      defmodule :beam_com_cc_nif do
+        def load(path), do: :erlang.load_nif(path, 0)
+        def add(_a, _b), do: :erlang.nif_error(:not_loaded)
+      end
+
+      assert :ok == :beam_com_cc_nif.load(String.to_charlist(path))
+      assert 42 == :beam_com_cc_nif.add(40, 2)
+      assert_raise ArgumentError, fn -> :beam_com_cc_nif.add(:a, 2) end
+    end
+
+    test "both CPUs for a program of -o", %{dir: dir, code: code, write: write} do
+      code.()
+      write.(%{"rebar.config" => ~s({port_specs, [{"priv/n/add.so", ["c_src/*.c"]}]}.\n)})
+      on_exit(fn -> :beam_com_rustler.platforms(:host) end)
+      :beam_com_rustler.platforms(:all)
+
+      assert [{~c"n/add.x86_64.so", x}, {~c"n/add.aarch64.so", a}] =
+               :beam_com_cc.nifs(:cc_app, dir, %{})
+
+      # e_machine of the ELF header.
+      assert {62, 183} == {:binary.at(x, 18), :binary.at(a, 18)}
+    end
+
+    test "no code, a linked NIF, and code of C++", %{dir: dir, code: code, write: write} do
+      assert [] == :beam_com_cc.nifs(:cc_app, dir, %{})
+      code.()
+      key = {:beam_com_mix, :linked}
+      old = :persistent_term.get(key, [])
+      on_exit(fn -> :persistent_term.put(key, old) end)
+      :persistent_term.put(key, [:cc_app])
+      assert [] == :beam_com_cc.nifs(:cc_app, dir, %{})
+      assert :ok == :beam_com_cc.write(:cc_app, dir, dir, %{})
+      :persistent_term.put(key, [])
+      write.(%{"rebar.config" => ~s({port_specs, [{"priv/x.so", ["c_src/x.cc"]}]}.\n)})
+
+      assert {:error, ~c"the C code: ~ts", [why]} =
+               catch_throw(:beam_com_cc.nifs(:cc_app, dir, %{}))
+
+      assert to_string(why) =~ "c_src/x.cc is C++ code, and the compiler of beam.com takes C"
+
+      for f <- [
+            fn -> [] = :beam_com_cc.nifs(:cc_app, dir, %{dep: true}) end,
+            fn -> :error = :beam_com_cc.write(:cc_app, dir, dir, %{dep: true}) end
+          ] do
+        assert capture_io(:stderr, f) =~
+                 "warning: the C code of cc_app is not compiled, so its NIF does not load: " <>
+                   "c_src/x.cc is C++ code"
+      end
+    end
+
+    test "an error and a warning of the compiler", %{dir: dir, write: write, cpu: cpu} do
+      init = "ERL_NIF_INIT(x, f, NULL, NULL, NULL, NULL)\n"
+      head = "#include <erl_nif.h>\nstatic ErlNifFunc f[] = {};\n"
+      write.(%{"c_src/x.c" => head <> "int g(void) { return no_such(1); }\n" <> init})
+      text = "c_src/x.c:3: error: implicit declaration of function 'no_such'"
+
+      assert {:error, ~c"the C code, for ~ts: ~ts", [arch, ^text]} =
+               catch_throw(:beam_com_cc.nifs(:cc_app, dir, %{}))
+
+      assert cpu == to_string(arch)
+
+      assert capture_io(:stderr, fn -> [] = :beam_com_cc.nifs(:cc_app, dir, %{dep: true}) end) =~
+               "the C code of cc_app is not compiled for #{cpu}, so its NIF does not load on " <>
+                 "that CPU: #{text}"
+
+      # The project has the library of another build.
+      write.(%{"priv/x.so" => "ELF"})
+      assert capture_io(:stderr, fn -> [] = :beam_com_cc.nifs(:cc_app, dir, %{}) end) =~ text
+
+      # The project sees a warning, and a dep does not.
+      write.(%{"c_src/x.c" => head <> "char *g(int *p) { return p; }\n" <> init})
+
+      assert capture_io(:stderr, fn -> [_] = :beam_com_cc.nifs(:cc_app, dir, %{}) end) =~
+               "c_src/x.c:3: warning: "
+
+      assert "" ==
+               capture_io(:stderr, fn -> [_] = :beam_com_cc.nifs(:cc_app, dir, %{dep: true}) end)
+    end
+  end
+
+  test "nifs/3 with the config of the caller", %{dir: dir, code: code, cpu: cpu} do
+    code.()
+
+    config = [
+      port_specs: [{~c"priv/mine.so", [~c"c_src/*.c"]}],
+      port_env: [{~c"CFLAGS", ~c"-DX"}]
+    ]
+
+    assert [{file, _}] = :beam_com_cc.nifs(:cc_app, dir, %{config: config})
+    assert to_string(file) == "mine.#{cpu}.so"
+  end
+
+  test "write/4: only a library that is older than its files", ctx do
+    ctx.code.()
+    priv = :filename.join(ctx.dir, ~c"build/priv")
+    lib = Path.join(priv, "add.#{ctx.cpu}.so")
+    write = fn -> capture_io(fn -> :ok = :beam_com_cc.write(:cc_app, ctx.dir, priv, %{}) end) end
+    age = fn path, seconds -> File.touch!(path, System.os_time(:second) - seconds) end
+    line = "beam.com: compiled the C code of cc_app: add.#{ctx.cpu}.so\n"
+    for f <- ["add.c", "sum.c", "add.h"], do: age.(Path.join([ctx.dir, "c_src", f]), 60)
+    assert line == write.()
+    assert "" == write.()
+    age.(lib, 30)
+    assert "" == write.()
+    age.(Path.join(ctx.dir, "c_src/add.h"), 10)
+    assert line == write.()
+
+    ctx.write.(%{"c_src/add.c" => "ERL_NIF_INIT(\n"})
+    age.(lib, 30)
+    assert {:error, ~c"the C code, for ~ts: ~ts", _} = catch_throw(write.())
+    refute File.exists?(lib)
+    assert :ok == :beam_com_cc.write(:cc_app, priv, priv, %{})
+  end
+end

@@ -110,6 +110,35 @@ with LIBSTDCXX=0 does not have it)
   https://launchpad.net/ubuntu/+source/gcc-16/16.2.0-8ubuntu1
   https://gcc.gnu.org
 
+TinyCC 0.9.28rc, a commit of its branch mob (the C compiler of the C
+code of NIFs, lib/beam_com/priv/cc/tcc-x86_64 and tcc-aarch64; only
+beam.com contains it; a custom build with TINYCC=0 does not have it)
+  Copyright 2001-2004 Fabrice Bellard, and the other authors of TinyCC.
+  GNU Lesser General Public License 2.1 or later (licenses/lgpl-2.1.txt).
+  The commit is TINYCC_COMMIT of scripts/tcc_pins.sh, and the changes are
+  the files of patches/tinycc. Each GitHub release of BEAM.com with this
+  compiler has the source of the commit as the asset
+  tinycc-COMMIT.tar.gz, and scripts/tcc.sh builds the compiler from it.
+  https://github.com/sntran/BEAM.com/releases
+  https://repo.or.cz/tinycc.git
+  The zip of each compiler has the headers of musl 1.2.5 (MIT License,
+  licenses/musl.txt, https://musl.libc.org), the headers erl_nif.h of
+  Erlang/OTP, as above, and libtcc1.a. A library that the compiler makes
+  can contain functions of libtcc1.a. Their files permit this in each
+  program: libtcc1.c and atomic.S have the GNU GPL with an exception for
+  the link, and lib-arm64.c has a permission for each use.
+
+GNU Make 4.4.1 with the changes of Cosmopolitan (the make of the C code
+of NIFs, lib/beam_com/priv/cc/make; only beam.com contains it; a custom
+build with TINYCC=0 does not have it)
+  Copyright 1988-2023 Free Software Foundation, Inc.
+  GNU General Public License 3.0 or later (licenses/gpl-3.0.txt).
+  The program is bin/make of cosmocc 4.0.2-patched.9, without changes. Its
+  source is the folder third_party/make of sntran/cosmopolitan at the tag
+  4.0.2-patched.9: the source code of that release has it.
+  https://github.com/sntran/cosmopolitan/releases/tag/4.0.2-patched.9
+  https://www.gnu.org/software/make/
+
 The WebAssembly runtime (beam.wasm and beam.mjs in the zip, for
 --target wasm32)
   Erlang/OTP 29.2 and OpenSSL 4.0.4, as above, compiled with

@@ -1471,7 +1471,9 @@ rebar_dir(Dir, Options) ->
                                           {modules, [M || {M, _} <- Beams]}),
                            {vsn, Vsn}),
     PrivDir = filename:join(Dir, "priv"),
-    {Priv, PrivExec} = priv_files(PrivDir),
+    {Priv0, PrivExec} = priv_files(PrivDir),
+    Priv = lists:ukeymerge(1, lists:ukeysort(1, beam_com_cc:nifs(Name, Dir, Options)),
+                           lists:ukeysort(1, Priv0)),
     Config = [{File, Data}
               || File <- ["sys.config", "vm.args"],
                  {ok, Data} <- [file:read_file(
@@ -1536,7 +1538,10 @@ mix_dir(Dir, Options) ->
     copy_priv(filename:join(Dir, "priv"), filename:join(AppTop, "priv")),
     %% The NIF files of the package in beam.com (beam_com_make), in its
     %% priv directory before its code compiles: vix loads its NIF then.
-    NifFiles = beam_com_make:nif_files(Name, Vsn),
+    NifFiles = case beam_com_make:nif_files(Name, Vsn) of
+                   [] -> beam_com_cc:nifs(Name, Dir, Options);
+                   Found -> Found
+               end,
     [begin
          P = filename:join([AppTop, "priv", F]),
          ok = filelib:ensure_dir(P),
@@ -1545,7 +1550,7 @@ mix_dir(Dir, Options) ->
     %% A package of elixir_make with a precompiled NIF and no NIF in
     %% beam.com: its precompiled NIF, before its code compiles (vix calls
     %% its NIF then), as the compiler elixir_make of Mix gets it.
-    NifFiles =:= [] andalso precompiled_nif(Name, Dir, filename:join(AppTop, "priv"), Options),
+    NifFiles =:= [] andalso elixir_make(Name, Dir, filename:join(AppTop, "priv"), Options),
     true = code:add_patha(Out),
     {Beams, Made} = try
                 Report = case Options of
@@ -1633,31 +1638,44 @@ copy_priv(From, To) ->
      end || F <- filelib:wildcard("**", From), filelib:is_regular(filename:join(From, F))],
     ok.
 
-%% The precompiled NIF of the dependency Name (Dir: its source) into
-%% Priv, when its mix.exs has the compiler elixir_make with a precompiler,
-%% and beam.com links no NIF of the package (beam_com_elixir:
-%% precompiled_nif/2). A failure gives a warning: the module of the NIF
-%% then fails at its load, with the error of load_nif/2.
-precompiled_nif(Name, Dir, Priv, #{dep := true}) ->
+%% The NIF of the dependency Name (Dir: its source) into Priv, when its
+%% mix.exs has the compiler elixir_make, and beam.com links no NIF of the
+%% package: the precompiled NIF (beam_com_elixir:precompiled_nif/2), else
+%% the library that the make in beam.com makes (beam_com_cc). A failure
+%% gives a warning: the module of the NIF then fails at its load, with the
+%% error of load_nif/2.
+elixir_make(Name, Dir, Priv, #{dep := true} = Options) ->
     Config = beam_com_elixir:mix_config(Dir),
     Compilers = proplists:get_value(compilers, Config, []),
     Linked = lists:keymember(Name, 1, beam_com_make:linked_nifs()),
-    case is_list(Compilers) andalso lists:member(elixir_make, Compilers)
-        andalso proplists:get_value(make_precompiler, Config, nil) =/= nil
-        andalso not Linked of
+    case is_list(Compilers) andalso lists:member(elixir_make, Compilers) andalso not Linked of
         true ->
             case beam_com_elixir:precompiled_nif(Dir, Priv) of
+                ok -> ok;
+                none -> make_nif(Name, Dir, Priv, Options);
                 {error, Text} ->
                     io:format(standard_error, "~ts: warning: ~p: no precompiled NIF: ~ts~n",
-                              [beam_com:name(), Name, Text]);
-                _ ->
-                    ok
+                              [beam_com:name(), Name, Text]),
+                    make_nif(Name, Dir, Priv, Options)
             end;
         false ->
             ok
     end;
-precompiled_nif(_Name, _Dir, _Priv, _Options) ->
+elixir_make(_Name, _Dir, _Priv, _Options) ->
     ok.
+
+make_nif(Name, Dir, Priv, Options) ->
+    case os:getenv("BEAM_COM_CC") =/= "0" andalso beam_com_elixir:make_config(Dir) of
+        #{} = What ->
+            [begin
+                 P = filename:join(Priv, F),
+                 ok = filelib:ensure_dir(P),
+                 ok = file:write_file(P, D)
+             end || {F, D} <- beam_com_cc:nifs(Name, Dir, Options#{make => What})],
+            ok;
+        _ ->
+            ok
+    end.
 
 app_file(Dir) ->
     Files = filelib:wildcard(filename:join([Dir, "src", "*.app.src"]))

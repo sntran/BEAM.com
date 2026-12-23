@@ -4928,6 +4928,43 @@ work.
 absolute paths, or start the work directory of wasi-libc from the
 environment (for example `PWD`).
 
+## TinyCC
+
+The C compiler of the C code of NIFs (`scripts/tcc.sh`): the branch mob,
+commit 3d75aa8 (2026-12-18), built with `cosmocc`, for Linux on x86_64
+and arm64.
+
+### T1. `wchar_t` of Linux for arm64 has a sign
+
+`include/tccdefs.h` gives `int` for `__WCHAR_TYPE__` on Linux for each
+CPU. The ABI of arm64 has an unsigned `wchar_t`, and `bits/alltypes.h` of
+musl for aarch64 has `unsigned`. A file that includes `stddef.h` (of
+TinyCC) and then `wchar.h` stops:
+
+```
+error: incompatible types for redefinition of 'wchar_t'
+```
+
+Workaround: `patches/tinycc/0001-wchar-arm64.patch`. The same change is
+the fix upstream.
+
+### T2. The assembler of arm64 does not know `prfm`
+
+brotli has `__asm__ __volatile__("prfm pldl1keep, %0" ...)` for a compiler
+that is not GCC on arm64. TinyCC gives an error. The instruction only
+reads memory into the cache early.
+
+Workaround: `patches/tinycc/0002-prfm-arm64.patch` reads the line and
+writes a `nop`. A fix upstream would write the instruction.
+
+### T3. `abs()` is a call
+
+`include/tccdefs.h` has no `abs`, `labs` or `llabs`, and a compiler such
+as GCC writes their code itself. Thus a shared object of TinyCC names
+them, and the precompiled libraries of GCC do not, so the loader of
+`beam.com` did not have them. `c_src/tcc/small.c` puts them into
+`libtcc1.a`.
+
 ## OpenSSL
 
 Seen with OpenSSL 4.0.3, built with its assembly code by `step_openssl`
