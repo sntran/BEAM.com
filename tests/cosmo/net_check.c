@@ -1,13 +1,15 @@
 /*
  * The checks of c_src/cosmo/beam_com_net.c that need no network: the
  * entries of the list, the names of DNS, the CNAME chain of an answer,
- * the check of an address, and random messages. step_test of
- * scripts/steps.sh compiles it with cosmocc and runs it. The last line is
- * "net_check: ok".
+ * the check of an address, random messages, and the port of the resolver.
+ * step_test of scripts/steps.sh compiles it with cosmocc and runs it. The
+ * last line is "net_check: ok".
  */
+#include <sys/socket.h>
+static int test_bind(int fd, const struct sockaddr *sa, socklen_t len);
 #define BEAM_COM_NET_TEST
 #define __real_connect connect
-#define __real_bind bind
+#define __real_bind test_bind
 #define __real_sendto sendto
 #define __real_sendmsg sendmsg
 #define __real_socket socket
@@ -26,6 +28,32 @@ static int failures;
             failures++;                                                      \
         }                                                                    \
     } while (0)
+
+/* 1: the system keeps the ports that it gives, as a block of ports of
+ * Hyper-V on Windows. 2: it keeps all ports. Both for TCP only. */
+static int tcp_block;
+
+static int test_bind(int fd, const struct sockaddr *sa, socklen_t len)
+{
+    static in_port_t given;
+    struct sockaddr_in in;
+    int type = 0, rc;
+    socklen_t n = sizeof(type);
+
+    if (!tcp_block || sa->sa_family != AF_INET)
+        return bind(fd, sa, len);
+    memcpy(&in, sa, sizeof(in));
+    getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &n);
+    if (type == SOCK_STREAM && (tcp_block == 2 || in.sin_port == given)) {
+        errno = EACCES;
+        return -1;
+    }
+    rc = bind(fd, sa, len);
+    n = sizeof(in);
+    if (rc == 0 && in.sin_port == 0 && getsockname(fd, (struct sockaddr *)&in, &n) == 0)
+        given = in.sin_port;
+    return rc;
+}
 
 static void reset(void)
 {
@@ -393,9 +421,32 @@ static void check_unix(void)
     CHECK(rmdir(dir) == 0);
 }
 
+/* The resolver has one port for UDP and TCP. */
+static void check_sockets(void)
+{
+    struct sockaddr_in in;
+    socklen_t len;
+    int fds[2], i;
+
+    for (tcp_block = 0; tcp_block < 2; tcp_block++) {
+        CHECK(net_sockets() == 0);
+        fds[0] = net_udp, fds[1] = net_tcp;
+        for (i = 0; i < 2; i++) {
+            len = sizeof(in);
+            CHECK(getsockname(fds[i], (struct sockaddr *)&in, &len) == 0);
+            CHECK(net_port && ntohs(in.sin_port) == net_port);
+            CHECK(in.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+            close(fds[i]);
+        }
+    }
+    CHECK(net_sockets() == -1 && errno == EACCES);
+    tcp_block = 0;
+}
+
 int main(void)
 {
     check_rules();
+    check_sockets();
     check_unix();
     check_names();
     check_dns_name();

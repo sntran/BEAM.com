@@ -89,6 +89,7 @@ void beam_com_sock_close(int fd)
 {
     struct linger l;
     socklen_t len = sizeof(l);
+    int e = errno;
 
     if (fd >= 0 && fd < SOCK_FDS)
         sock_nbio[fd] = 0;
@@ -99,6 +100,8 @@ void beam_com_sock_close(int fd)
         l.l_linger = 0;
         setsockopt(fd, SOL_SOCKET, SO_LINGER, &l, sizeof(l));
     }
+    /* A socket of UDP has no linger: ENOPROTOOPT is no error of close(). */
+    errno = e;
 }
 
 /* Puts the socket of FD in the non-blocking mode of Winsock. */
