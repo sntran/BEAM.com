@@ -42,13 +42,10 @@ defmodule CMakeCheck do
       [[5050, 500_000]] == :esqlite3.q(db, "select sum(a), sum(length(b)) from t")
     end)
 
-    # The C code of siphash is for a long of 64 bits: a warning of beam.com
-    # tells that the results at the edge are wrong.
-    if not String.starts_with?("#{:erlang.system_info(:system_architecture)}", "wasm32") do
-      check("siphash", fn ->
-        SipHash.hash!("0123456789ABCDEF", "hello") == 4_402_678_656_023_170_274
-      end)
-    end
+    # The C code of siphash is for a long of 64 bits, also at the edge.
+    check("siphash", fn ->
+      SipHash.hash!("0123456789ABCDEF", "hello") == 4_402_678_656_023_170_274
+    end)
 
     IO.puts("c_make_check: ok")
     spawn(fn -> System.stop(0) end)

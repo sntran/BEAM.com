@@ -92,7 +92,8 @@ static int cc(int argc, char **argv, const char *arch)
         "-rdynamic", "-ansi", "-pedantic-errors", "-save-temps", "-Qunused-arguments", NULL};
     static const char *const out_pair[] = {"-undefined", "-arch", "-isysroot", "-Xlinker", NULL};
     static const char *const modes[] = {"-shared", "-c", "-E", "-S", "-r", "-M", "-MM", "-run", NULL};
-    char **args = calloc(argc + 4, sizeof(char *));
+    const char *bits = getenv("BEAM_COM_CC_LONG");
+    char **args = calloc(argc + 5, sizeof(char *));
     int i, n = 0, mode = 0, input = 0;
 
     if (!args)
@@ -101,6 +102,9 @@ static int cc(int argc, char **argv, const char *arch)
     /* A function with no declaration is a name that no library has. For wcc
      * it is an error always, and its warnings are only noise here. */
     args[n++] = strcmp(arch, "wasm32") == 0 ? "-w" : "-Werror=implicit-function-declaration";
+    /* beam_com_cc_make.erl: a second try, for code that needs it. */
+    if (strcmp(arch, "wasm32") == 0 && bits && strcmp(bits, "64") == 0)
+        args[n++] = "-mlong64";
     for (i = 1; i < argc; i++) {
         if (starts(argv[i], "-Wl,") || one_of(argv[i], out))
             continue;

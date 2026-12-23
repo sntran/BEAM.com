@@ -31,7 +31,7 @@
 -module(beam_com_cc).
 
 -export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/3, make/4, make_hook/1, edge/1, file/2,
-         note/1]).
+         note/1, is_long/1]).
 
 -ifdef(TEST).
 -export([flags/2, words/1, inputs/2, fresh/2, rebar_config/1]).
@@ -556,7 +556,32 @@ nif_init(File) ->
 
 %% --- the compiler ------------------------------------------------------------
 
-compile(Name, Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
+compile(Name, Dir, Lib, Arch, Out, Dep) ->
+    {Status, Text0} = cc(Dir, Lib, Arch, Out, []),
+    %% The C code is for a long of 64 bits: it gets one, when it compiles
+    %% with it.
+    Out64 = Out ++ ".long64",
+    case is_long(Text0) andalso cc(Dir, Lib, Arch, Out64, ["-mlong64"]) of
+        {0, Text64} ->
+            ok = file:rename(Out64, Out),
+            result(Name, 0, Text64, Dep);
+        _ ->
+            result(Name, Status, Text0, Dep)
+    end.
+
+%% The result of the compiler for the NIF of Name: ok, or {error, Text}.
+result(Name, 0, Text, Dep) ->
+    Dep orelse Text =:= <<>> orelse io:put_chars(standard_error, Text),
+    [io:format(standard_error, "~ts: warning: the C code of ~ts ~ts~n",
+               [beam_com_make:name(), Name, Note])
+     || Dep, Note <- [note(Text)], Note =/= none],
+    ok;
+result(_Name, _Status, Text, _Dep) ->
+    {error, message(Text)}.
+
+%% Runs the compiler for the file Out: {Status, Text}, what it writes. No
+%% file when Status is not 0.
+cc(Dir, #{files := Files, flags := Flags}, Arch, Out, Options) ->
     %% A function with no declaration is a name that no library has, so the
     %% NIF would not load. Not -w for a package: it hides this error too.
     %% For wcc it is an error always.
@@ -564,24 +589,16 @@ compile(Name, Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
              ?EDGE -> "-w";
              _ -> "-Werror=implicit-function-declaration"
          end,
-    Args = ["-shared", "-o", filename:absname(Out), No] ++ Flags(Arch) ++ Files,
+    Args = ["-shared", "-o", filename:absname(Out), No] ++ Options ++ Flags(Arch) ++ Files,
     case compiler(Arch) of
         false ->
-            {error, "this beam.com has no C compiler"};
+            {1, <<"this beam.com has no C compiler">>};
         Tcc ->
             Port = open_port({spawn_executable, Tcc}, [{args, Args}, {cd, Dir}, exit_status,
                                                        stderr_to_stdout, binary, hide]),
-            case output(Port, []) of
-                {0, Text} ->
-                    Dep orelse Text =:= <<>> orelse io:put_chars(standard_error, Text),
-                    [io:format(standard_error, "~ts: warning: the C code of ~ts ~ts~n",
-                               [beam_com_make:name(), Name, Note])
-                     || Dep, Note <- [note(Text)], Note =/= none],
-                    ok;
-                {_, Text} ->
-                    _ = file:delete(Out),
-                    {error, message(Text)}
-            end
+            {Status, _} = Result = output(Port, []),
+            Status =:= 0 orelse file:delete(Out),
+            Result
     end.
 
 %% What does not work at the edge in C code that compiles (the warnings of
@@ -589,10 +606,12 @@ compile(Name, Dir, #{files := Files, flags := Flags}, Arch, Out, Dep) ->
 %%
 %%   - It calls a function that no library at the edge has. The rest of the
 %%     NIF works.
-%%   - It is for systems where a long has 64 bits.
+%%   - It is for systems where a long has 64 bits, and it does not compile
+%%     with a long of 64 bits (compile/6), or it gives one to a function of
+%%     the C library that takes 32 bits.
 note(Text) ->
     Calls = found(Text, "^warning: (\\S+) does not exist in WebAssembly"),
-    Longs = found(Text, "([^/\\\\\\s:]+:\\d+): warning: a `long' has 32 bits"),
+    Longs = longs(Text),
     Notes = [["calls functions that do not exist at the edge: ", lists:join(", ", Calls),
               ". Such a call stops there with an error"] || Calls =/= []]
         ++ [["puts a value of 64 bits into a long, which has 32 bits at the edge (", hd(Longs),
@@ -601,6 +620,12 @@ note(Text) ->
         [] -> none;
         _ -> lists:join(". It ", Notes)
     end.
+
+%% The C code puts a value of 64 bits into a long of 32 bits. The compiler
+%% can also have an error there, for example for two equal cases of a switch.
+is_long(Text) -> longs(Text) =/= [].
+
+longs(Text) -> found(Text, "([^/\\\\\\s:]+:\\d+): warning: a `long' has 32 bits").
 
 found(Text, Pattern) ->
     case re:run(Text, Pattern, [global, multiline, {capture, all_but_first, binary}]) of

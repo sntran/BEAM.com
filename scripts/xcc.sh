@@ -95,6 +95,19 @@ while read -r h; do
     rm -f "$zip/include/$h"
 done < "$root/c_src/wcc/no_headers.txt"
 cp -R "$root/c_src/wcc/include/." "$zip/include/"
+# With -mlong64, a long has 64 bits in the files of the user, and 32 bits in
+# the C library: LONG_MAX is the one of the user, and __LONG_MAX the one of
+# the headers. u_long and ulong are the names of a long of the user.
+sed -i.bak -e 's/^#define __LONG_MAX .*/#define __LONG_MAX 0x7fffffffL/' "$zip/include/bits/alltypes.h"
+sed -i.bak -e 's/^#define LONG_MAX .*/#define LONG_MAX __LONG_MAX__/' \
+    -e 's/^#define SSIZE_MAX .*/#define SSIZE_MAX __LONG_MAX/' "$zip/include/limits.h"
+sed -i.bak -e 's/^typedef unsigned long u_long, ulong;$/typedef __wcc_ulong_t u_long, ulong;/' \
+    "$zip/include/sys/types.h"
+rm "$zip/include/bits/alltypes.h.bak" "$zip/include/limits.h.bak" "$zip/include/sys/types.h.bak"
+for h in bits/alltypes.h:0x7fffffffL limits.h:__LONG_MAX__ limits.h:'SSIZE_MAX __LONG_MAX$' \
+    sys/types.h:__wcc_ulong_t; do
+    grep -q "${h#*:}" "$zip/include/${h%%:*}" || { echo "$0: no ${h#*:} in ${h%%:*}" >&2; exit 1; }
+done
 for h in erl_nif.h erl_nif_api_funcs.h erl_drv_nif.h erl_int_sizes_config.h; do
     for i in $erts; do
         [ ! -f "$i/$h" ] || cp "$i/$h" "$zip/erl/"

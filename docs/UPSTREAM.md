@@ -5093,7 +5093,7 @@ Workaround: `0001-front-end.patch` has a warning for each conversion to
 the type `long` of the source, not to `size_t`, `ssize_t`, `ptrdiff_t`,
 `intptr_t` and `uintptr_t`. `-w` does not hide it, and `-Wno-long-bits`
 does. In 12 packages of Hex that compile for the edge, only siphash gets
-it.
+it (XC16).
 
 ### XC11. A header that includes itself stops `wcc` with a signal
 
@@ -5146,6 +5146,28 @@ LLVM. `!hook` was an error.
 Workaround: `0001-front-end.patch` compares the address of a weak symbol
 with 0, and `0004-linker.patch` gives it the address 0 when no object
 defines it.
+
+### XC16. No `long` of 64 bits
+
+Code for Linux and macOS can need a `long` of 64 bits (XC10). GCC has
+`-mlong64` for such a case on MIPS, and no compiler has it for wasm32.
+
+Addition: `0001-front-end.patch`, `0003-wasm-code.patch` and
+`0005-driver.patch` have `-mlong64`. The word `long` and a literal with
+`L` have 64 bits in the files of the user, in a type of its own. They
+have 32 bits in the headers of `wcc`, of wasi-libc and of Erlang, so the C
+library is the same one. With the option:
+
+- A call of a function of a header with a `long` in its type, such as
+  `strtoul()` or `enif_make_long()`, is a call of the one for 64 bits.
+- A `long` for `...` has 32 bits, because `printf()` reads it so.
+- It is an error to use a pointer to such a `long` as a pointer to a
+  `size_t`, to a `long` of a header, or to a pointer. They have the same
+  size on a computer with 64 bits, and not here.
+
+The macro `__WCC_LONG64__` is there, and `__ILP32__` is not. The tests
+compare random programs of csmith with clang for x86_64, and SQLite with
+its result for wasm32.
 
 ## OpenSSL
 
