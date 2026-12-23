@@ -449,7 +449,7 @@ index 2efda48d77..51f599669e 100644
  
    atexit(remove_tmp_files);
 diff --git a/src/wcc/wcc.h b/src/wcc/wcc.h
-index 68e06f403f..46770e82f4 100644
+index 68e06f403f..ef7b088b95 100644
 --- a/src/wcc/wcc.h
 +++ b/src/wcc/wcc.h
 @@ -18,7 +18,7 @@ typedef struct Type Type;
@@ -461,14 +461,39 @@ index 68e06f403f..46770e82f4 100644
  #define STACK_ALIGN         (16)
  
  #define I32_SIZE  (4)  //sizeof(int32_t)
-@@ -220,9 +220,12 @@ typedef struct FuncExtra {
+@@ -113,7 +113,7 @@ static inline int get_func_type_index(const Type *type) {
+   return getsert_func_type_index(type, false);
+ }
+ 
+-void modify_ast_for_setjmp(int n);
++void modify_ast_for_setjmp(Stmt **pstmt);
+ 
+ // gen_wasm
+ extern DataStorage *curcodeds;
+@@ -215,14 +215,27 @@ TableInfo *getsert_indirect_function_table(void);
+ 
+ void write_wasm_header(FILE *ofp);
+ 
++typedef struct SetjmpInfo {
++  Expr *call;
++  struct GotoLabel *label;
++} SetjmpInfo;
++
+ typedef struct FuncExtra {
+   FuncInfo *finfo;
    DataStorage *code;
    Vector *reloc_code;  // <RelocInfo*>
-   int setjmp_count;
+-  int setjmp_count;
 +  VarInfo *dispatch_pc;  // Not NULL: the function uses the dispatch loop for goto.
++  Vector *setjmps;  // <SetjmpInfo*>, or NULL.
++  VarInfo *jmp_value, *jmp_env, *jmp_frame;  // See traverse_setjmp.c.
    size_t offset;  // from code section top (exclude section size).
  } FuncExtra;
  
++TagInfo *register_longjmp_tag(void);
++void gen_tag_index(TagInfo *ti);
++int get_label_position(const struct GotoLabel *label);
++
 +int ar_main(int argc, char *argv[]);
 +
  Expr *get_sp_var(void);

@@ -5033,6 +5033,15 @@ refuses when a call and a function have different types.
 
 Workaround: `0004-linker.patch`. Now the C library comes from `wcc` too.
 
+### XC7. `longjmp` after `if (setjmp(env)) return -1;`
+
+`wcc` put a `try` around one branch of the `if` only, so a `longjmp` from
+the code after the `if`, the usual form, was an exception that nothing
+caught. A `setjmp` in another statement was an error.
+
+Workaround: `c_src/wcc/traverse_setjmp.c`. A function with `setjmp` has the
+loop of XC5 with a `try` in it, and `longjmp` jumps to a label.
+
 ## OpenSSL
 
 Seen with OpenSSL 4.0.3, built with its assembly code by `step_openssl`

@@ -1,5 +1,5 @@
 diff --git a/src/wcc/gen_wasm.c b/src/wcc/gen_wasm.c
-index 8a213af9ea..42ab7a4267 100644
+index 8a213af9ea..dcd95978ee 100644
 --- a/src/wcc/gen_wasm.c
 +++ b/src/wcc/gen_wasm.c
 @@ -20,6 +20,8 @@ int cur_depth;
@@ -62,7 +62,7 @@ index 8a213af9ea..42ab7a4267 100644
    assert(cur_depth > goto_label->depth);
    ADD_CODE(OP_BR);
    ADD_ULEB128(cur_depth - goto_label->depth - 1);
-@@ -572,6 +589,336 @@ void gen_stmts(Vector *stmts, bool is_last) {
+@@ -572,6 +589,388 @@ void gen_stmts(Vector *stmts, bool is_last) {
    }
  }
  
@@ -97,6 +97,7 @@ index 8a213af9ea..42ab7a4267 100644
 +  Vector *switches;  // <Stmt*>  Flattened.
 +  Vector *pos;       // <int>  Position of each label, from 1.
 +  int depth;         // Of the loop.
++  int base;          // Of the blocks of the labels.
 +  int current;       // Position of the current segment.
 +} dispatch;
 +
@@ -279,7 +280,7 @@ index 8a213af9ea..42ab7a4267 100644
 +static int dispatch_depth(int label) {
 +  int pos = VOIDP2INT(dispatch.pos->data[label]);
 +  assert(pos > dispatch.current);
-+  return cur_depth - (dispatch.depth + 1 + (dispatch.pos->len - 1 - pos)) - 1;
++  return cur_depth - (dispatch.base + (dispatch.pos->len - 1 - pos)) - 1;
 +}
 +
 +static void gen_dispatch_jump(int label) {
@@ -313,6 +314,46 @@ index 8a213af9ea..42ab7a4267 100644
 +  gen_switch_dispatching(stmt, value, cases, dispatch_depth(brk));
 +}
 +
++int get_label_position(const GotoLabel *label) {
++  return VOIDP2INT(dispatch.pos->data[label->id]);
++}
++
++// longjmp to this function: take back the stack pointer, the value and the
++// label from env (see traverse_setjmp.c).
++static void gen_catch_longjmp(void) {
++  FuncExtra *extra = curfunc->extra;
++  Scope *top = curfunc->scopes->data[0];
++  uint32_t env = extra->jmp_env->local.vreg->prim.local_index;
++  ADD_CODE(OP_CATCH);
++  gen_tag_index(register_longjmp_tag());
++  ADD_CODE(OP_LOCAL_TEE);
++  ADD_ULEB128(env);
++  ADD_CODE(OP_I32_LOAD, 2, 0);
++  gen_lval(new_expr_variable(extra->jmp_frame->ident->ident, extra->jmp_frame->type, NULL, top));
++  ADD_CODE(OP_I32_NE,
++           OP_IF, WT_VOID,
++           OP_RETHROW, 1,
++           OP_END);
++  ADD_CODE(OP_LOCAL_GET);
++  ADD_ULEB128(env);
++  ADD_CODE(OP_I32_LOAD, 2, 4);
++  ADD_CODE(OP_LOCAL_SET);
++  ADD_ULEB128(extra->jmp_value->local.vreg->prim.local_index);
++  ADD_CODE(OP_LOCAL_GET);
++  ADD_ULEB128(env);
++  ADD_CODE(OP_I32_LOAD, 2, 8);
++  ADD_CODE(OP_LOCAL_SET);
++  ADD_ULEB128(extra->dispatch_pc->local.vreg->prim.local_index);
++  Expr *spvar = get_sp_var();
++  Expr *address = new_expr_bop(EX_ADD, &tySize, NULL,
++                               new_expr_variable(extra->jmp_env->ident->ident, &tySize, NULL, top),
++                               new_expr_fixlit(&tySize, NULL, 12));
++  gen_expr_stmt(new_expr_bop(EX_ASSIGN, &tyVoid, NULL, spvar,
++                             new_expr_unary(EX_DEREF, spvar->type, NULL,
++                                            new_expr_cast(ptrof(spvar->type), NULL, address))));
++  ADD_CODE(OP_BR, 1);  // The loop.
++}
++
 +static void gen_dispatch(Function *func) {
 +  Scope *bak_curscope = curscope;
 +  dispatch.items = new_vector();
@@ -342,8 +383,14 @@ index 8a213af9ea..42ab7a4267 100644
 +  VarInfo *pc = ((FuncExtra*)func->extra)->dispatch_pc;
 +  dispatch.depth = cur_depth;
 +  dispatch.current = 0;
++  bool has_setjmp = ((FuncExtra*)func->extra)->setjmps != NULL;
 +  ADD_CODE(OP_LOOP, WT_VOID);
 +  ++cur_depth;
++  if (has_setjmp) {
++    ADD_CODE(OP_TRY, WT_VOID);
++    ++cur_depth;
++  }
++  dispatch.base = cur_depth;
 +  for (int i = 0; i <= count; ++i) {
 +    ADD_CODE(OP_BLOCK, WT_VOID);
 +    ++cur_depth;
@@ -391,6 +438,11 @@ index 8a213af9ea..42ab7a4267 100644
 +  break_depth = save_break;
 +  continue_depth = save_continue;
 +  curscope = bak_curscope;
++  if (has_setjmp) {
++    gen_catch_longjmp();
++    ADD_CODE(OP_END);
++    --cur_depth;
++  }
 +  ADD_CODE(OP_END);
 +  --cur_depth;
 +  assert(cur_depth == dispatch.depth);
@@ -399,7 +451,7 @@ index 8a213af9ea..42ab7a4267 100644
  int get_funparam_index(Function *func, const Name *name) {
    const Vector *params = func->params;
    for (int i = 0, param_count = params->len; i < param_count; ++i) {
-@@ -826,6 +1173,12 @@ static inline void gen_func_body(Function *func, Expr *bpvar, Expr *lspvar) {
+@@ -826,6 +1225,12 @@ static inline void gen_func_body(Function *func, Expr *bpvar, Expr *lspvar) {
      ADD_CODE(OP_BLOCK, wt);
      cur_depth += 1;
    }
@@ -461,7 +513,7 @@ index bf1d1f4658..bd349dc653 100644
      break;
    default:  assert(!"Cast not handled"); break;
 diff --git a/src/wcc/traverse.c b/src/wcc/traverse.c
-index b3f40296b1..d1fb5ed58e 100644
+index b3f40296b1..f5f997064e 100644
 --- a/src/wcc/traverse.c
 +++ b/src/wcc/traverse.c
 @@ -549,7 +549,8 @@ static void traverse_switch(Stmt *stmt) {
@@ -583,11 +635,12 @@ index b3f40296b1..d1fb5ed58e 100644
  static void traverse_defun(Function *func) {
    VarInfo *funcvi = scope_find(global_scope, func->ident->ident, NULL);
    if (!(funcvi->storage & VS_USED) && is_function_omitted(funcvi, func->attributes))
-@@ -831,8 +916,11 @@ static void traverse_defun(Function *func) {
+@@ -831,8 +916,12 @@ static void traverse_defun(Function *func) {
  
    register_func_info(func->ident->ident, func, NULL, 0);
    curfunc = func;
-+  if (need_dispatch(func, func->body_block))
++  modify_ast_for_setjmp(&func->body_block);
++  if (extra->setjmps != NULL || need_dispatch(func, func->body_block))
 +    extra->dispatch_pc = scope_add(func->scopes->data[0], alloc_dummy_ident(), &tySize, VS_USED);
    traverse_stmt(func->body_block);
 -  traverse_gotos(func);
@@ -596,16 +649,42 @@ index b3f40296b1..d1fb5ed58e 100644
    curfunc = NULL;
  
    // Static variables are traversed through global variables.
-@@ -1186,6 +1274,22 @@ void traverse_ast(Vector *decls) {
+@@ -893,7 +982,7 @@ static bool detect_compile_unit_sp(Function *func) {
+     return true;
+   FuncExtra *extra = func->extra;
+   assert(extra != NULL);
+-  if (extra->setjmp_count > 0)
++  if (extra->setjmps != NULL)
+     return true;
+   if (finfo->lspname != NULL)
+     return true;
+@@ -1186,27 +1275,26 @@ void traverse_ast(Vector *decls) {
      traverse_decl(decl);
    }
  
+-  compile_unit_flag |= detect_compile_unit_flags(decls);
+-
+-  add_builtins(compile_unit_flag);
+-
+-  // traverse_ast_for_setjmp();
+-  for (int i = 0, len = decls->len; i < len; ++i) {
+-    Declaration *decl = decls->data[i];
+-    if (decl->kind != DCL_DEFUN)
+-      continue;
+-    Function *func = decl->defun.func;
+-    VarInfo *funcvi = scope_find(global_scope, func->ident->ident, NULL);
+-    if (!(funcvi->storage & VS_USED) && is_function_omitted(funcvi, func->attributes))
 +  // An alias is a symbol of this file, also when no code here uses it.
 +  for (int i = 0; i < global_scope->vars->len; ++i) {
 +    VarInfo *varinfo = global_scope->vars->data[i];
 +    VarInfo *target = (VarInfo*)varinfo->global.alias;
 +    if ((varinfo->storage & (VS_ENUM_MEMBER | VS_TYPEDEF)) || target == NULL)
-+      continue;
+       continue;
+-    int count = ((FuncExtra*)func->extra)->setjmp_count;
+-    if (count > 0) {
+-      curfunc = func;
+-      modify_ast_for_setjmp(count);
+-      curfunc = NULL;
 +    const Name *name = varinfo->ident->ident;
 +    if (varinfo->type->kind == TY_FUNC) {
 +      register_func_info(name, NULL, varinfo, FF_REFERRED);
@@ -613,17 +692,174 @@ index b3f40296b1..d1fb5ed58e 100644
 +    } else {
 +      if (get_gvar_info_from_name(name) == NULL)
 +        register_gvar_info(name, varinfo)->flag |= GVF_UNRESOLVED;
-+    }
-+  }
-+
-   compile_unit_flag |= detect_compile_unit_flags(decls);
+     }
+   }
  
-   add_builtins(compile_unit_flag);
++  compile_unit_flag |= detect_compile_unit_flags(decls);
++
++  add_builtins(compile_unit_flag);
++
+   assign_indirect_function_index();
+   assign_symbol_index();
+   assign_function_index(decls);
 diff --git a/src/wcc/wcc_builtin.c b/src/wcc/wcc_builtin.c
-index c93dea02c3..f3be4c9748 100644
+index c93dea02c3..ec82582fcb 100644
 --- a/src/wcc/wcc_builtin.c
 +++ b/src/wcc/wcc_builtin.c
-@@ -520,7 +520,92 @@ static void gen_builtin_wasm_memory_grow(Expr *expr, enum BuiltinFunctionPhase p
+@@ -22,7 +22,7 @@
+ 
+ extern int cur_depth;
+ 
+-static TagInfo *register_longjmp_tag(void) {
++TagInfo *register_longjmp_tag(void) {
+   static const char kTagName[] = "__c_longjmp";
+   // Exception type: (jmp_buf *env)
+   Vector *params = new_vector();
+@@ -33,19 +33,53 @@ static TagInfo *register_longjmp_tag(void) {
+   return getsert_tag(name, typeindex);
+ }
+ 
++void gen_tag_index(TagInfo *ti) {
++  FuncExtra *extra = curfunc->extra;
++  RelocInfo *ri = calloc_or_die(sizeof(*ri));
++  ri->type = R_WASM_TAG_INDEX_LEB;
++  ri->offset = extra->code->len;
++  ri->addend = 0;
++  ri->index = ti->symbol_index;
++  vec_push(extra->reloc_code, ri);
++  ADD_VARUINT32(ti->index);
++}
++
++// setjmp(env): env[0] = the address of a variable of this function, env[2] =
++// the position of the label, env[3] = the stack pointer.  The value is 0.
+ static void gen_builtin_setjmp(Expr *expr, enum BuiltinFunctionPhase phase) {
++  FuncExtra *extra = curfunc->extra;
++  SetjmpInfo *info = NULL;
++  for (int i = 0; extra->setjmps != NULL && i < extra->setjmps->len; ++i) {
++    SetjmpInfo *p = extra->setjmps->data[i];
++    if (p->call == expr)
++      info = p;
++  }
+   if (phase == BFP_TRAVERSE) {
+-    FuncExtra *extra = curfunc->extra;
+-    assert(extra != NULL);
+-    ++extra->setjmp_count;
+-
+     register_longjmp_tag();
++    if (info == NULL)
++      parse_error(PE_NOFATAL, expr->token, "setjmp in the condition of a loop or in an expression of this form is not supported");
+     return;
+   }
++  if (info == NULL)
++    return;
+ 
+-  UNUSED(expr);
+-  // Handled by traverse.
+-  assert(!"Unexpected");
++  uint32_t env = extra->jmp_env->local.vreg->prim.local_index;
++  gen_expr(expr->funcall.args->data[0], true);
++  ADD_CODE(OP_LOCAL_TEE);
++  ADD_ULEB128(env);
++  gen_lval(new_expr_variable(extra->jmp_frame->ident->ident, extra->jmp_frame->type, NULL,
++                             curfunc->scopes->data[0]));
++  ADD_CODE(OP_I32_STORE, 2, 0);
++  ADD_CODE(OP_LOCAL_GET);
++  ADD_ULEB128(env);
++  ADD_CODE(OP_I32_CONST);
++  ADD_LEB128(get_label_position(info->label));
++  ADD_CODE(OP_I32_STORE, 2, 8);
++  ADD_CODE(OP_LOCAL_GET);
++  ADD_ULEB128(env);
++  gen_expr(get_sp_var(), true);
++  ADD_CODE(OP_I32_STORE, 2, 12);
++  ADD_CODE(OP_I32_CONST, 0);
+ }
+ 
+ static void gen_builtin_longjmp(Expr *expr, enum BuiltinFunctionPhase phase) {
+@@ -99,81 +133,7 @@ static void gen_builtin_longjmp(Expr *expr, enum BuiltinFunctionPhase phase) {
+   gen_expr(env, true);
+   TagInfo *ti = register_longjmp_tag();
+   ADD_CODE(OP_THROW);
+-  FuncExtra *extra = curfunc->extra;
+-  DataStorage *code = extra->code;
+-  RelocInfo *ri = calloc_or_die(sizeof(*ri));
+-  ri->type = R_WASM_TAG_INDEX_LEB;
+-  ri->offset = code->len;
+-  ri->addend = 0;
+-  ri->index = ti->symbol_index;
+-  vec_push(extra->reloc_code, ri);
+-
+-  ADD_VARUINT32(ti->index);
+-}
+-
+-static void gen_builtin_try_catch_longjmp(Expr *expr, enum BuiltinFunctionPhase phase) {
+-  if (phase != BFP_GEN)
+-    return;
+-
+-  assert(expr->kind == EX_FUNCALL);
+-  Vector *args = expr->funcall.args;
+-  if (args->len != 3)
+-    error("__builtin_try_catch_longjmp requires 3 arguments");
+-
+-  ADD_CODE(OP_BLOCK, WT_VOID); {
+-    ADD_CODE(OP_LOOP, WT_VOID); {
+-      cur_depth += 3;
+-      ADD_CODE(OP_TRY, WT_VOID); {
+-        Expr *try_block_expr = args->data[2];
+-        assert(try_block_expr->kind == EX_BLOCK);
+-        gen_stmt(try_block_expr->block, false);
+-        ADD_CODE(OP_BR, 2);
+-      }
+-      ADD_CODE(OP_CATCH); {
+-        TagInfo *ti = register_longjmp_tag();
+-        FuncExtra *extra = curfunc->extra;
+-        DataStorage *code = extra->code;
+-        RelocInfo *ri = calloc_or_die(sizeof(*ri));
+-        ri->type = R_WASM_TAG_INDEX_LEB;
+-        ri->offset = code->len;
+-        ri->addend = 0;
+-        ri->index = ti->symbol_index;
+-        vec_push(extra->reloc_code, ri);
+-
+-        ADD_VARUINT32(ti->index);
+-
+-        // Assume env has no side effect.
+-        Expr *env = args->data[0];
+-        gen_expr(env, true);
+-        ADD_CODE(OP_I32_NE,
+-                 OP_IF, WT_VOID,
+-                 OP_RETHROW, 1,
+-                 OP_END);
+-        Expr *var = args->data[1];
+-        assert(var != NULL && var->kind == EX_VAR);
+-
+-        const VarInfo *varinfo = scope_find(var->var.scope, var->var.name, NULL);
+-        if (!(varinfo->storage & VS_REF_TAKEN) && !is_global_datasec_var(varinfo, var->var.scope)) {
+-          gen_expr(env, true);
+-          ADD_CODE(OP_I32_LOAD, 2, 4);
+-          gen_set_to_var(var);
+-        } else {
+-          gen_lval(var);
+-          gen_expr(env, true);
+-          ADD_CODE(OP_I32_LOAD, 2, 4);
+-          gen_store(var->type);
+-        }
+-
+-        // Restore stack pointer: sp = *env;
+-        const Token *token = expr->token;
+-        Expr *spvar = get_sp_var();
+-        gen_expr(new_expr_bop(EX_ASSIGN, &tyVoid, token, spvar,
+-                              new_expr_unary(EX_DEREF, spvar->type, token, env)), false);
+-      } ADD_CODE(OP_END);
+-      ADD_CODE(OP_BR, 0);  // loop.
+-      cur_depth -= 3;
+-    } ADD_CODE(OP_END);
+-  } ADD_CODE(OP_END);
++  gen_tag_index(ti);
+ }
+ 
+ static Expr *proc_builtin_expect(const Token *ident) {
+@@ -520,7 +480,92 @@ static void gen_builtin_wasm_memory_grow(Expr *expr, enum BuiltinFunctionPhase p
    }
  }
  
@@ -716,3 +952,18 @@ index c93dea02c3..f3be4c9748 100644
    static BuiltinExprProc p_function_name = &proc_builtin_function_name;
    add_builtin_expr_ident("__FUNCTION__", &p_function_name);
    add_builtin_expr_ident("__func__", &p_function_name);
+@@ -646,14 +691,4 @@ void install_builtins(void) {
+     Type *type = new_func_type(rettype, params, false);
+     add_builtin_function("__builtin_longjmp", type, &p_longjmp, true);
+   }
+-  {
+-    static BuiltinFunctionProc p_try_catch_longjmp = &gen_builtin_try_catch_longjmp;
+-    Type *rettype = &tyInt;
+-    Vector *params = new_vector();
+-    vec_push(params, &tyVoidPtr);  // jmpbuf
+-    vec_push(params, &tyInt);      // r
+-    vec_push(params, &tyVoid);     // try_block_expr
+-    Type *type = new_func_type(rettype, params, false);
+-    add_builtin_function("__builtin_try_catch_longjmp", type, &p_try_catch_longjmp, true);
+-  }
+ }

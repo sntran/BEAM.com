@@ -1536,7 +1536,7 @@ index bc04d0ec6c..d3d1246a37 100644
  Expr *parse_const_fixnum(void);
  Expr *parse_assign(void);
 diff --git a/src/cc/frontend/parser_expr.c b/src/cc/frontend/parser_expr.c
-index 660a75ceb9..0accbb4035 100644
+index 660a75ceb9..ca4b8b28e0 100644
 --- a/src/cc/frontend/parser_expr.c
 +++ b/src/cc/frontend/parser_expr.c
 @@ -259,7 +259,7 @@ static Expr *literal(Token *tok) {
@@ -1548,7 +1548,19 @@ index 660a75ceb9..0accbb4035 100644
          assert(long_count < (int)ARRAY_SIZE(kCharTable));
          fx = kCharTable[long_count];
  #else
-@@ -802,7 +802,7 @@ Expr *parse_assign(void) {
+@@ -634,6 +634,11 @@ static Expr *funcall(Expr *func, Token *tok) {
+   for (int i = 0; i < args->len; ++i)
+     args->data[i] = used_as_value(args->data[i]);
+ 
++  // A function with a label or with setjmp is not inlined.
++  if (func->kind == EX_VAR && curfunc != NULL && curfunc->label_table == NULL &&
++      equal_name(func->var.name, alloc_cname("__builtin_setjmp")))
++    curfunc->label_table = alloc_table();
++
+   check_funcall_args(func, args, curscope);
+   Type *functype = get_callee_type(func->type);
+   if (functype == NULL) {
+@@ -802,7 +807,7 @@ Expr *parse_assign(void) {
  
  Expr *parse_const_fixnum(void) {
    parsing_stmt = false;

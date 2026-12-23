@@ -24,6 +24,9 @@ main(_) ->
                                {2, "structures", 1101233164}, {3, "macros", 3370438207},
                                {4, "functions", 1734202557},
                                {5, "builtin functions", 2273979450}]],
+    %% The WebAssembly in the native beam.com has no exceptions.
+    [check("setjmp", [70, 0, -1, 603, 178, 102, 42, 1000] =:= jump_nif:run())
+     || lists:prefix(Cpu, erlang:system_info(system_architecture))],
     Me = self(),
     [spawn_link(fun() -> [5.0 = point_nif:length(point_nif:new(3.0, 4.0)) || _ <- lists:seq(1, 2000)],
                          Me ! done end) || _ <- lists:seq(1, 50)],

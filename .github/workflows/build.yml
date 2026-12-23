@@ -342,7 +342,7 @@ jobs:
             fi
             unzip -l "build/$name.com" > build/c_code.out
             case $name in
-              c_src_check) libs="point_nif lang_nif jiffy b64fast" ;;
+              c_src_check) libs="point_nif lang_nif jump_nif jiffy b64fast" ;;
               *) libs="greet_nif brotli lz4 cmark sha3" ;;
             esac
             for lib in $libs; do
@@ -784,7 +784,7 @@ jobs:
           sh bin/beam.com tests/programs/c_src_check --main c_src_check -o c_src_check.com
           sh ./c_src_check.com | grep '^c_src_check: ok$'
           node tests/host/boot_app_com.mjs "$RUNNER_TEMP/wasm32" c_src_check.com --expect 'c_src_check: ok'
-          sh bin/beam.com --nif-modules c_src_check.com "$RUNNER_TEMP/c_nifs" < /dev/null | grep -q '(4 NIF libraries'
+          sh bin/beam.com --nif-modules c_src_check.com "$RUNNER_TEMP/c_nifs" < /dev/null | grep -q '(5 NIF libraries'
           sh bin/beam.com tests/programs/c_make_check -o c_make_check.com --target wasm32
           node tests/host/boot_app_com.mjs "$RUNNER_TEMP/wasm32" c_make_check.com --expect 'c_make_check: ok'
 

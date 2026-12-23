@@ -405,9 +405,10 @@ of the project stops the build, and for a dep it is a warning.
 
 The compiler knows C11 and most extensions of GCC. It has no `asm`, no
 vector types, no `__int128`, no computed `goto`, and `long double` is a
-`double`. The C library is wasi-libc. `setjmp()` works in an `if` or in an
-assignment. A call with other argument types than the function has is an
-error at the link, because the engine would refuse the library.
+`double`. The C library is wasi-libc. `setjmp()` uses the exceptions of
+WebAssembly, and it does not work in the condition of a loop. A call with
+other argument types than the function has is an error at the link, because
+the engine would refuse the library.
 
 The compiler does not optimize much, but the engine does. Measured in
 Node.js against `clang -O2`: the same time for jiffy and b64fast, 1.8
