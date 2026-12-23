@@ -104,6 +104,7 @@ project").
 |---|---|---|---|
 | `0001-wchar-arm64.patch` | `include/tccdefs.h` | `wchar_t` of Linux for arm64 is an unsigned int. | T1 |
 | `0002-prfm-arm64.patch` | `arm64-asm.c`, `arm64-tok.h` | The instruction `prfm` in `__asm__` is a hint and gives a `nop`. | T2 |
+| `0003-sync-builtins.patch` | `include/tccdefs.h`, `include/stdatomic.h` | The functions `__sync_*` and `__atomic_*_n` of GCC, with no header. | T4 |
 
 ## xcc (`patches/xcc/`)
 

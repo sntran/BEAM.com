@@ -1,0 +1,82 @@
+The builtin functions __atomic_*_n and __sync_* of GCC
+
+GCC has them with no header, and packages such as cache_tab call them.
+TinyCC had __atomic_load_n, __atomic_store_n and
+__atomic_compare_exchange_n in stdatomic.h only, and not the others.
+
+--- a/include/stdatomic.h
++++ b/include/stdatomic.h
+@@ -84,9 +84,6 @@
+ #define atomic_init(object, desired)                                      \
+     atomic_store_explicit(object, desired, __ATOMIC_RELAXED)
+ 
+-#define __atomic_store_n(ptr, val, order)                                 \
+-    ({ __typeof__ ((void)0, *(ptr)) __val = (val);                      \
+-       __atomic_store((ptr), &__val, (order)); })
+ #define atomic_store_explicit(object, desired, order)                     \
+     ({ __typeof__ (object) ptr = (object);                                \
+        __typeof__ (*ptr) tmp = (desired);                                 \
+@@ -95,10 +92,6 @@
+ #define atomic_store(object, desired)                                     \
+      atomic_store_explicit (object, desired, __ATOMIC_SEQ_CST)
+ 
+-#define __atomic_load_n(ptr, order)                                       \
+-    ({ typeof(*(ptr)) __val;                                              \
+-       __atomic_load((ptr), &__val, (order));                             \
+-       __val; })
+ #define atomic_load_explicit(object, order)                               \
+     ({ __typeof__ (object) ptr = (object);                                \
+        __typeof__ ((void)0,*ptr) tmp;                                             \
+@@ -116,10 +109,6 @@
+     })
+ #define atomic_exchange(object, desired)                                  \
+   atomic_exchange_explicit (object, desired, __ATOMIC_SEQ_CST)
+-#define __atomic_compare_exchange_n(ptr, expected, desired, weak, success, failure) \
+-    ({ typeof(*(ptr)) __desired = (desired);                              \
+-       __atomic_compare_exchange((ptr), (expected), &__desired,          \
+-         (weak), (success), (failure)); })
+ #define atomic_compare_exchange_strong_explicit(object, expected, desired, success, failure) \
+     ({ __typeof__ (object) ptr = (object);                                \
+        __typeof__ (*ptr) tmp = desired;                                   \
+--- a/include/tccdefs.h
++++ b/include/tccdefs.h
+@@ -338,4 +338,39 @@
+     __BUILTIN_EXTERN(parity, unsigned)
+     #undef __BUILTIN_EXTERN
+ 
++    /* The builtin functions of GCC with a value for each object, and the
++       older ones. The order 5 is __ATOMIC_SEQ_CST. */
++    #define __ATOMIC_RELAXED 0
++    #define __ATOMIC_CONSUME 1
++    #define __ATOMIC_ACQUIRE 2
++    #define __ATOMIC_RELEASE 3
++    #define __ATOMIC_ACQ_REL 4
++    #define __ATOMIC_SEQ_CST 5
++    #define __atomic_load_n(p, m) \
++        ({ __typeof__((void)0, *(p)) __a_v; __atomic_load(p, &__a_v, m); __a_v; })
++    #define __atomic_store_n(p, v, m) \
++        ({ __typeof__((void)0, *(p)) __a_n = (v); __atomic_store(p, &__a_n, m); })
++    #define __atomic_exchange_n(p, v, m) \
++        ({ __typeof__((void)0, *(p)) __a_n = (v), __a_v; __atomic_exchange(p, &__a_n, &__a_v, m); __a_v; })
++    #define __atomic_compare_exchange_n(p, e, v, w, s, f) \
++        ({ __typeof__((void)0, *(p)) __a_n = (v); __atomic_compare_exchange(p, e, &__a_n, w, s, f); })
++    #define __sync_fetch_and_add(p, v, ...) __atomic_fetch_add(p, v, 5)
++    #define __sync_fetch_and_sub(p, v, ...) __atomic_fetch_sub(p, v, 5)
++    #define __sync_fetch_and_or(p, v, ...) __atomic_fetch_or(p, v, 5)
++    #define __sync_fetch_and_and(p, v, ...) __atomic_fetch_and(p, v, 5)
++    #define __sync_fetch_and_xor(p, v, ...) __atomic_fetch_xor(p, v, 5)
++    #define __sync_add_and_fetch(p, v, ...) __atomic_add_fetch(p, v, 5)
++    #define __sync_sub_and_fetch(p, v, ...) __atomic_sub_fetch(p, v, 5)
++    #define __sync_or_and_fetch(p, v, ...) __atomic_or_fetch(p, v, 5)
++    #define __sync_and_and_fetch(p, v, ...) __atomic_and_fetch(p, v, 5)
++    #define __sync_xor_and_fetch(p, v, ...) __atomic_xor_fetch(p, v, 5)
++    #define __sync_bool_compare_and_swap(p, o, v, ...) \
++        ({ __typeof__((void)0, *(p)) __a_o = (o); __atomic_compare_exchange_n(p, &__a_o, v, 0, 5, 5); })
++    #define __sync_val_compare_and_swap(p, o, v, ...) \
++        ({ __typeof__((void)0, *(p)) __a_o = (o); __atomic_compare_exchange_n(p, &__a_o, v, 0, 5, 5); __a_o; })
++    #define __sync_lock_test_and_set(p, v, ...) __atomic_exchange_n(p, v, 5)
++    #define __sync_lock_release(p, ...) __atomic_store_n(p, 0, 5)
++    void __sync_fence(int) __asm__("atomic_thread_fence");
++    #define __sync_synchronize() __sync_fence(5)
++
+     #endif /* ndef __TCC_PP__ */

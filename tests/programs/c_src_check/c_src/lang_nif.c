@@ -267,9 +267,34 @@ static void functions_(void)
     out((int)strtol("-0x1f", NULL, 16)), out((int)(strtod("2.5e3", NULL) * 2)), out((int)strlen(strstr("one two", "tw")));
 }
 
+/* The builtin functions of GCC, with no header. */
+static void builtins(void)
+{
+    volatile int i = 5;
+    unsigned char c = 3;
+    unsigned short s = 9;
+    long long l = 7;
+    int e = 7, o;
+    const char *p = "a", *q = "b";
+    out(__atomic_add_fetch(&i, 2, __ATOMIC_SEQ_CST)), out(i);
+    out(__sync_fetch_and_sub(&c, 1)), out(c), out(__sync_add_and_fetch(&s, 5)), out(s);
+    out((int)__atomic_exchange_n(&l, 9, __ATOMIC_ACQUIRE)), out((int)l);
+    out(__atomic_compare_exchange_n(&i, &e, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)), out(i);
+    out(__sync_bool_compare_and_swap(&i, 2, 8)), out(i), out(__sync_bool_compare_and_swap(&i, 1, 8)), out(i);
+    out(__sync_val_compare_and_swap(&i, 8, 11)), out(i), out(__sync_val_compare_and_swap(&i, 8, 12)), out(i);
+    text(__sync_lock_test_and_set(&p, q)), text(__atomic_load_n(&p, __ATOMIC_ACQUIRE));
+    o = __sync_lock_test_and_set(&i, 1);
+    __sync_lock_release(&i);
+    __sync_synchronize();
+    __atomic_store_n(&s, 77, __ATOMIC_RELEASE);
+    out(o), out(i), out(s), out(__sync_fetch_and_or(&s, 0x100)), out(__sync_and_and_fetch(&s, 0xf0f)), out(s);
+    out(__builtin_clz(1000)), out(__builtin_ctz(1000)), out(__builtin_popcount(1000)), out(__builtin_ffs(1000));
+    out(__builtin_clzll(1)), out(__builtin_expect(o, 11)), out((int)__builtin_strlen("four"));
+}
+
 static ERL_NIF_TERM run(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {
-    static void (*const groups[])(void) = {labels, numbers, structs, macros, functions_};
+    static void (*const groups[])(void) = {labels, numbers, structs, macros, functions_, builtins};
     unsigned n;
     if (argc != 1 || !enif_get_uint(env, argv[0], &n) || n >= sizeof(groups) / sizeof(groups[0]))
         return enif_make_badarg(env);

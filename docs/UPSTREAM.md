@@ -4965,6 +4965,16 @@ them, and the precompiled libraries of GCC do not, so the loader of
 `beam.com` did not have them. `c_src/tcc/small.c` puts them into
 `libtcc1.a`.
 
+### T4. `__sync_add_and_fetch` and `__atomic_exchange_n` are not there
+
+GCC and Clang have the functions `__sync_*` and `__atomic_*_n` with no
+header. TinyCC has the functions without `_n`, which take pointers, and
+three of the others in `stdatomic.h`. The package cache_tab calls
+`__sync_add_and_fetch`.
+
+Workaround: `patches/tinycc/0003-sync-builtins.patch` defines them in
+`include/tccdefs.h`.
+
 ## xcc
 
 The C compiler that makes WebAssembly for the edge (`scripts/xcc.sh`):

@@ -22,7 +22,8 @@ main(_) ->
     [check("the C language: " ++ Group, Number =:= lang_nif:run(N))
      || {N, Group, Number} <- [{0, "goto and switch", 758248305}, {1, "numbers", 1707273696},
                                {2, "structures", 1101233164}, {3, "macros", 3370438207},
-                               {4, "functions", 1734202557}]],
+                               {4, "functions", 1734202557},
+                               {5, "builtin functions", 2273979450}]],
     Me = self(),
     [spawn_link(fun() -> [5.0 = point_nif:length(point_nif:new(3.0, 4.0)) || _ <- lists:seq(1, 2000)],
                          Me ! done end) || _ <- lists:seq(1, 50)],
