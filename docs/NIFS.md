@@ -388,11 +388,20 @@ In a Makefile, `cc` and `ar` are then the ones of `wcc`, and `uname -m`
 gives `wasm32`. The macro `__wasm32__` tells the code which CPU it has:
 `long`, `size_t` and a pointer have 32 bits.
 
-The edge has no threads, no processes, no sockets and no signals, so some
-C code can only run on a computer. Then the program of `-o` has no
-library for the edge, with a warning that names the first error, and the
-native part stays as it is. For `--target wasm32`, an error in the C code
-of the project stops the build, and for a dep it is a warning.
+Erlang processes, `gen_tcp` and `ssl` work at the edge, because the
+runtime of `beam.com` makes them with the functions of the host
+([`WORKERS.md`](WORKERS.md)). C code does not get these functions. It asks
+an operating system, and at the edge it has only WASI, which cannot start
+a thread or a program and cannot open a connection:
+
+- `fork()`, `socket()` and `connect()` do not exist, so such code does not
+  compile. Then the program of `-o` has no library for the edge, with a
+  warning that names the first error, and the native part stays as it is.
+  For `--target wasm32`, an error in the C code of the project stops the
+  build, and for a dep it is a warning.
+- `pthread_create()` compiles and gives the error `ENOTSUP` when the code
+  calls it. `enif_thread_create()` also fails.
+- `signal()` compiles, and no signal comes from outside the library.
 
 `beam.com` does not compile the C code for the edge when:
 
