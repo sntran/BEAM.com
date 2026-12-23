@@ -279,6 +279,9 @@ static int vla(int n)
     return s;
 }
 static int by(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+/* No file defines the first one, so its address is 0. */
+extern int nowhere(int) __attribute__((weak));
+__attribute__((weak)) int somewhere(int n) { return n * 3; }
 static void functions_(void)
 {
     static int calls;
@@ -294,6 +297,7 @@ static void functions_(void)
              'z', "abcdef");
     text(buf);
     out((int)strtol("-0x1f", NULL, 16)), out((int)(strtod("2.5e3", NULL) * 2)), out((int)strlen(strstr("one two", "tw")));
+    out(nowhere ? nowhere(1) : 2), out(!nowhere), out(nowhere == NULL), out(somewhere ? somewhere(4) : 5);
 }
 
 /* The builtin functions of GCC, with no header. */

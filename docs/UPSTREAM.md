@@ -5133,8 +5133,19 @@ functions and the imports of WASI that nothing uses.
 Workaround: `0004-linker.patch` marks what the exports and the
 constructors reach, over the relocations, and leaves out the other
 functions and data. A symbol of LLVM with the flag "exported" or "no
-strip" stays. The libraries of 12 packages
-of Hex are 6 to 43 % smaller. `-Wl,--no-gc-sections` turns it off.
+strip" stays. The libraries of 12 packages of Hex are 6 to 43 % smaller.
+`-Wl,--no-gc-sections` turns it off.
+
+### XC15. A weak function that no object defines
+
+`if (hook) hook();` with a weak `hook` calls the function only when an
+object defines it. `wcc` took each function for one that exists, so the
+code called it, and the linker stopped at such a symbol of an object of
+LLVM. `!hook` was an error.
+
+Workaround: `0001-front-end.patch` compares the address of a weak symbol
+with 0, and `0004-linker.patch` gives it the address 0 when no object
+defines it.
 
 ## OpenSSL
 

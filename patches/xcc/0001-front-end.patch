@@ -225,7 +225,7 @@ index d70daab497..91db28692b 100644
        ++count;
        offset += type_size(member->type);
 diff --git a/src/cc/frontend/expr.c b/src/cc/frontend/expr.c
-index 2a06db0892..e455d66075 100644
+index 2a06db0892..22248e8f57 100644
 --- a/src/cc/frontend/expr.c
 +++ b/src/cc/frontend/expr.c
 @@ -4,6 +4,7 @@
@@ -808,7 +808,34 @@ index 2a06db0892..e455d66075 100644
        }
      }
    }
-@@ -1346,18 +1173,8 @@ static Expr *calc_assign_with(const Token *tok, Expr *lhs, Expr *rhs) {
+@@ -1275,6 +1102,13 @@ Expr *make_expr_cmp(enum ExprKind kind, const Token *tok, Expr *lhs, Expr *rhs)
+   return new_expr_bop(kind, &tyBool, tok, lhs, rhs);
+ }
+ 
++static bool is_weak_var(const Expr *expr) {
++  if (expr->kind != EX_VAR)
++    return false;
++  const VarInfo *varinfo = scope_find(expr->var.scope, expr->var.name, NULL);
++  return varinfo != NULL && varinfo->storage & VS_WEAK;
++}
++
+ Expr *make_cond(Expr *expr) {
+   switch (expr->kind) {
+   case EX_FIXNUM:
+@@ -1307,6 +1141,12 @@ Expr *make_cond(Expr *expr) {
+     switch (expr->type->kind) {
+     case TY_ARRAY:
+     case TY_FUNC:
++      if (is_weak_var(expr)) {
++        // Its address is 0 when no object defines it.
++        expr = make_expr_cmp(EX_NE, expr->token, make_refer(expr->token, expr),
++                             new_expr_fixlit(&tyInt, expr->token, 0));
++        break;
++      }
+       expr = new_expr_fixlit(&tyBool, expr->token, true);
+       break;
+     default:
+@@ -1346,18 +1186,8 @@ static Expr *calc_assign_with(const Token *tok, Expr *lhs, Expr *rhs) {
    case EX_ADD: case EX_SUB:
    case EX_MUL: case EX_DIV:
    case EX_MOD: case EX_BITAND: case EX_BITOR: case EX_BITXOR:
@@ -1658,7 +1685,7 @@ index bc04d0ec6c..d3d1246a37 100644
  Expr *parse_const_fixnum(void);
  Expr *parse_assign(void);
 diff --git a/src/cc/frontend/parser_expr.c b/src/cc/frontend/parser_expr.c
-index 660a75ceb9..da2f234540 100644
+index 660a75ceb9..a285ffe29a 100644
 --- a/src/cc/frontend/parser_expr.c
 +++ b/src/cc/frontend/parser_expr.c
 @@ -259,7 +259,7 @@ static Expr *literal(Token *tok) {
@@ -1670,7 +1697,16 @@ index 660a75ceb9..da2f234540 100644
          assert(long_count < (int)ARRAY_SIZE(kCharTable));
          fx = kCharTable[long_count];
  #else
-@@ -621,6 +621,7 @@ static Expr *lparen(Token *tok) {
+@@ -386,6 +386,8 @@ static Expr *unary(Token *tok) {
+       return new_expr_unary(kind + (EX_POS - TK_ADD), type, tok, expr);
+     }
+   case TK_NOT:
++    if (expr->type->kind == TY_FUNC)
++      expr = make_refer(tok, expr);
+     if (!is_number(expr->type) && !ptr_or_array(expr->type)) {
+       parse_error(PE_NOFATAL, tok, "cannot apply `!' except number or pointer types");
+       return new_expr_fixlit(&tyBool, tok, false);
+@@ -621,6 +623,7 @@ static Expr *lparen(Token *tok) {
  
    if (type->kind != TY_VOID && is_const(sub))
      return make_cast(type, token, sub, true);
@@ -1678,7 +1714,7 @@ index 660a75ceb9..da2f234540 100644
    if (is_fixnum(type) && type->fixnum.kind == FX_BOOL)
      return make_cond(sub);
    return sub->type->kind != TY_VOID ? new_expr_cast(type, token, sub) : sub;
-@@ -634,6 +635,11 @@ static Expr *funcall(Expr *func, Token *tok) {
+@@ -634,6 +637,11 @@ static Expr *funcall(Expr *func, Token *tok) {
    for (int i = 0; i < args->len; ++i)
      args->data[i] = used_as_value(args->data[i]);
  
@@ -1690,7 +1726,7 @@ index 660a75ceb9..da2f234540 100644
    check_funcall_args(func, args, curscope);
    Type *functype = get_callee_type(func->type);
    if (functype == NULL) {
-@@ -802,7 +808,7 @@ Expr *parse_assign(void) {
+@@ -802,7 +810,7 @@ Expr *parse_assign(void) {
  
  Expr *parse_const_fixnum(void) {
    parsing_stmt = false;
