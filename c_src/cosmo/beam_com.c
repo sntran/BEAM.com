@@ -290,8 +290,9 @@ int __wrap_chown(const char *path, uid_t owner, gid_t group)
     return -1;
 }
 
-/* memchr() and strncpy() that read no byte past their buffer (UPSTREAM.md
- * C33 and C34). tests/cosmo/libc_edges.c tests the same file. */
+/* memchr() and strncpy() that read no byte past their buffer, and the
+ * command line of a process of Windows (UPSTREAM.md C33, C34 and C86).
+ * tests/cosmo/libc_edges.c tests the same file. */
 #include "beam_com_libc.h"
 #include "beam_com_net.h"
 #include "beam_com_seatbelt.h"

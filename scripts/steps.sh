@@ -238,9 +238,9 @@ CXX=${CXX:-${CC%cc}c++}
 JIT=${JIT:-1}
 if [ "$JIT" = 1 ]; then FLAVOR=jit; else FLAVOR=emu; fi
 # The functions of the libc that the emulator takes from
-# c_src/cosmo/beam_com_libc.h (docs/UPSTREAM.md C33 and C34). The link of
+# c_src/cosmo/beam_com_libc.h (docs/UPSTREAM.md C33, C34 and C86). The link of
 # the emulator and the check of step_test use the same list.
-LIBC_WRAPS="-Wl,--wrap=memchr -Wl,--wrap=strncpy"
+LIBC_WRAPS="-Wl,--wrap=memchr -Wl,--wrap=strncpy -Wl,--wrap=mkntcmdline"
 # The calls that the host list of --allow-net checks (only the link of
 # the emulator; see c_src/cosmo/beam_com_net.c).
 NET_WRAPS="-Wl,--wrap=connect -Wl,--wrap=bind -Wl,--wrap=sendto -Wl,--wrap=sendmsg -Wl,--wrap=socket"
@@ -2531,6 +2531,7 @@ step_test() {
         "$BUILD/libc_edges_wrap.com" | tee "$BUILD/test.out"
         grep -q '^results: ok$' "$BUILD/test.out"
         grep -q '^functions with a fault: 0$' "$BUILD/test.out"
+        grep -q '^command line: 0 of 5467 arguments wrong$' "$BUILD/test.out"
         # The parts of the host list of --allow-net that need no network
         # (c_src/cosmo/beam_com_net.c): tests/run.sh has the rest.
         log "Checking the host list of --allow-net"

@@ -38,6 +38,12 @@
 %%   script ok
 %%   nouse_stdio fd ping
 %%
+%% Then the arguments that a port program gets, with quotes and
+%% backslashes. On Windows, a process has one command line for all of them
+%% (docs/UPSTREAM.md, C86):
+%%
+%%   arguments true
+%%
 %% On Windows, the spawn driver starts the port programs itself, with
 %% posix_spawn() (docs/UPSTREAM.md, C16).
 -module(peer_check).
@@ -55,6 +61,7 @@ main(_) ->
     find_executable(),
     script(Exe),
     nouse_stdio(Exe),
+    arguments(Exe),
     ok.
 
 %% The own file in erl mode as a port program: it evaluates CODE.
@@ -73,6 +80,17 @@ port_output(Port, Acc, What) ->
             io:format("~s: no end in 60 s~n", [What]),
             erlang:halt(1)
     end.
+
+%% The own file in erl mode gives its arguments back.
+arguments(Exe) ->
+    Args = ["-DV=\\\"1.0\\\"", "a\\\"b c\\\"", "\\\\\"", "\"a\" b", "c:\\d e\\", "caf\x{e9}", "", "end"],
+    Code = "io:format(\"~w.~n\", [init:get_plain_arguments()]), halt().",
+    Port = open_port({spawn_executable, Exe},
+                     [binary, exit_status, {env, [{"BEAM_COM_ERL", "1"}]},
+                      {args, ["-noshell", "-eval", Code, "-extra" | Args]}]),
+    {ok, Tokens, _} = erl_scan:string(binary_to_list(port_output(Port, [], "arguments"))),
+    {ok, Got} = erl_parse:parse_term(Tokens),
+    io:format("arguments ~tp~n", [Got =:= Args orelse Got]).
 
 %% On Windows: findstr.exe, a native program that waits in reads of 4 KiB
 %% or more, so the free space of the write end of its pipe is 0. It gets

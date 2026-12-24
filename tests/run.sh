@@ -634,7 +634,7 @@ if [ -d examples ]; then
         tests/programs/peer_check.erl -o "$dir/peer_check.b.com"
     if [ -f "$dir/peer_check.b.com" ]; then
         peer_line='release [0-9][0-9]*, sum 6, own code true, error boom, bytes 1000000, sent 1000000'
-        check peer_check.b.com "^peer standard_io: $peer_line\$@@^peer tcp: $peer_line\$@@^exit status 3\$@@^cmd hello\$@@^slow reader 200000\$@@^halt reader 4097\$@@^closed listen socket refused\$@@^find executable true\$@@^script ok\$@@^nouse_stdio fd ping\$"
+        check peer_check.b.com "^peer standard_io: $peer_line\$@@^peer tcp: $peer_line\$@@^exit status 3\$@@^cmd hello\$@@^slow reader 200000\$@@^halt reader 4097\$@@^closed listen socket refused\$@@^find executable true\$@@^script ok\$@@^nouse_stdio fd ping\$@@^arguments true\$"
     fi
     # beam_com_fd (c_src/fd/beam_com_fd.c): the descriptor of a listener
     # over a Unix socket, with the native control message of each system.
