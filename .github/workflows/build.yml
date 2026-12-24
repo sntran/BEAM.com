@@ -810,7 +810,7 @@ jobs:
           sh bin/beam.com tests/programs/c_src_check --main c_src_check -o c_src_check.com
           sh ./c_src_check.com | grep '^c_src_check: ok$'
           node tests/host/boot_app_com.mjs "$RUNNER_TEMP/wasm32" c_src_check.com --expect 'c_src_check: ok'
-          sh bin/beam.com --nif-modules c_src_check.com "$RUNNER_TEMP/c_nifs" < /dev/null | grep -q '(6 NIF libraries'
+          sh bin/beam.com --nif-modules c_src_check.com "$RUNNER_TEMP/c_nifs" < /dev/null | grep -q '(7 NIF libraries'
           sh bin/beam.com tests/programs/c_make_check -o c_make_check.com --target wasm32
           node tests/host/boot_app_com.mjs "$RUNNER_TEMP/wasm32" c_make_check.com --expect 'c_make_check: ok'
 
