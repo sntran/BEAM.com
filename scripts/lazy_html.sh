@@ -41,7 +41,7 @@ sha256() {
 # $work/NAME (the contents.tar.gz of the tarball of hex.pm).
 hex_package() {
     tar=$work/$1-$2.tar
-    [ -f "$tar" ] || curl -fsSL -o "$tar" "https://repo.hex.pm/tarballs/$1-$2.tar"
+    [ -f "$tar" ] || curl -fsSL --retry 3 --retry-all-errors -o "$tar" "https://repo.hex.pm/tarballs/$1-$2.tar"
     got=$(sha256 "$tar")
     if [ "$got" != "$3" ]; then
         echo "$0: $tar: SHA-256 $got, not $3" >&2
