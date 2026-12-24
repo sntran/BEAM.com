@@ -60,6 +60,21 @@ llvm() {
     mv "$work/source.tmp" "$work/$name"
     rm -f "${work:?}/$file.tar.xz"
 }
+# The zstd of the files, from its source: another version of zstd writes
+# other bytes.
+if [ ! -x "$work/zstd/programs/zstd" ]; then
+    curl -fsSL --retry 3 --retry-all-errors --max-time 300 -o "$work/zstd.tar.gz" \
+        "https://github.com/facebook/zstd/releases/download/v$ZSTD_VERSION/zstd-$ZSTD_VERSION.tar.gz"
+    got=$(sha256sum "$work/zstd.tar.gz" | cut -d' ' -f1)
+    [ "$got" = "$ZSTD_SHA256" ] || { echo "$0: bad SHA-256 of zstd-$ZSTD_VERSION.tar.gz: $got" >&2; exit 1; }
+    rm -rf "${work:?}/zstd"
+    mkdir "$work/zstd"
+    tar -xzf "$work/zstd.tar.gz" -C "$work/zstd" --strip-components=1
+    make -s -j "$jobs" -C "$work/zstd/programs" zstd-release CC=cc \
+        HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0 ZSTD_LEGACY_SUPPORT=0
+    rm -f "${work:?}/zstd.tar.gz"
+fi
+
 llvm libcxx "$LIBCXX_SHA256" include src vendor LICENSE.TXT
 llvm libcxxabi "$LIBCXXABI_SHA256" include src LICENSE.TXT
 llvm compiler-rt "$COMPILER_RT_SHA256" lib/builtins LICENSE.TXT
@@ -162,7 +177,7 @@ objects() {
         "$work/compiler-rt/lib/builtins/cpu_model/x86.c"; do
         case $f in
             # Not for a NIF, or for another system.
-            */apple_versioning.c | */os_version_check.c | */atomic*.c | */crt*.c | */eprintf.c | \
+            */apple_versioning.c | */os_version_check.c | */atomic_*.c | */crt*.c | */eprintf.c | \
                 */enable_execute_stack.c | */trampoline_setup.c | */clear_cache.c) continue ;;
             */cpu_model/x86_64.c) continue ;;
             # The long double of 80 bits.
@@ -206,9 +221,14 @@ for arch in x86_64 aarch64; do
         -C "$tree" -cf "$work/cxx-$arch.tar" bin etc include lib licenses
 done
 for arch in x86_64 aarch64; do
-    zstd -q -f -19 --long=27 -T1 "$work/cxx-$arch.tar" -o "$out/cxx-$CXX_VERSION-$arch.tar.zst" &
+    "$work/zstd/programs/zstd" -q -f -19 --long=27 -T1 "$work/cxx-$arch.tar" -o "$out/cxx-$CXX_VERSION-$arch.tar.zst" &
 done
 wait
+# The contents, to find a difference between two computers.
+(cd "$tree" && for d in bin etc include/* lib/* licenses; do
+    echo "# $(find "$d" -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16) $d"
+done)
+(cd "$work" && sha256sum cxx-x86_64.tar cxx-aarch64.tar | sed 's/^/# /')
 (cd "$out" && for arch in x86_64 aarch64; do
     f=cxx-$CXX_VERSION-$arch.tar.zst
     cpu=$(echo "$arch" | tr a-z A-Z)

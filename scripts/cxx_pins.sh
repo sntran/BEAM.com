@@ -1,7 +1,9 @@
 # The versions of the C++ compiler that beam.com downloads (scripts/cxx.sh):
 # the clang of cosmocc, and the sources of its release of LLVM for the
 # headers and for libc++. The headers of musl are the ones of
-# scripts/tcc_pins.sh.
+# scripts/tcc_pins.sh. zstd writes the two files.
+ZSTD_VERSION=1.5.7
+ZSTD_SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
 LLVM_VERSION=19.1.0
 CLANG_SHA256=fb03ed8f70a3a58e5843097d3a3205d510eec94d023252460576871daa3612fa
 LIBCXX_SHA256=99b3020a8b2134a2efc0c26e2ef9b1f07003f65330fa8eb9c2458f14bbf32f39
@@ -14,7 +16,7 @@ CLANG_SOURCE_SHA256=03c3be44ff8e602213222fb99645c239965623d2bf2a6e4d210249520112
 # CXX_VERSION up, and take the values that scripts/cxx.sh prints.
 CXX_VERSION=19.1.0-1
 CXX_URL=https://github.com/sntran/BEAM.com/releases/download/cxx
-CXX_SIZE_X86_64=19975560
-CXX_SHA256_X86_64=8d48fe41f9fb32e949a88cc283ef20515224ca174c320b26f49801e4fd2dae5a
-CXX_SIZE_AARCH64=19447131
-CXX_SHA256_AARCH64=f36be498cc6e916a897e77c33ba94d999c089ccbadec42d0059e5b9d66bab4d1
+CXX_SIZE_X86_64=19924389
+CXX_SHA256_X86_64=17e459aed270f2112d711891e162f2617d6adf2bba36fc82ff30de72b69c93f4
+CXX_SIZE_AARCH64=19406315
+CXX_SHA256_AARCH64=7585eea6da0e0a90eb9a79405e8102b6e7918a4dbaa1af497982b7873c09d0f6
