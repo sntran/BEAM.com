@@ -114,6 +114,9 @@ project").
 | `0008-arm64-registers.patch` | `arm64-gen.c` | The part of 0006 for arm64: `x19` to `x26`. | T6 |
 | `0009-constant-doubles.patch` | `tccgen.c` | A constant expression of doubles has the value of the same operation at run time. | T7 |
 | `0010-type-attributes.patch` | `tccgen.c` | `mode (QI)` to `mode (DI)` in each place, and an error for an attribute that changes a type and that TinyCC does not have, such as `vector_size`. | T8 |
+| `0011-unwind-table-of-cxx.patch` | `tccdbg.c`, `arm64-link.c` | The search table of the unwinder has the functions of C++ too, so an exception finds its handler. | T9 |
+| `0012-objects-of-cxx.patch` | `tccelf.c`, `libtcc.c`, `tcc.h`, `elf.h` | The linker keeps one copy of an inline function (COMDAT), runs the constructors in the order of their priorities, and removes unused functions (`--gc-sections`). | T10 |
+| `0013-got-addend.patch` | `x86_64-link.c` | The addend of a relocation of the GOT. | T11 |
 
 ## xcc (`patches/xcc/`)
 

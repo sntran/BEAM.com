@@ -8,8 +8,8 @@ Keep it up to date when a new problem or workaround comes.
 The groups, and the prefix of their ids: Cosmopolitan (C), WAMR (W),
 Erlang/OTP (O), Emscripten (EM), workerd and Cloudflare Workers (CF),
 V8 (V), websock_adapter (WS), Livebook (L), Elixir (EX), Elixir packages with
-NIFs (E), Blink (B), rustler (R), fine (F), wasi-libc (WL) and OpenSSL
-(SSL).
+NIFs (E), Blink (B), rustler (R), fine (F), wasi-libc (WL), TinyCC (T),
+xcc (XC) and OpenSSL (SSL).
 
 [`patches/README.md`](../patches/README.md) lists each patch file of
 BEAM.com, and the ids of the items that it is for.
@@ -5074,6 +5074,49 @@ others are errors. Six more programs of `gcc.c-torture` pass (`memclr`,
 `memcpy-a1` to `memcpy-a8`, `misalign`). In a survey of 44 packages of
 Hex, no C file uses such an attribute. The compiler for the edge had an
 error for them before.
+
+### T9. An exception of C++ finds no handler
+
+TinyCC links the objects of other compilers, and writes the search table of
+the unwinder (`.eh_frame_hdr`). The table had only the records with the
+augmentation `zR`. A function of C++ with a destructor or a `catch` has
+`zPLR`: a personality function (P) and a table of its handlers (L). The
+unwinder did not find it, and `throw` called `std::terminate()`. On arm64,
+clang writes the addresses of these tables with 64 bits
+(`R_AARCH64_PREL64`), which the linker did not know.
+
+Workaround: `patches/tinycc/0011-unwind-table-of-cxx.patch` reads each
+augmentation of GCC and clang.
+
+### T10. The linker does not know what a C++ compiler needs
+
+- `SHT_GROUP`: each object has a copy of each inline function that it uses.
+  The linker kept all of them.
+- `.init_array.N`: a constructor with a priority did not run, because the
+  section stayed next to `.init_array`.
+- `STV_HIDDEN`: a shared object showed its hidden names.
+- `NAME@plt`: the linker cut the name at 200 bytes, so two templates with
+  long names gave "defined twice".
+
+Workaround: `patches/tinycc/0012-objects-of-cxx.patch`. It also has
+`-Wl,--gc-sections`, because a program uses a small part of libc++. A NIF
+with exceptions, `std::string` and `std::map` has 198 KB with it and 320 KB
+without it.
+
+### T11. `cmpq $0, name@GOTPCREL(%rip)` reads the wrong bytes
+
+The linker used the distance -4 for each relocation of the GOT on x86_64,
+and not the addend of the relocation. GCC and clang test a weak function
+with this instruction, which has a constant of one byte after the address,
+so the addend is -5. The test read seven bytes of the entry and one byte of
+the next entry. When that byte was not 0, the code called the address 0.
+
+```c
+extern void maybe(void) __attribute__((weak));
+void f(void) { if (maybe) maybe(); }   /* gcc -O2 -fPIC -c, tcc -shared */
+```
+
+Workaround: `patches/tinycc/0013-got-addend.patch`.
 
 ## xcc
 

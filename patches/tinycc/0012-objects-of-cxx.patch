@@ -1,0 +1,540 @@
+The linker takes the objects of a C++ compiler
+
+- An inline function or a template is in each object that uses it, in a
+  section group (COMDAT). The linker kept each copy. Now it keeps the first
+  one, and removes the unwind records of the others.
+- .init_array.N, the constructors with a priority, were a section of their
+  own that nothing read. Now they are the start of .init_array, in the order
+  of N.
+- -Wl,--gc-sections removes the functions and the data that nothing in the
+  file names, when the compiler gives each one a section
+  (-ffunction-sections).
+- .text.NAME goes into .text, and so on, so the file has no section for
+  each function.
+- A hidden symbol is a local name of the file. It was a name for all.
+- The symbols NAME@plt are local: two long names with the same start gave
+  "defined twice".
+
+--- a/elf.h
++++ b/elf.h
+@@ -382,6 +382,7 @@ typedef struct
+ 					   required */
+ #define SHF_GROUP	     (1 << 9)	/* Section is member of a group.  */
+ #define SHF_TLS		     (1 << 10)	/* Section hold thread-local data.  */
++#define SHF_GNU_RETAIN	     (1 << 21)	/* Not to be GCed by linker.  */
+ #define SHF_COMPRESSED	     (1 << 11)	/* Section with compressed data. */
+ #define SHF_MASKOS	     0x0ff00000	/* OS-specific.  */
+ #define SHF_MASKPROC	     0xf0000000	/* Processor-specific */
+--- a/libtcc.c
++++ b/libtcc.c
+@@ -1490,6 +1490,8 @@ static int tcc_set_linker(TCCState *s, const char *optarg)
+             tcc_set_str(&s->soname, o.arg);
+         } else if (!!(r = link_option(&o, "?whole-archive"))) {
+             SET_OR_CLEAR(s->filetype, AFF_WHOLE_ARCHIVE);
++        } else if (!!(r = link_option(&o, "?gc-sections"))) {
++            s->gc_sections = r > 0;
+         } else if (link_option(&o, "znodelete")) {
+             s->znodelete = 1;
+         } else if (link_option(&o, "version-script=")) {
+--- a/tcc.h
++++ b/tcc.h
+@@ -748,6 +748,7 @@ struct TCCState {
+     unsigned char rdynamic; /* if true, all symbols are exported */
+     unsigned char symbolic; /* if true, resolve symbols in the current module first */
+     unsigned char znodelete; /* Set DF_1_NODELETE in dynamic section */
++    unsigned char gc_sections; /* -Wl,--gc-sections */
+     unsigned char noexecstack; /* Force a non-executable PT_GNU_STACK */
+     unsigned char filetype; /* file type for compilation (NONE,C,ASM) */
+     unsigned char optimize; /* only to #define __OPTIMIZE__ */
+@@ -920,6 +921,7 @@ struct TCCState {
+     Section *got, *plt;
+     /* exception handling */
+     Section *eh_frame_section;
++    Section *comdat_section; /* the names of the section groups */
+     Section *eh_frame_hdr_section;
+     unsigned long eh_start;
+     unsigned char eh_frame_ended;
+--- a/tccelf.c
++++ b/tccelf.c
+@@ -1627,14 +1627,16 @@ static struct sym_attr * put_got_entry(TCCState *s1, int dyn_reloc_type,
+     if (need_plt_entry) {
+         attr->plt_offset = create_plt_entry(s1, got_offset, attr);
+ 
+-        /* create a symbol 'sym@plt' for the PLT jump vector */
++        /* create a symbol 'sym@plt' for the PLT jump vector.  It is local:
++           others do not need it, and two long names can have the same
++           start */
+         len = strlen(name);
+         if (len > sizeof plt_name - 5)
+             len = sizeof plt_name - 5;
+         memcpy(plt_name, name, len);
+         strcpy(plt_name + len, "@plt");
+         attr->plt_sym = put_elf_sym(s1->symtab, attr->plt_offset, 0,
+-            ELFW(ST_INFO)(STB_GLOBAL, STT_FUNC), 0, s1->plt->sh_num, plt_name);
++            ELFW(ST_INFO)(STB_LOCAL, STT_FUNC), 0, s1->plt->sh_num, plt_name);
+     } else {
+         attr->got_offset = got_offset;
+     }
+@@ -3321,6 +3323,357 @@ static Section *create_bsd_note_section(TCCState *s1,
+ 
+ static void alloc_sec_names(TCCState *s1, int is_obj);
+ 
++/* ------------------------------------------------------------------------- */
++/* The objects of a C++ compiler: a section for each inline function, for each
++   function (-ffunction-sections), and for each priority of a constructor.  */
++
++/* Names of symbols that are for this file only are local names.  */
++static void hide_symbols(TCCState *s1)
++{
++    ElfW(Sym) *sym;
++    int vis;
++
++    for_each_elem(symtab_section, 1, sym, ElfW(Sym)) {
++        vis = ELFW(ST_VISIBILITY)(sym->st_other);
++        if ((vis == STV_HIDDEN || vis == STV_INTERNAL)
++            && sym->st_shndx != SHN_UNDEF
++            && ELFW(ST_BIND)(sym->st_info) != STB_LOCAL)
++            sym->st_info = ELFW(ST_INFO)(STB_LOCAL, ELFW(ST_TYPE)(sym->st_info));
++    }
++}
++
++/* The section .text for .text.NAME, and so on, or NULL.  */
++static const char *base_section_name(TCCState *s1, Section *s)
++{
++    static const char *const names[] = {
++        ".text", ".rodata", ".data.rel.ro", ".data", ".bss", ".gcc_except_table",
++        ".tdata", ".tbss", NULL };
++    int i, n;
++
++    /* .data.ro is the section of TinyCC for constants */
++    if ((s->sh_type == SHT_PROGBITS || s->sh_type == SHT_NOBITS)
++        && (s->sh_flags & SHF_ALLOC) && s != rodata_section)
++        for (i = 0; names[i]; ++i) {
++            n = strlen(names[i]);
++            if (0 == strncmp(s->name, names[i], n) && (!s->name[n] || s->name[n] == '.'))
++                return s->name[n] ? names[i] : NULL;
++        }
++    return NULL;
++}
++
++/* The section with the definition of a symbol, or 0.  */
++static int sym_section(TCCState *s1, int sym_index)
++{
++    unsigned n = ((ElfW(Sym) *)symtab_section->data)[sym_index].st_shndx;
++    return n < s1->nb_sections ? n : 0;
++}
++
++static void drop_section(Section *s)
++{
++    s->data_offset = 0;
++    s->sh_flags &= ~SHF_ALLOC;
++    if (s->reloc)
++        s->reloc->data_offset = 0;
++}
++
++struct gc {
++    unsigned char *live;    /* for each section */
++    int *todo, nb_todo;     /* live sections with relocations to read */
++};
++
++static void gc_mark(TCCState *s1, struct gc *gc, int n)
++{
++    if (n && !gc->live[n]) {
++        gc->live[n] = 1;
++        gc->todo[gc->nb_todo++] = n;
++    }
++}
++
++/* Mark the sections that live sections name.  .eh_frame names each function:
++   see link_eh_frame().  */
++static void gc_run(TCCState *s1, struct gc *gc)
++{
++    Section *s;
++    ElfW_Rel *rel;
++
++    while (gc->nb_todo) {
++        s = s1->sections[gc->todo[--gc->nb_todo]];
++        if (s == eh_frame_section || !s->reloc || !(s->sh_flags & SHF_ALLOC))
++            continue;
++        for_each_elem(s->reloc, 0, rel, ElfW_Rel)
++            gc_mark(s1, gc, sym_section(s1, ELFW(R_SYM)(rel->r_info)));
++    }
++}
++
++/* The start: the sections with a name that others can see, and the ones that
++   the system or this linker reads.  */
++static void gc_start(TCCState *s1, struct gc *gc)
++{
++    Section *s;
++    ElfW(Sym) *sym;
++    int i;
++
++    gc->live = tcc_mallocz(s1->nb_sections);
++    gc->todo = tcc_malloc(s1->nb_sections * sizeof *gc->todo);
++    gc->nb_todo = 0;
++    for (i = 1; i < s1->nb_sections; ++i) {
++        s = s1->sections[i];
++        if (!s1->gc_sections || !base_section_name(s1, s) || (s->sh_flags & SHF_GNU_RETAIN))
++            gc_mark(s1, gc, i);
++    }
++    for_each_elem(symtab_section, 1, sym, ElfW(Sym))
++        if (ELFW(ST_BIND)(sym->st_info) != STB_LOCAL && sym->st_shndx < s1->nb_sections)
++            gc_mark(s1, gc, sym->st_shndx);
++    gc_run(s1, gc);
++}
++
++#if TCC_EH_FRAME
++static int rel_compare(const void *a, const void *b)
++{
++    addr_t x = ((const ElfW_Rel *)a)->r_offset, y = ((const ElfW_Rel *)b)->r_offset;
++    return x < y ? -1 : x > y;
++}
++
++/* A record of .eh_frame: a CIE, or the FDE of a function with its CIE.  */
++struct eh_record {
++    unsigned offset, size;          /* with the field of the length */
++    unsigned new_offset;
++    int cie;                        /* index, or -1 for a CIE */
++    int rel, nb_rel;
++    int live;
++};
++
++/* Remove the FDEs of the functions that are not in the file: the ones of a
++   second copy of a section group (their symbol is 0), and the ones of dead
++   sections.  A live function needs its table of handlers, and its CIE needs
++   the personality function.  */
++static void link_eh_frame(TCCState *s1, struct gc *gc)
++{
++    Section *s = eh_frame_section;
++    struct eh_record *r = NULL, *f;
++    int nb = 0, nb_rel, i, j, n, again;
++    unsigned offset, length, id;
++    ElfW_Rel *rels, *rel, *out;
++    unsigned char *data;
++
++    if (!s || !s->data_offset || !s->reloc)
++        return;
++    rels = (ElfW_Rel *)s->reloc->data;
++    nb_rel = s->reloc->data_offset / sizeof(ElfW_Rel);
++    /* most compilers write them in this order */
++    for (i = 1; i < nb_rel && rels[i - 1].r_offset <= rels[i].r_offset; ++i)
++        ;
++    if (i < nb_rel)
++        qsort(rels, nb_rel, sizeof(ElfW_Rel), rel_compare);
++
++    /* the records */
++    for (offset = 0, j = 0; offset + 4 <= s->data_offset; offset += length + 4) {
++        length = read32le(s->data + offset);
++        if (!length)
++            continue; /* the end mark of an object */
++        if (length < 4 || length > s->data_offset - offset - 4)
++            goto the_end; /* not a form that we know: keep all */
++        if (!(nb & 255))
++            r = tcc_realloc(r, (nb + 256) * sizeof *r);
++        f = &r[nb++];
++        f->offset = offset, f->size = length + 4, f->live = 0, f->cie = -1;
++        while (j < nb_rel && rels[j].r_offset < offset)
++            ++j;
++        for (f->rel = j; j < nb_rel && rels[j].r_offset < offset + f->size; ++j)
++            ;
++        f->nb_rel = j - f->rel;
++        id = read32le(s->data + offset + 4);
++        if (id) {
++            for (i = nb - 2; i >= 0 && r[i].offset > offset + 4 - id; --i)
++                ;
++            if (i < 0 || r[i].offset != offset + 4 - id || r[i].cie >= 0)
++                goto the_end;
++            f->cie = i;
++        }
++    }
++
++    do {
++        gc_run(s1, gc);
++        for (again = 0, i = 0; i < nb; ++i) {
++            f = &r[i];
++            if (f->cie < 0 || f->live)
++                continue;
++            rel = rels + f->rel;
++            if (f->nb_rel && rel->r_offset == f->offset + 8) {
++                n = ELFW(R_SYM)(rel->r_info);
++                if (!n || ((n = sym_section(s1, n)) && !gc->live[n]))
++                    continue;
++            }
++            f->live = again = 1;
++            for (j = 0; j < f->nb_rel; ++j)
++                gc_mark(s1, gc, sym_section(s1, ELFW(R_SYM)(rel[j].r_info)));
++            f = &r[f->cie];
++            if (!f->live)
++                for (f->live = 1, j = 0; j < f->nb_rel; ++j)
++                    gc_mark(s1, gc, sym_section(s1, ELFW(R_SYM)(rels[f->rel + j].r_info)));
++        }
++    } while (again);
++
++    /* the new section, with one end mark */
++    data = tcc_malloc(s->data_offset + 4);
++    for (offset = 0, out = rels, i = 0; i < nb; ++i) {
++        f = &r[i];
++        if (!f->live)
++            continue;
++        f->new_offset = offset;
++        memcpy(data + offset, s->data + f->offset, f->size);
++        if (f->cie >= 0)
++            write32le(data + offset + 4, offset + 4 - r[f->cie].new_offset);
++        for (j = 0; j < f->nb_rel; ++j) {
++            *out = rels[f->rel + j];
++            out->r_offset = out->r_offset - f->offset + offset;
++            ++out;
++        }
++        offset += f->size;
++    }
++    s->reloc->data_offset = (unsigned char *)out - s->reloc->data;
++    memcpy(s->data, data, offset);
++    s->data_offset = offset;
++    write32le(section_ptr_add(s, 4), 0);
++    tcc_free(data);
++the_end:
++    tcc_free(r);
++}
++#endif
++
++/* Append a section to another one.  */
++static void append_section(TCCState *s1, Section *to, Section *s, unsigned long offset)
++{
++    ElfW_Rel *rel;
++
++    if (s->sh_type != SHT_NOBITS && s->data_offset)
++        memcpy(to->data + offset, s->data, s->data_offset);
++    if (s->reloc)
++        for_each_elem(s->reloc, 0, rel, ElfW_Rel)
++            put_elf_reloca(symtab_section, to, offset + rel->r_offset,
++                           ELFW(R_TYPE)(rel->r_info), ELFW(R_SYM)(rel->r_info),
++#if SHT_RELX == SHT_RELA
++                           rel->r_addend
++#else
++                           0
++#endif
++                           );
++}
++
++struct section_place {
++    Section *s;             /* the new section, or NULL */
++    unsigned long offset;
++};
++
++static int array_compare(const void *a, const void *b)
++{
++    Section *x = *(Section **)a, *y = *(Section **)b;
++    unsigned long m = strtoul(strrchr(x->name, '.') + 1, NULL, 10);
++    unsigned long n = strtoul(strrchr(y->name, '.') + 1, NULL, 10);
++    return m < n ? -1 : m > n ? 1 : x->sh_num - y->sh_num;
++}
++
++/* .init_array.N for a constructor with the priority N: they go before the
++   ones with no priority, the smallest N first.  */
++static void link_array(TCCState *s1, const char *name, int type, struct section_place *place)
++{
++    Section *s, *base, **list = NULL;
++    ElfW_Rel *rel;
++    int i, nb = 0, n = strlen(name);
++    unsigned long size = 0, old;
++
++    for (i = 1; i < s1->nb_sections; ++i) {
++        s = s1->sections[i];
++        if (0 == strncmp(s->name, name, n) && s->name[n] == '.' && s->data_offset
++            && (s->sh_flags & SHF_ALLOC)) {
++            dynarray_add(&list, &nb, s);
++            size += s->data_offset;
++        }
++    }
++    if (!nb)
++        return;
++    qsort(list, nb, sizeof *list, array_compare);
++    base = find_section(s1, name);
++    base->sh_type = type;
++    base->sh_flags = shf_RELRO;
++    if (base->sh_addralign < PTR_SIZE)
++        base->sh_addralign = PTR_SIZE;
++    old = base->data_offset;
++    section_ptr_add(base, size);
++    memmove(base->data + size, base->data, old);
++    if (base->reloc)
++        for_each_elem(base->reloc, 0, rel, ElfW_Rel)
++            rel->r_offset += size;
++    place[base->sh_num].s = base;
++    place[base->sh_num].offset = size;
++    for (i = 0, size = 0; i < nb; ++i) {
++        s = list[i];
++        append_section(s1, base, s, size);
++        place[s->sh_num].s = base;
++        place[s->sh_num].offset = size;
++        size += s->data_offset;
++        drop_section(s);
++    }
++    tcc_free(list);
++}
++
++/* Before the layout of a file that is not an object: remove what the file
++   does not need, and put .text.NAME into .text, and so on.  */
++static void link_sections(TCCState *s1)
++{
++    struct section_place *place;
++    struct gc gc;
++    Section *s, *base;
++    ElfW(Sym) *sym;
++    const char *name;
++    int i, nb;
++
++    hide_symbols(s1);
++    gc_start(s1, &gc);
++#if TCC_EH_FRAME
++    link_eh_frame(s1, &gc);
++#endif
++    for (i = 1; i < s1->nb_sections; ++i)
++        if (!gc.live[i])
++            drop_section(s1->sections[i]);
++    for_each_elem(symtab_section, 1, sym, ElfW(Sym))
++        if (sym->st_shndx < s1->nb_sections && sym->st_shndx != SHN_UNDEF
++            && !gc.live[sym->st_shndx]) {
++            sym->st_shndx = SHN_ABS;
++            sym->st_value = sym->st_size = 0;
++            sym->st_name = 0;
++        }
++    tcc_free(gc.live);
++    tcc_free(gc.todo);
++
++    /* find_section() can make at most one section for each name */
++    nb = s1->nb_sections;
++    place = tcc_mallocz((nb + 32) * sizeof *place);
++    link_array(s1, ".init_array", SHT_INIT_ARRAY, place);
++    link_array(s1, ".fini_array", SHT_FINI_ARRAY, place);
++    for (i = 1; i < nb; ++i) {
++        s = s1->sections[i];
++        name = base_section_name(s1, s);
++        if (!name)
++            continue;
++        base = have_section(s1, name);
++        if (!base)
++            base = new_section(s1, name, s->sh_type, s->sh_flags & ~(SHF_MERGE | SHF_STRINGS));
++        place[i].s = base;
++        place[i].offset = section_add(base, s->data_offset, s->sh_addralign);
++        if (base->sh_addralign < s->sh_addralign)
++            base->sh_addralign = s->sh_addralign;
++        append_section(s1, base, s, place[i].offset);
++        drop_section(s);
++    }
++    for_each_elem(symtab_section, 1, sym, ElfW(Sym))
++        if (sym->st_shndx < nb && place[sym->st_shndx].s) {
++            sym->st_value += place[sym->st_shndx].offset;
++            sym->st_shndx = place[sym->st_shndx].s->sh_num;
++        }
++    tcc_free(place);
++}
++
+ /* Output an elf, coff or binary file */
+ /* XXX: suppress unneeded sections */
+ static int elf_output_file(TCCState *s1, const char *filename)
+@@ -3357,6 +3710,7 @@ static int elf_output_file(TCCState *s1, const char *filename)
+ 
+         /* if linking, also link in runtime libraries (libc, libgcc, etc.) */
+         tcc_add_runtime(s1);
++        link_sections(s1);
+ 	resolve_common_syms(s1);
+ 
+         if (!s1->static_link) {
+@@ -3578,6 +3932,7 @@ typedef struct SectionMergeInfo {
+     unsigned long offset;  /* offset of the new section in the existing section */
+     uint8_t new_section;       /* true if section 's' was added */
+     uint8_t link_once;         /* true if link once section */
++    uint8_t discarded;         /* true if a second copy of a section group */
+ } SectionMergeInfo;
+ 
+ ST_FUNC int tcc_object_type(int fd, ElfW(Ehdr) *h)
+@@ -3663,6 +4018,34 @@ invalid:
+ 	    seencompressed = 1;
+     }
+ 
++    /* a section group (COMDAT) is one inline function or template of C++, with
++       its data: the first copy stays, and the others are not loaded */
++    if (symtab && (s1->output_type == TCC_OUTPUT_EXE || s1->output_type == TCC_OUTPUT_DLL))
++        for(i = 1; i < ehdr.e_shnum; i++) {
++            uint32_t *group;
++            sh = &shdr[i];
++            if (sh->sh_type != SHT_GROUP || sh->sh_size < 4 || sh->sh_info >= nb_syms)
++                continue;
++            group = load_data(fd, file_offset + sh->sh_offset, sh->sh_size);
++            sym = symtab + sh->sh_info;
++            name = strtab + sym->st_name;
++            if (ELFW(ST_TYPE)(sym->st_info) == STT_SECTION && sym->st_shndx < ehdr.e_shnum)
++                name = strsec + shdr[sym->st_shndx].sh_name;
++            if (!s1->comdat_section)
++                s1->comdat_section = new_symtab(s1, ".comdat", SHT_SYMTAB, SHF_PRIVATE,
++                                                ".comdatstr", ".comdathash", SHF_PRIVATE);
++            if (group[0] & GRP_COMDAT) {
++                if (!find_elf_sym(s1->comdat_section, name))
++                    put_elf_sym(s1->comdat_section, 0, 0, ELFW(ST_INFO)(STB_GLOBAL, STT_NOTYPE),
++                                0, SHN_ABS, name);
++                else
++                    for (j = 1; j < sh->sh_size / 4; j++)
++                        if (group[j] < ehdr.e_shnum)
++                            sm_table[group[j]].discarded = 1;
++            }
++            tcc_free(group);
++        }
++
+     /* now examine each section and try to merge its content with the
+        ones in memory */
+     for(i = 1; i < ehdr.e_shnum; i++) {
+@@ -3670,6 +4053,9 @@ invalid:
+         if (i == ehdr.e_shstrndx)
+             continue;
+         sh = &shdr[i];
++        if (sm_table[i].discarded
++            || (sh->sh_type == SHT_RELX && sm_table[sh->sh_info].discarded))
++            continue;
+ 	if (sh->sh_type == SHT_RELX)
+ 	  sh = &shdr[sh->sh_info];
+         /* ignore sections types we do not handle (plus relocs to those) */
+@@ -3803,6 +4189,11 @@ invalid:
+         }
+     }
+ 
++    if (s1->nb_sections >= SHN_LORESERVE) {
++        tcc_error_noabort("too many sections");
++        goto the_end;
++    }
++
+     if (!symtab)
+         goto done;
+ 
+@@ -3814,6 +4205,16 @@ invalid:
+         if (sym->st_shndx != SHN_UNDEF &&
+             sym->st_shndx < SHN_LORESERVE) {
+             sm = &sm_table[sym->st_shndx];
++            if (sm->discarded) {
++                /* the symbol of the copy that stays */
++                if (ELFW(ST_BIND)(sym->st_info) != STB_LOCAL)
++                    old_to_new_syms[i] = set_elf_sym(symtab_section, 0, 0, sym->st_info,
++                                                     sym->st_other, SHN_UNDEF,
++                                                     strtab + sym->st_name);
++                else
++                    old_to_new_syms[i] = -1;
++                continue;
++            }
+             if (sm->link_once) {
+                 /* if a symbol is in a link once section, we use the
+                    already defined symbol. It is very important to get
+@@ -3866,8 +4267,13 @@ invalid:
+                 if (sym_index >= nb_syms)
+                     goto invalid_reloc;
+                 sym_index = old_to_new_syms[sym_index];
++                if (sym_index == -1 && sm_table[sh->sh_info].s == eh_frame_section) {
++                    /* the function is a copy that is not loaded: with the
++                       symbol 0, link_eh_frame() removes the record */
++                    sym_index = 0;
++                } else
+                 /* ignore link_once in rel section. */
+-                if (!sym_index && !sm_table[sh->sh_info].link_once
++                if ((!sym_index || sym_index == -1) && !sm_table[sh->sh_info].link_once
+ #ifdef TCC_TARGET_ARM
+                     && type != R_ARM_V4BX
+ #elif defined TCC_TARGET_RISCV64
