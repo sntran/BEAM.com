@@ -393,7 +393,7 @@ if (Test-Path "examples") {
     if (Test-Path (Join-Path $Dir "peer_check.b.com")) {
         $peerLine = 'release [0-9]+, sum 6, own code true, error boom, bytes 1000000, sent 1000000'
         Check "peer_check.b.com" ("(?m)^peer standard_io: $peerLine`$@@(?m)^peer tcp: $peerLine`$@@(?m)^exit status 3`$@@(?m)^cmd hello`$@@(?m)^slow reader 200000`$@@(?m)^halt reader 4097`$" +
-            '@@(?m)^native reader true$@@(?m)^closed listen socket refused$@@(?m)^find executable true$@@(?m)^script ok$@@(?m)^nouse_stdio fd ping$') @()
+            '@@(?m)^native reader true$@@(?m)^closed listen socket refused$@@(?m)^find executable true$@@(?m)^script ok$@@(?m)^nouse_stdio fd ping$@@(?m)^arguments true$') @()
     }
     # A run: the executable in the cache, with the arguments after "--"
     # and the exit status of the program (no port program: also here).
@@ -486,6 +486,9 @@ if (Test-Path "examples") {
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     $script:Limit = 900
     Check "beam.com" $cxx @("tests/programs/cxx_src_check") -Net
+    # The same with Mix: it compiles the deps with rebar3, and it removes
+    # the applications that the project does not need from the code path.
+    Check "beam.com" '(?m)^cxx_src_check: simdjsone: ok@@(?m)^cxx_src_check: ok' @("tests/programs/cxx_src_check", "--tool", "mix-release") -Net
     $script:Limit = $limitSaved
     $env:PATH = $path
     Remove-Item env:BEAM_COM_CXX -ErrorAction SilentlyContinue

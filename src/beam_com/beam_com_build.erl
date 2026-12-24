@@ -18,7 +18,7 @@
 %% that the WebAssembly runtime reads, and no native program.
 -module(beam_com_build).
 
--export([run/1, missing_nifs/0, allow/2, check_target/1, split_dir/1, temp_dir/1, new_dir/2, executable/0,
+-export([run/1, missing_nifs/0, missing_nif/1, allow/2, check_target/1, split_dir/1, temp_dir/1, new_dir/2, executable/0,
          build_env/1]).
 
 -ifdef(TEST).
@@ -74,9 +74,19 @@ build_dir(Input, Output, Opts, ExtraApps, Base, Root) ->
     end.
 
 %% The packages of the last build that have no NIF because a download
-%% failed (elixir_make/4). A later build can give them their NIF.
+%% failed: a precompiled NIF (elixir_make/4), or the C++ compiler
+%% (beam_com_cc). A later build can give them their NIF.
 missing_nifs() ->
     persistent_term:get({?MODULE, missing_nifs}, []).
+
+%% The package Name is one of them. In the child that makes a release of Mix
+%% (beam_com_mix:release/2), the builder reads the name from a file.
+missing_nif(Name) ->
+    persistent_term:put({?MODULE, missing_nifs}, lists:uniq(missing_nifs() ++ [Name])),
+    case os:getenv("BEAM_COM_MISSING_NIFS") of
+        false -> ok;
+        File -> file:write_file(File, io_lib:format("~tp.~n", [Name]), [append])
+    end.
 
 %% A Mix project that only Mix can build (beam_com_mix:reasons/1), or
 %% any Mix project with --tool mix-release: Mix makes its release in a
@@ -1688,7 +1698,7 @@ elixir_make(Name, Dir, Priv, #{dep := true} = Options) ->
                               [beam_com:name(), Name, Text]),
                     case make_nif(Name, Dir, Priv, Options) of
                         [] when Error =:= download ->
-                            persistent_term:put({?MODULE, missing_nifs}, missing_nifs() ++ [Name]);
+                            missing_nif(Name);
                         _ ->
                             ok
                     end

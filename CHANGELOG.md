@@ -9,6 +9,8 @@ notes of its release.
   resolver needs one port for UDP and TCP. Windows keeps blocks of ports
   for itself, and in such a block the program stopped at the start with
   "the socket of the resolver: Protocol not available".
+- On Windows, a program that `open_port/2` starts gets its arguments as
+  they are. Before, a `\` before a `"` came after it: `\"a\"` became `"\a"\`.
 - `beam.com DIR` builds again after a failed download of a precompiled
   NIF of `elixir_make` (for example adbc). Before, the build with no NIF
   stayed in the cache, and each next run failed until a file of the
