@@ -1,10 +1,11 @@
 /*
  * Calls functions of the libc of Cosmopolitan with buffers at the edges
  * of a mapping, and prints each function that faults (docs/UPSTREAM.md
- * C33 and C34). scripts/steps.sh (step_test) builds it with cosmocc two
+ * C33 and C34). It also makes the command line of a process of Windows for
+ * each short argument, and reads it again (C86). scripts/steps.sh (step_test) builds it with cosmocc two
  * times: without the wraps of the emulator, for the log, and with them
  * (-DBEAM_COM_LIBC_WRAPS and the --wrap flags of LIBC_WRAPS), where no
- * function must fault.
+ * function must fault, and each argument must come back.
  *
  * END: the last byte of each buffer is the last byte of a mapping.
  * START: the first byte of each buffer is the first byte of a mapping,
@@ -21,6 +22,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/mman.h>
+#include <uchar.h>
 #include <unistd.h>
 #include <wchar.h>
 
@@ -128,6 +130,37 @@ static int check_results(void)
     return ok;
 }
 
+/* The functions of the libc for the command line of Windows. They have no
+ * system call, so they run on each system. */
+size_t mkntcmdline(char16_t *line, char *const argv[], size_t size);
+int GetDosArgv(const char16_t *line, char *buf, size_t size, char **argv, size_t max);
+
+/* Each argument of up to 6 characters of the set, and some longer ones. */
+static void check_command_line(void)
+{
+    static const char set[] = "a \"\\";
+    static char *const more[] = {"-DV=\\\"1\\\"", "C:\\a b\\", "\\\\host\\x", "caf\303\251 \342\202\254",
+                                 "\360\237\230\200\\\"", "\ta\nb"};
+    static char16_t line[256], cut[4];
+    static char buf[512];
+    char arg[64], *out[8], *argv[] = {"p", arg, "z", NULL};
+    int bad = 0, all = 0, n, i, len;
+
+    for (len = 0; len <= 7; len++)
+        for (n = 0; n < (len == 7 ? (int)(sizeof more / sizeof *more) : 1 << (2 * len)); n++, all++) {
+            for (i = 0; i < len; i++)
+                arg[i] = set[n >> (2 * i) & 3];
+            arg[len] = 0;
+            if (len == 7)
+                strcpy(arg, more[n]);
+            size_t size = mkntcmdline(line, argv, 256);
+            if (GetDosArgv(line, buf, sizeof buf, out, 8) != 3 || strcmp(out[1], arg) ||
+                strcmp(out[2], "z") || mkntcmdline(cut, argv, 4) != size || cut[3])
+                bad++;
+        }
+    printf("command line: %d of %d arguments wrong\n", bad, all);
+}
+
 int main(void)
 {
     char *pa, *pb;
@@ -135,6 +168,7 @@ int main(void)
 
     if (!check_results())
         return 1;
+    check_command_line();
 
     page = sysconf(_SC_PAGESIZE);
     pa = guarded_page();

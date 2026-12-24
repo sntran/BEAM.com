@@ -290,8 +290,9 @@ int __wrap_chown(const char *path, uid_t owner, gid_t group)
     return -1;
 }
 
-/* memchr() and strncpy() that read no byte past their buffer (UPSTREAM.md
- * C33 and C34). tests/cosmo/libc_edges.c tests the same file. */
+/* memchr() and strncpy() that read no byte past their buffer, and the
+ * command line of a process of Windows (UPSTREAM.md C33, C34 and C86).
+ * tests/cosmo/libc_edges.c tests the same file. */
 #include "beam_com_libc.h"
 #include "beam_com_net.h"
 #include "beam_com_seatbelt.h"
@@ -3197,6 +3198,14 @@ void beam_com_main(int *argcp, char ***argvp)
         if (!own_boot) {
             push(&file, "-boot");
             push(&file, BEAM_COM_BINDIR "/start_clean");
+        }
+        /* $(shell erl ...) of a Makefile (beam_com_cc_make.erl): the output
+         * is a value of the Makefile, and a report of the logger must not
+         * be a part of it. */
+        if (getenv("BEAM_COM_CC_ARCH")) {
+            push(&file, "-kernel");
+            push(&file, "logger_level");
+            push(&file, "none");
         }
         push(&file, "...");
         has_release = 1;

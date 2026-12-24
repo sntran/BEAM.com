@@ -375,6 +375,52 @@ defmodule BeamComCcTest do
     assert capture_io(fn -> :ok = write.() end) =~ "x.#{ctx.cpu}.so"
   end
 
+  test "write/4: the next beam.com tries again after a failed download of clang", ctx do
+    on_exit(fn ->
+      :persistent_term.erase({:beam_com_cxx, :failed})
+      :persistent_term.erase({:beam_com_build, :missing_nifs})
+    end)
+
+    ctx.write.(%{
+      "rebar.config" => ~s({port_specs, [{"priv/x.so", ["c_src/x.c"]}]}.\n),
+      "c_src/x.c" => "#error no\n",
+      "make/Makefile" => "all:\n\t@echo no C code\n",
+      "make/mix.exs" => ""
+    })
+
+    for f <- ["rebar.config", "c_src/x.c"] do
+      File.touch!(Path.join(ctx.dir, f), System.os_time(:second) - 60)
+    end
+
+    build = :filename.join(ctx.dir, ~c"_build/dev")
+    priv = &:filename.join([build, ~c"lib", &1, ~c"priv"])
+    options = %{dep: true, again: true}
+    ports = fn -> :beam_com_cc.write(:cc_app, ctx.dir, priv.(~c"cc_app"), options) end
+    make = Map.put(options, :make, %{args: []})
+    root = :filename.join(ctx.dir, ~c"make")
+    makes = fn -> :beam_com_cc.write(:mk_app, root, priv.(~c"mk_app"), make) end
+
+    for {write, name} <- [{ports, :cc_app}, {makes, :mk_app}] do
+      failed = Path.join([build, "beam_com_cc", ctx.cpu, "#{name}", "failed"])
+      :persistent_term.erase({:beam_com_cxx, :failed})
+      warning = "the C code of #{name} is not compiled"
+
+      # An error of the code: no other beam.com tries again.
+      assert capture_io(:stderr, fn -> :error = write.() end) =~ warning
+      assert "" == File.read!(failed)
+      assert [] == :beam_com_build.missing_nifs()
+
+      # A failed download: this beam.com does not try again, the next one does.
+      :persistent_term.put({:beam_com_cxx, :failed}, true)
+      File.write!(failed, "1")
+      assert capture_io(:stderr, fn -> :error = write.() end) =~ warning
+      assert System.pid() == File.read!(failed)
+      assert [name] == :beam_com_build.missing_nifs()
+      assert "" == capture_io(:stderr, fn -> :ok = write.() end)
+      :persistent_term.erase({:beam_com_build, :missing_nifs})
+    end
+  end
+
   describe "words/1" do
     test "the quotes of a shell" do
       for {line, words} <- [

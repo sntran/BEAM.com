@@ -634,7 +634,7 @@ if [ -d examples ]; then
         tests/programs/peer_check.erl -o "$dir/peer_check.b.com"
     if [ -f "$dir/peer_check.b.com" ]; then
         peer_line='release [0-9][0-9]*, sum 6, own code true, error boom, bytes 1000000, sent 1000000'
-        check peer_check.b.com "^peer standard_io: $peer_line\$@@^peer tcp: $peer_line\$@@^exit status 3\$@@^cmd hello\$@@^slow reader 200000\$@@^halt reader 4097\$@@^closed listen socket refused\$@@^find executable true\$@@^script ok\$@@^nouse_stdio fd ping\$"
+        check peer_check.b.com "^peer standard_io: $peer_line\$@@^peer tcp: $peer_line\$@@^exit status 3\$@@^cmd hello\$@@^slow reader 200000\$@@^halt reader 4097\$@@^closed listen socket refused\$@@^find executable true\$@@^script ok\$@@^nouse_stdio fd ping\$@@^arguments true\$"
     fi
     # beam_com_fd (c_src/fd/beam_com_fd.c): the descriptor of a listener
     # over a Unix socket, with the native control message of each system.
@@ -887,6 +887,10 @@ if [ -d examples ]; then
         done
         export BEAM_COM_CXX="${BEAM_COM_CXX:-}"
         net_check beam.com "$cxx_want" tests/programs/cxx_src_check
+        # The same with Mix: it compiles the deps with rebar3, and it removes
+        # the applications that the project does not need from the code path.
+        net_check beam.com '^cxx_src_check: simdjsone: ok$@@^cxx_src_check: ok$' \
+            tests/programs/cxx_src_check --tool mix-release
         unset BEAM_COM_CXX
         limit=$limit_saved
         rm -rf tests/programs/cxx_src_check/_build tests/programs/cxx_src_check/deps

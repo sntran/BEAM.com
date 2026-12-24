@@ -21,6 +21,7 @@
 -export([reasons/1, release/2, child/0]).
 %% The hooks of Mix in the tools of Elixir (patches/elixir/0004 to 0007).
 -export([start_hook/1, compiled/0, started/0, rebar_config/2, compilers/1, linked/0]).
+-export([with_code_path/1]).
 
 -define(NPM, "https://registry.npmjs.org").
 %% The metadata of one version of a package on npm has some KB.
@@ -88,14 +89,21 @@ release(Dir0, Opts) ->
               #{exe := E} -> E;
               _ -> beam_com_build:executable()
           end,
+    %% The child writes the packages of beam_com_build:missing_nif/1 there.
+    Missing = Out ++ ".missing",
     Nifs = [{"BEAM_COM_NIF_PLATFORMS", atom_to_list(maps:get(nif_platforms, Opts, all))},
-            {"BEAM_COM_NIF_EDGE", atom_to_list(maps:get(nif_edge, Opts, none))}],
+            {"BEAM_COM_NIF_EDGE", atom_to_list(maps:get(nif_edge, Opts, none))},
+            {"BEAM_COM_MISSING_NIFS", Missing}],
     try
-        release(Dir0, Dir, Out, Exe, Nifs)
+        Release = release(Dir0, Dir, Out, Exe, Nifs),
+        [beam_com_build:missing_nif(Name) || {ok, Names} <- [file:consult(Missing)], Name <- Names],
+        Release
     catch
         Class:Reason:Stack ->
             _ = file:del_dir_r(Out),
             erlang:raise(Class, Reason, Stack)
+    after
+        file:delete(Missing)
     end.
 
 release(Dir0, Dir, Out, Exe, Nifs) ->
@@ -434,10 +442,21 @@ lock_source(_) ->
 start_hook(Priv) ->
     persistent_term:put({?MODULE, priv}, Priv),
     persistent_term:put({?MODULE, linked}, linked_apps()),
+    persistent_term:put({?MODULE, code_path}, code:get_path()),
     [{module, M} = code:ensure_loaded(M)
-     || M <- [?MODULE, beam_com, beam_com_cc, beam_com_cc_make, beam_com_make, beam_com_elixir,
-             beam_com_rustler, beam_com_wasm, beam_com_build]],
+     || M <- [?MODULE, beam_com, beam_com_cc, beam_com_cc_make, beam_com_cxx, beam_com_make,
+             beam_com_elixir, beam_com_rustler, beam_com_wasm, beam_com_build]],
     ok.
+
+%% Runs Fun with the code path of the start of the tool. Mix removes each
+%% application that the project does not need, for example ssl, and
+%% beam_com_cxx needs it for a download.
+with_code_path(Fun) ->
+    New = persistent_term:get({?MODULE, code_path}, []) -- code:get_path(),
+    ok = code:add_pathsz(New),
+    try Fun()
+    after [code:del_path(Dir) || Dir <- New]
+    end.
 
 %% The packages whose NIF is linked into beam.com.
 linked() ->

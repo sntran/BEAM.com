@@ -2988,6 +2988,34 @@ start of each thread on Windows.
 
 **Possible upstream fix.** The `fldcw` of `cosmo.S` in `WinThreadEntry()`.
 
+### C86. Windows: a backslash before a quote moves behind it in an argument
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Symptom.** A program that `posix_spawn()` or `execve()` starts on Windows
+gets `"\a"\` for the argument `\"a\"`. For example, `make` starts `sh -c`
+with each recipe, so `cc -DV=\"1\"` gets another macro, and
+`$(shell erl -eval "io:format(\"~s\", [x])")` stops with a syntax error.
+
+**Reproducer.** `mkntcmdline()` and then `GetDosArgv()`, on each system
+(`tests/cosmo/libc_edges.c`): of the 5,461 arguments of up to six characters
+of `a`, a space, `"` and `\`, 1,485 come back wrong.
+
+**Cause.** `mkntcmdline()` counts the backslashes, and writes them at the
+next character that is not a quote. At a quote, it writes `"""` and keeps
+the count. The comment of the function says that it round-trips with
+`GetDosArgv()`.
+
+**Workaround in BEAM.com.** The emulator is linked with
+`-Wl,--wrap=mkntcmdline` (`LIBC_WRAPS` of `scripts/steps.sh`).
+`__wrap_mkntcmdline()` of `c_src/cosmo/beam_com_libc.h` writes two
+backslashes for each one before the quote. The `make` of `cosmocc` is a
+program of its own, so its recipes still have the fault
+(`docs/NIFS.md`, "A Makefile").
+
+**Possible upstream fix.** In the branch for `"` of `mkntcmdline()`: write
+`slashes * 2` backslashes, and set `slashes` to 0.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +

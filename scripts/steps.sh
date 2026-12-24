@@ -238,9 +238,9 @@ CXX=${CXX:-${CC%cc}c++}
 JIT=${JIT:-1}
 if [ "$JIT" = 1 ]; then FLAVOR=jit; else FLAVOR=emu; fi
 # The functions of the libc that the emulator takes from
-# c_src/cosmo/beam_com_libc.h (docs/UPSTREAM.md C33 and C34). The link of
+# c_src/cosmo/beam_com_libc.h (docs/UPSTREAM.md C33, C34 and C86). The link of
 # the emulator and the check of step_test use the same list.
-LIBC_WRAPS="-Wl,--wrap=memchr -Wl,--wrap=strncpy"
+LIBC_WRAPS="-Wl,--wrap=memchr -Wl,--wrap=strncpy -Wl,--wrap=mkntcmdline"
 # The calls that the host list of --allow-net checks (only the link of
 # the emulator; see c_src/cosmo/beam_com_net.c).
 NET_WRAPS="-Wl,--wrap=connect -Wl,--wrap=bind -Wl,--wrap=sendto -Wl,--wrap=sendmsg -Wl,--wrap=socket"
@@ -449,7 +449,7 @@ step_toolchain() {
     fi
     log "Downloading cosmocc $COSMOCC_VERSION"
     mkdir -p "$COSMOCC"
-    curl -fsSL -o "$BUILD/cosmocc.zip" "$COSMOCC_URL"
+    curl -fsSL --retry 3 --retry-all-errors -o "$BUILD/cosmocc.zip" "$COSMOCC_URL"
     check_sha256 "$BUILD/cosmocc.zip" "$COSMOCC_SHA256" "cosmocc-$COSMOCC_VERSION.zip"
     (cd "$COSMOCC" && unzip -q "$BUILD/cosmocc.zip")
     rm -f "$BUILD/cosmocc.zip"
@@ -775,7 +775,7 @@ step_sqlite() {
     amalgamation=$(echo "$SQLITE_VERSION" | awk -F. '{printf "sqlite-amalgamation-%d%02d%02d00", $1, $2, $3}')
     if ! grep -q "define SQLITE_VERSION *\"$SQLITE_VERSION\"" "$ESQLITE/c_src/sqlite3/sqlite3.h"; then
         log "Downloading SQLite $SQLITE_VERSION"
-        curl -fsSL -o "$BUILD/$amalgamation.zip" \
+        curl -fsSL --retry 3 --retry-all-errors -o "$BUILD/$amalgamation.zip" \
             "https://sqlite.org/$SQLITE_YEAR/$amalgamation.zip"
         check_sha256 "$BUILD/$amalgamation.zip" "$SQLITE_SHA256" "$amalgamation.zip"
         (cd "$BUILD" && unzip -q -o "$amalgamation.zip")
@@ -1139,7 +1139,7 @@ fetch_hex() {
     [ -f "$HEXNIFS/$1-$2/mix.exs" ] && return 0
     log "Fetching $1 $2 from hex.pm"
     mkdir -p "$HEXNIFS/$1-$2"
-    curl -fsSL -o "$HEXNIFS/$1-$2.tar" "https://repo.hex.pm/tarballs/$1-$2.tar"
+    curl -fsSL --retry 3 --retry-all-errors -o "$HEXNIFS/$1-$2.tar" "https://repo.hex.pm/tarballs/$1-$2.tar"
     sum=$(sha256sum "$HEXNIFS/$1-$2.tar" | cut -d' ' -f1)
     if [ "$sum" != "$3" ]; then
         echo "Bad SHA-256 of $1-$2.tar: $sum" >&2
@@ -2258,7 +2258,7 @@ step_bundle() {
     # as bin/rebar3. beam.com runs it as the tool rebar3 (rebar3.com, or
     # "beam.com rebar3"), and gives it to mix (MIX_REBAR3).
     if [ "$REBAR3" = 1 ]; then
-        curl -fsSL -o "$STAGE/bin/rebar3" \
+        curl -fsSL --retry 3 --retry-all-errors -o "$STAGE/bin/rebar3" \
             "https://github.com/erlang/rebar3/releases/download/$REBAR3_VERSION/rebar3"
         check_sha256 "$STAGE/bin/rebar3" "$REBAR3_SHA256" "rebar3 $REBAR3_VERSION"
     fi
@@ -2531,6 +2531,7 @@ step_test() {
         "$BUILD/libc_edges_wrap.com" | tee "$BUILD/test.out"
         grep -q '^results: ok$' "$BUILD/test.out"
         grep -q '^functions with a fault: 0$' "$BUILD/test.out"
+        grep -q '^command line: 0 of 5467 arguments wrong$' "$BUILD/test.out"
         # The parts of the host list of --allow-net that need no network
         # (c_src/cosmo/beam_com_net.c): tests/run.sh has the rest.
         log "Checking the host list of --allow-net"

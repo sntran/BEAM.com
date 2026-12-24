@@ -434,6 +434,23 @@ defmodule BeamComCcMakeTest do
                File.read!(Path.join(ctx.tree, "pkg/out"))
     end
 
+    # simdjsone reads its flags with erl. A report of the logger in them
+    # stopped the build at times.
+    test "the tools: erl writes no report into a value of the Makefile", ctx do
+      ctx.write.(%{
+        "pkg/Makefile" => """
+        FLAGS := $(shell erl -noshell -eval 'logger:error("no"), timer:sleep(100), io:put_chars("-DA"), halt().')
+        all:
+        \t@mkdir -p priv && echo '$(FLAGS)' > flags
+        \t$(CC) $(FLAGS) -shared -o priv/x.so x.c
+        """,
+        "pkg/x.c" => "#ifdef A\nint x;\n#endif"
+      })
+
+      assert {:ok, [{~c"x", _}], :none} = ctx.build.(%{}, ~c"x86_64")
+      assert "-DA\n" == File.read!(Path.join(ctx.tree, "pkg/flags"))
+    end
+
     # os:find_executable/1 gives make.exe on Windows, so a task of Mix that
     # runs make starts that name. It ran the make for elixir_make, which
     # made a second build in the build.
