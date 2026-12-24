@@ -478,6 +478,21 @@ if (Test-Path "examples") {
     if ((Test-Path (Join-Path $Dir "c_make_check.com")) -or (Skip "c_make_check.com: not in $Dir")) {
         Check "c_make_check.com" $make @()
     }
+    # C++ code, with the clang of CI, else the download of beam.com
+    # (tests/run.sh). clang is a program for x86_64, also on ARM64.
+    $cxx = '(?m)^cxx_src_check: C\+\+: constructors: ok@@(?m)^cxx_src_check: C\+\+: exceptions: ok@@(?m)^cxx_src_check: C\+\+: threads: ok@@(?m)^cxx_src_check: C\+\+: streams: ok@@(?m)^cxx_src_check: C\+\+: files: ok@@(?m)^cxx_src_check: C\+\+: language: ok@@(?m)^cxx_src_check: snappyer: ok@@(?m)^cxx_src_check: stringprep: ok@@(?m)^cxx_src_check: simdjsone: ok@@(?m)^cxx_src_check: ok'
+    $file = Get-ChildItem (Join-Path $Dir "cxx-*-x86_64.tar.zst") | Select-Object -First 1
+    if ($file) { $env:BEAM_COM_CXX = $file.FullName }
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    $script:Limit = 900
+    Check "beam.com" $cxx @("tests/programs/cxx_src_check") -Net
+    $script:Limit = $limitSaved
+    $env:PATH = $path
+    Remove-Item env:BEAM_COM_CXX -ErrorAction SilentlyContinue
+    Remove-Item "tests/programs/cxx_src_check/_build", "tests/programs/cxx_src_check/deps" -Recurse -Force -ErrorAction SilentlyContinue
+    if ((Test-Path (Join-Path $Dir "cxx_src_check.com")) -or (Skip "cxx_src_check.com: not in $Dir")) {
+        Check "cxx_src_check.com" $cxx @()
+    }
     # A Mix project that Mix itself builds (config/runtime.exs), with
     # tiktoken (which needs the package rustler), ex_ratatui and esqlite.
     # No pattern for the line "Mix gets the deps" (see tests/run.sh).

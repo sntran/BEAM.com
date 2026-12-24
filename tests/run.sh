@@ -875,6 +875,23 @@ if [ -d examples ]; then
         rm -rf tests/programs/c_make_check/_build tests/programs/c_make_check/deps
         [ ! -f "$dir/c_make_check.com" ] || check c_make_check.com "$c_make_want"
     fi
+    # The same for C++ code (docs/NIFS.md, "C++ code"), with clang: the file
+    # of CI, else the download of beam.com. A check of the project on this
+    # system, with its own C++20 code, port_specs and a Makefile.
+    cxx_want='^cxx_src_check: C++: constructors: ok$@@^cxx_src_check: C++: exceptions: ok$@@^cxx_src_check: C++: threads: ok$@@^cxx_src_check: C++: streams: ok$@@^cxx_src_check: C++: files: ok$@@^cxx_src_check: C++: language: ok$@@^cxx_src_check: snappyer: ok$@@^cxx_src_check: stringprep: ok$@@^cxx_src_check: simdjsone: ok$@@^cxx_src_check: ok$'
+    if [ -n "$nif_deps" ]; then
+        limit_saved=$limit
+        limit=900
+        for f in "$dir"/cxx-*-"$cpu".tar.zst; do
+            [ ! -f "$f" ] || BEAM_COM_CXX=$(cd "$dir" && pwd)/${f##*/}
+        done
+        export BEAM_COM_CXX="${BEAM_COM_CXX:-}"
+        net_check beam.com "$cxx_want" tests/programs/cxx_src_check
+        unset BEAM_COM_CXX
+        limit=$limit_saved
+        rm -rf tests/programs/cxx_src_check/_build tests/programs/cxx_src_check/deps
+        [ ! -f "$dir/cxx_src_check.com" ] || check cxx_src_check.com "$cxx_want"
+    fi
     # A Mix project that Mix itself builds (config/runtime.exs), with
     # tiktoken (which needs the package rustler), ex_ratatui and esqlite
     # (tests/programs/nif_release_check). The run also makes the release.
