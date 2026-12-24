@@ -160,9 +160,11 @@ make(#{root := Root} = What, Arch, Links, Files, Work, Long, Cxx) ->
                     lists:keystore("MAKEFLAGS", 1, Env, {"MAKEFLAGS", make_flags(shell(Links))}), Src);
             _ ->
                 Args = [replace(A, Paths) || A <- maps:get(args, What, [])],
-                run(filename:join(Links, "make"), ["-k"] ++ shell(Links) ++ Args, Env,
+                run(filename:join(Links, "make"), ["-k", "--debug=j"] ++ shell(Links) ++ Args, Env,
                     replace(Cwd, Paths))
         end,
+    Status =:= 0 orelse binary:match(Text, <<"the C++ compiler is not there">>) =/= nomatch orelse
+        io:format(standard_error, "DBG make ~p status ~p~n~ts~nDBG end~n", [Src, Status, Text]),
     Lines = case file:read_file(Notes) of
                 {ok, Bin} -> Bin;
                 {error, enoent} -> <<>>
