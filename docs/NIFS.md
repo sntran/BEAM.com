@@ -305,7 +305,11 @@ The limits:
   needs them gets the compiler of C++ too, with the same download.
 - The C library, `libm` and the `enif_*` functions, and no other library:
   a flag `-lNAME` of `port_env` for another library gives an error, as
-  does `ei.h`.
+  does `ei.h`. The C library has the functions of ISO C and the common ones
+  of POSIX. It does not have `threads.h`, `quick_exit()`, `wprintf()` and
+  `wscanf()`, and the error of `load_nif/2` names a function that is
+  missing. `mkfifo()` always gives an error. `system()` runs its command and
+  returns -1, because ERTS ignores `SIGCHLD`, as on each Erlang.
 - The code is slower than the code of `gcc -O2`. In most of the programs
   below, it is faster than the code of `gcc -O0`. TinyCC is made to
   compile fast: it reads the source one time and writes the code at once.

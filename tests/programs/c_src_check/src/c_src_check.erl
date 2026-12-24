@@ -33,6 +33,9 @@ main(_) ->
                                {7, "copies", 2945444918},
                                {8, "loops and small functions", 2874820489},
                                {9, "divisions and rotations", 1857356395}]],
+    Wrong = iso_nif:run(),
+    [io:format("c_src_check: wrong: ~p~n", [Wrong]) || Wrong =/= []],
+    check("the functions of C", Wrong =:= []),
     %% -1443109011459 and 18446744073709551615 need 64 bits.
     check("a long of 64 bits", {8370998365875931619, -1443109011459, 18446744073709551615}
           =:= long_nif:run(16#7000000001, 18446744073709551614)),

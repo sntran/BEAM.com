@@ -116,6 +116,7 @@ typedef struct {
 #include <ftw.h>
 #include <stddef.h>
 #include <poll.h>
+#include <regex.h>
 #include <signal.h>
 #include <ucontext.h>
 #include <fcntl.h>
@@ -776,6 +777,13 @@ static int bcn_so_utimes(const char *path, const struct timeval tv[2])
     if (r < 0)
         set_linux_errno(linux_errno(errno));
     return r;
+}
+
+/* setbuf(): the buffer of a library has BUFSIZ bytes of its headers, 1024
+ * in musl and 8192 in glibc. BUFSIZ of Cosmopolitan is 4096. */
+static void bcn_so_setbuf(FILE *f, char *buf)
+{
+    setvbuf(f, buf, buf ? _IOFBF : _IONBF, 1024);
 }
 
 /*
@@ -1980,6 +1988,7 @@ static const struct {
     { "pwrite64", (void *)pwrite },
     { "raise", (void *)bcn_so_raise },
     { "sched_getaffinity", (void *)beam_rs_sched_getaffinity },
+    { "setbuf", (void *)bcn_so_setbuf },
     { "sigaction", (void *)bcn_so_sigaction },
     { "sigaddset", (void *)bcn_so_sigaddset },
     { "sigaltstack", (void *)bcn_so_sigaltstack },
@@ -1992,6 +2001,18 @@ static const struct {
     { "strerror", (void *)bcn_so_strerror },
     { "syscall", (void *)bcn_glibc_syscall },
     { "utimes", (void *)bcn_so_utimes },
+};
+
+/* The names of a library with the headers of musl only: regmatch_t of
+ * musl and Cosmopolitan has 16 bytes, and the one of glibc has 8. */
+static const struct {
+    const char *name;
+    void *addr;
+} bcn_so_musl[] = {
+    { "regcomp", (void *)regcomp },
+    { "regerror", (void *)regerror },
+    { "regexec", (void *)regexec },
+    { "regfree", (void *)regfree },
 };
 
 /* The names of glibc that libstdc++.so.6 needs (bcn_so_glibc). */
@@ -3353,6 +3374,13 @@ static void bcn_win_qsort(void *base, size_t n, size_t size, int (*cmp)(const vo
     qsort(base, n, size, (int (*)(const void *, const void *))so_enter_or((void *)cmp));
 }
 
+static void bcn_win_qsort_r(void *base, size_t n, size_t size,
+                            int (*cmp)(const void *, const void *, void *), void *arg)
+{
+    qsort_r(base, n, size, (int (*)(const void *, const void *, void *))so_enter_or((void *)cmp),
+            arg);
+}
+
 static void *bcn_win_bsearch(const void *key, const void *base, size_t n, size_t size,
                              int (*cmp)(const void *, const void *))
 {
@@ -3525,6 +3553,7 @@ static const struct {
     { "pthread_key_create", (void *)bcn_win_pthread_key_create },
     { "pthread_once", (void *)bcn_win_pthread_once },
     { "qsort", (void *)bcn_win_qsort },
+    { "qsort_r", (void *)bcn_win_qsort_r },
 };
 
 /* The shim of aarch64 of NAME (a thread of the library, and on Windows
@@ -3764,6 +3793,9 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     if (!strcmp(name, "strerror_r"))
         return so_import(s, i, s->glibc ? (uintptr_t)bcn_so_gnu_strerror_r
                                         : (uintptr_t)bcn_so_xpg_strerror_r, out);
+    for (k = 0; !s->glibc && k < sizeof(bcn_so_musl) / sizeof(bcn_so_musl[0]); k++)
+        if (!strcmp(name, bcn_so_musl[k].name))
+            return so_import(s, i, (uintptr_t)bcn_so_musl[k].addr, out);
     for (k = 0; k < sizeof(bcn_so_shims) / sizeof(bcn_so_shims[0]); k++)
         if (!strcmp(name, bcn_so_shims[k].name))
             return so_import(s, i, (uintptr_t)bcn_so_shims[k].addr, out);

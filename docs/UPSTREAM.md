@@ -2886,6 +2886,85 @@ certificates and a directory with 3,000 files.
 its own, and give `telldir()` the index of a saved position, as the libc
 of FreeBSD does.
 
+### C81. x86_64: `fenv_t` has 8 bytes, and `fegetenv()` writes 32
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** `lrintl()` keeps an `fenv_t` on its stack. In a NIF, the
+call after it stopped the VM with `SIGSEGV`, because the saved `rbp` had a
+part of the state of the FPU:
+
+```c
+#include <fenv.h>
+#include <stdio.h>
+int main(void)
+{
+    struct { fenv_t env; long after[3]; } x = {0};
+    fegetenv(&x.env);
+    printf("%zu %lx %lx %lx\n", sizeof(x.env), x.after[0], x.after[1], x.after[2]);
+}
+```
+
+It prints `8`, and values that are not 0.
+
+**Cause.** `libc/runtime/fenv.h` has `typedef void *fenv_t` for x86_64.
+`fegetenv()` stores the 28 bytes of `fnstenv` and the 4 bytes of `mxcsr`.
+The type of musl has these 32 bytes.
+
+**Workaround in BEAM.com.** `lrintl()` of
+`c_src/cosmo/beam_com_nif_iso.c` is one `fistpll`.
+
+**Possible upstream fix.** A structure of 32 bytes for `fenv_t`, as in musl.
+
+### C82. aarch64: `strtold()` and `modfl()` use the long double of x86
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** On arm64, `strtold("1", NULL)` gives `4.10413e-4936`, and
+`modfl(2.5L, &whole)` with a value that the compiler does not know gives
+2.5 and 0.
+
+**Cause.** `strtold()` calls `strtorx()` of gdtoa, which writes the 80 bits
+of x86. `long double` of aarch64 has 128 bits, and gdtoa has `strtorQ()`
+for it. `modfl()` reads the exponent and the bits of the number with a
+structure of x86.
+
+**Workaround in BEAM.com.** `c_src/cosmo/beam_com_nif_iso.c` has the two
+functions, and `strtold_l()`.
+
+**Possible upstream fix.** `strtorQ()` in `third_party/gdtoa`, and
+`truncl()` in `modfl()` for each CPU.
+
+### C83. `sscanf()` with `%Lf` stores a double
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** `sscanf("2.5", "%Lf", &x)` with a `long double x = 0` gives
+1 and a value near 0, on both CPUs.
+
+**Cause.** `vcscanf()` reads the length `L` and then writes a `double` to
+the address. The other 8 bytes stay as they are.
+
+**Workaround in BEAM.com.** None. `std::stold()` and the streams of C++ use
+`strtold()`.
+
+**Possible upstream fix.** `strtold()` and a store of a `long double` for
+the length `L`.
+
+### C84. `wcstod()`, `wcstof()`, `wcstold()` and `swprintf()` stop the program
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** `wcstod(L"1", NULL)` stops the program with
+`assert(!"not implemented") failed`, and `swprintf()` with "not supported
+yet by cosmo libc". `std::stod(L"1")` and `std::to_wstring(1.5)` call them.
+
+**Workaround in BEAM.com.** `c_src/cosmo/beam_com_nif_iso.c` has the four
+functions, and `vswprintf()`. Each one uses the function for narrow text: a
+number has only characters of ASCII, and a text goes through UTF-8.
+
+**Possible upstream fix.** The same functions, or the ones of musl.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +

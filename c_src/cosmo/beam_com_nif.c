@@ -2263,6 +2263,9 @@ void bcn_range(struct bcn_module *m, uintptr_t *lo, uintptr_t *hi)
     *hi = (uintptr_t)m->data + m->data_size;
 }
 
+/* The functions of C that Cosmopolitan does not have. */
+#include "beam_com_nif_iso.c"
+
 /* The precompiled NIF libraries of Linux: bcn_load_so(). */
 /* BEAM_COM_NIF_DEBUG (below), also for beam_com_nif_so.c. */
 static int nif_debug;

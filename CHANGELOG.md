@@ -38,6 +38,15 @@ notes of its release.
   `BEAM_COM_CXX=FILE` gives the file for a computer with no network, and
   `BEAM_COM_CXX=0` turns the download off. `BEAM_COM_CC=clang` compiles the
   C code with clang too, for faster code. See "C++ code" in `docs/NIFS.md`.
+- A NIF can call all common functions of the C library. About 370 were
+  missing, for example `htonl()`, `strsep()`, `getline()`, `remainder()` and
+  the functions of `complex.h`, and the NIF did not load. Some functions
+  gave a wrong result or stopped the VM: `strtold()` and `modfl()` on
+  arm64, `lrintl()` on x86_64, `wcstod()` and `swprintf()`.
+- C code of a NIF on x86_64: a call with two `long double` arguments gets
+  the right values, and an `unsigned` result of a function of another
+  compiler is right as an index.
+- C code for the edge can have `\u00e9` in a text.
 - `beam.com` also compiles the C code of NIFs to WebAssembly, for the edge
   part of a program of `-o` and for `--target wasm32`, with the same
   sources and Makefiles. The compiler is wcc of xcc: about 1.1 MB in
