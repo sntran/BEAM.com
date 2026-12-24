@@ -5345,6 +5345,15 @@ The macro `__WCC_LONG64__` is there, and `__ILP32__` is not. The tests
 compare random programs of csmith with clang for x86_64, and SQLite with
 its result for wasm32.
 
+### XC17. `\u00e9` in a text, and escapes in a wide text
+
+`"\u00e9"` gave the text `u00e9`, with no message. A wide text went through
+bytes: `L"\x1a1"` lost its high bits, `L"a\0b"` ended at the 0, and the
+lexer read the escapes of `L"\\n"` two times, so it gave a new line.
+
+Workaround: `0001-front-end.patch` reads `\u` and `\U`, keeps the characters
+of a wide text in UTF-8 until the end, and reads each escape one time.
+
 ## OpenSSL
 
 Seen with OpenSSL 4.0.3, built with its assembly code by `step_openssl`
