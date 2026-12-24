@@ -913,6 +913,44 @@ defmodule BeamComMixTest do
       assert {"", ""} == StringIO.contents(input)
     end
 
+    test "release: the packages with no NIF, from the child", %{dir: dir} do
+      on_exit(fn -> :persistent_term.erase({:beam_com_build, :missing_nifs}) end)
+
+      # In the child, missing_nif/1 writes the names into the file.
+      code = """
+      #!/bin/sh
+      printf 'nif_a.\\nnif_b.\\n' > "$BEAM_COM_MISSING_NIFS"
+      mkdir "$BEAM_COM_MIX_OUT/app"
+      """
+
+      exe = write(dir, ~c"exe.sh", code)
+      :ok = :file.change_mode(exe, 0o755)
+      out = :filename.join(dir, ~c"out")
+      :ok = :file.make_dir(out)
+
+      assert :filename.join(out, ~c"app") ==
+               :beam_com_mix.release(dir, %{out: out, exe: exe})
+
+      assert [:nif_a, :nif_b] == :beam_com_build.missing_nifs()
+      assert ["exe.sh", "out"] == Enum.sort(File.ls!(dir))
+
+      file = :filename.join(dir, ~c"names")
+      System.put_env("BEAM_COM_MISSING_NIFS", to_string(file))
+      on_exit(fn -> System.delete_env("BEAM_COM_MISSING_NIFS") end)
+      for name <- [:nif_a, :"nif-c"], do: :beam_com_build.missing_nif(name)
+      assert {:ok, [:nif_a, :"nif-c"]} == :file.consult(file)
+      assert [:nif_a, :nif_b, :"nif-c"] == :beam_com_build.missing_nifs()
+    end
+
+    test "with_code_path/1: the code path of the start, for one call", %{dir: dir} do
+      on_exit(fn -> :persistent_term.erase({:beam_com_mix, :code_path}) end)
+      assert false == :beam_com_mix.with_code_path(fn -> dir in :code.get_path() end)
+      :persistent_term.put({:beam_com_mix, :code_path}, [dir | :code.get_path()])
+      assert true == :beam_com_mix.with_code_path(fn -> dir in :code.get_path() end)
+      catch_throw(:beam_com_mix.with_code_path(fn -> throw(:no) end))
+      refute dir in :code.get_path()
+    end
+
     test "release: an error removes the directory of the release", %{dir: dir} do
       # A program in place of beam.com: it prints bytes that are not
       # UTF-8, and it makes no release.

@@ -50,6 +50,8 @@ no network, or with a status 504), and the C compiler of `beam.com` made
 no library for it. The program runs one time with no NIF, with a warning,
 and the next run builds again. When the server does not have the file (for
 example a status 404), the build stays.
+The same applies to a dep with C++ code when `beam.com` does not get its
+C++ compiler (`docs/NIFS.md`, "C++ code"), for each error of the download.
 
 `INPUT` is one of these:
 
