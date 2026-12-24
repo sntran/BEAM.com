@@ -15,7 +15,12 @@ defmodule BeamComCxxTest do
 
   setup %{tmp_dir: tmp_dir} do
     old = for name <- ["BEAM_COM_CXX", "BEAM_COM_CACHE"], do: {name, System.get_env(name)}
-    on_exit(fn -> System.put_env(old) end)
+
+    on_exit(fn ->
+      System.put_env(old)
+      :persistent_term.erase({:beam_com_cxx, :failed})
+    end)
+
     cache = Path.join(tmp_dir, "cache")
     System.put_env("BEAM_COM_CACHE", cache)
     System.delete_env("BEAM_COM_CXX")
@@ -137,6 +142,21 @@ defmodule BeamComCxxTest do
     end)
 
     refute File.exists?(dir)
+  end
+
+  test "failed/0: the next beam.com can get the file", %{pin: pin, archive: file} do
+    refute :beam_com_cxx.failed()
+    error(pin, ~c"0")
+    refute :beam_com_cxx.failed()
+    assert {:ok, _} = :beam_com_cxx.get(pin, file)
+    refute :beam_com_cxx.failed()
+
+    other = %{pin | sha256: :lists.duplicate(64, ?0)}
+    capture_io(:stderr, fn -> error(other, false) end)
+    assert :beam_com_cxx.failed()
+    # The build has a part with no C++ code, also when a later get works.
+    assert {:ok, _} = :beam_com_cxx.get(pin, file)
+    assert :beam_com_cxx.failed()
   end
 
   test "unpack/2: another build made the folder", %{data: data, dir: dir} do

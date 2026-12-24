@@ -362,6 +362,11 @@ in the cache (about 80 MB there), so the next build needs no network. You
 do not have to change the project: `port_specs`, a `Makefile` with `c++`, `g++` or
 `clang++`, and the files of `c_src/` work as for C.
 
+When the download fails, C++ code of the project stops the build, and a dep
+gets a warning. `beam.com DIR` then runs the program one time with no NIF of
+the dep, and the next run tries again. `beam.com mix compile` tries again
+at its next call.
+
 The download is clang 19 with libc++ and the headers, made by
 `scripts/cxx.sh`. It runs on each system of `beam.com`, and it compiles for
 both CPUs. Thus a program of `-o` has the C++ code of both CPUs, as for C.

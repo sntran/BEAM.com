@@ -131,12 +131,11 @@ write(Name, Dir, Priv, Options) ->
                           Path <- [filename:join(Priv, file(Lib, Arch))],
                           Inputs <- [inputs(Dir, L)],
                           not fresh(Path, Inputs),
-                          not (Again andalso fresh(Failed(Arch), Inputs)),
+                          not (Again andalso fresh(Failed(Arch), Inputs) andalso tried(Failed(Arch))),
                           ok =:= filelib:ensure_dir(Path)],
             [case Result of
                  ok -> file:delete(Failed(Arch));
-                 {error, _} -> ok = filelib:ensure_dir(Failed(Arch)),
-                               ok = file:write_file(Failed(Arch), "")
+                 {error, _} -> failed(Failed(Arch))
              end || {_, Arch, Result} <- Results],
             Status = [problems(Dep, Name, Priv, Lib, [{Arch, Why} || {L, Arch, {error, Why}} <- Results,
                                                                      L =:= Lib])
@@ -159,9 +158,29 @@ write(Name, Dir, Priv, Options) ->
     end.
 
 write_make(Name, What, Priv, Archs0, Dep, Again) ->
-    Archs = [Arch || Arch <- Archs0, not (Again andalso filelib:is_dir(tree(Priv, Name, Arch)))],
+    Failed = fun(Arch) -> filename:join(tree(Priv, Name, Arch), "failed") end,
+    Archs = [Arch || Arch <- Archs0, not (Again andalso filelib:is_dir(tree(Priv, Name, Arch))
+                                              andalso tried(Failed(Arch)))],
     {_, Errors} = make_write(Name, What, Priv, Archs),
+    [failed(Failed(Arch)) || {Arch, _} <- Errors],
     problems(Dep, Name, Priv, "*", Errors).
+
+%% The file of a build that failed. With no clang, because a download
+%% failed, the next beam.com tries again: then the file has the number of
+%% this process.
+failed(File) ->
+    ok = filelib:ensure_dir(File),
+    ok = file:write_file(File, case beam_com_cxx:failed() of
+                                   true -> os:getpid();
+                                   false -> ""
+                               end).
+
+%% No beam.com needs to try the build again that wrote File (failed/1).
+tried(File) ->
+    case file:read_file(File) of
+        {ok, <<_, _/binary>> = Pid} -> binary_to_list(Pid) =:= os:getpid();
+        _ -> true
+    end.
 
 compiled(_Name, []) -> ok;
 compiled(Name, Outs) ->
@@ -320,7 +339,8 @@ problem(true, Name, Arch, Why) ->
                        _ -> {" for " ++ Arch, " on that CPU"}
                    end,
     io:format(standard_error, "~ts: warning: the C code of ~ts is not compiled~ts, so its NIF "
-              "does not load~ts: ~ts~n", [beam_com_make:name(), Name, For, Where, Why]);
+              "does not load~ts: ~ts~n", [beam_com_make:name(), Name, For, Where, Why]),
+    Arch =/= ?EDGE andalso beam_com_cxx:failed() andalso beam_com_build:missing_nif(Name);
 problem(false, _Name, any, Why) ->
     throw({error, "the C code: ~ts", [Why]});
 problem(false, _Name, ?EDGE, Why) ->

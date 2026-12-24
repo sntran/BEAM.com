@@ -89,14 +89,21 @@ release(Dir0, Opts) ->
               #{exe := E} -> E;
               _ -> beam_com_build:executable()
           end,
+    %% The child writes the packages of beam_com_build:missing_nif/1 there.
+    Missing = Out ++ ".missing",
     Nifs = [{"BEAM_COM_NIF_PLATFORMS", atom_to_list(maps:get(nif_platforms, Opts, all))},
-            {"BEAM_COM_NIF_EDGE", atom_to_list(maps:get(nif_edge, Opts, none))}],
+            {"BEAM_COM_NIF_EDGE", atom_to_list(maps:get(nif_edge, Opts, none))},
+            {"BEAM_COM_MISSING_NIFS", Missing}],
     try
-        release(Dir0, Dir, Out, Exe, Nifs)
+        Release = release(Dir0, Dir, Out, Exe, Nifs),
+        [beam_com_build:missing_nif(Name) || {ok, Names} <- [file:consult(Missing)], Name <- Names],
+        Release
     catch
         Class:Reason:Stack ->
             _ = file:del_dir_r(Out),
             erlang:raise(Class, Reason, Stack)
+    after
+        file:delete(Missing)
     end.
 
 release(Dir0, Dir, Out, Exe, Nifs) ->

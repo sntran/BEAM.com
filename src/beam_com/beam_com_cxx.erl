@@ -15,7 +15,7 @@
 %% get its place from the variables of env/0.
 -module(beam_com_cxx).
 
--export([env/0, get/0]).
+-export([env/0, get/0, failed/0]).
 
 -ifdef(TEST).
 -export([get/2, unpack/2, cpu/2]).
@@ -46,10 +46,19 @@ get() ->
         Pin -> beam_com_mix:with_code_path(fun() -> get(Pin, os:getenv("BEAM_COM_CXX")) end)
     end.
 
+%% True after a get/0 that did not get the file, for example with no
+%% network: the next beam.com can get it. So a build with no C++ code must
+%% not stay as the result (beam_com_build:missing_nif/1).
+failed() ->
+    persistent_term:get({?MODULE, failed}, false).
+
 %% The same for the file Pin and the value of BEAM_COM_CXX (false: not set).
 %% The builds of the two CPUs run at the same time: one of them gets it.
 get(Pin, From) ->
-    global:trans({?MODULE, self()}, fun() -> get_one(Pin, From) end, [node()]).
+    Result = global:trans({?MODULE, self()}, fun() -> get_one(Pin, From) end, [node()]),
+    element(1, Result) =:= error andalso From =/= "0" andalso
+        persistent_term:put({?MODULE, failed}, true),
+    Result.
 
 get_one(#{name := Name} = Pin, From) ->
     Dir = dir(Pin),
