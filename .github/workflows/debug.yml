@@ -12,125 +12,10 @@ env:
   EMSDK_VERSION: "6.0.10"
 
 jobs:
-  build:
-    name: Build
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      JIT: "1"
-      CC: cosmocc
-      AR: cosmoar
-      OUT: ${{ github.workspace }}/build/beam.com
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Cache cosmocc
-        id: cache_cosmocc
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: build/cosmocc
-          # "checked": the cache of a download with its SHA-256 checked.
-          key: cosmocc-${{ env.COSMOCC_VERSION }}-checked
-
-      - name: Download cosmocc
-        # The GNU make of the host gets cosmocc. Then the make of cosmocc
-        # runs the build (the Makefile).
-        run: make toolchain
-
-      - name: Cache OpenSSL
-        id: cache_openssl
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: build/openssl
-          key: openssl-${{ env.OPENSSL_VERSION }}-cosmocc-${{ env.COSMOCC_VERSION }}-asm-${{ hashFiles('patches/openssl/**') }}
-
-      - name: Register the APE loader
-        # Lets the kernel run APE files (the OTP build runs the tools it
-        # builds). WINE and other MZ handlers on the runner are disabled.
-        run: |
-          sudo cp build/cosmocc/bin/ape-x86_64.elf /usr/bin/ape
-          sudo sh -c 'echo -1 > /proc/sys/fs/binfmt_misc/status' || true
-          sudo sh -c 'echo 1 > /proc/sys/fs/binfmt_misc/status' || true
-          sudo sh -c "echo ':APE:M::MZqFpD::/usr/bin/ape:' > /proc/sys/fs/binfmt_misc/register"
-          sudo sh -c "echo ':APE-jart:M::jartsr::/usr/bin/ape:' > /proc/sys/fs/binfmt_misc/register"
-
-      # The WebAssembly runtime of --target wasm32 (the step wasm_runtime):
-      # Emscripten, and OpenSSL built with it.
-      - name: Cache emsdk
-        id: cache_emsdk
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: build/emsdk
-          key: emsdk-${{ env.EMSDK_VERSION }}-checked
-
-      - name: Cache OpenSSL for WebAssembly
-        id: cache_openssl_for_webassembly
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: build/wasm/openssl
-          key: wasm-openssl-${{ env.OPENSSL_VERSION }}-emsdk-${{ env.EMSDK_VERSION }}
-
-      # The SHA-256 of the inputs of the runtime (the step wasm_runtime_key
-      # of scripts/steps.sh) for its cache key: a change of another step
-      # of scripts/steps.sh keeps the key.
-      - name: The inputs of the WebAssembly runtime
-        run: |
-          # Each file that a step reads must be in the key of the step.
-          sh scripts/steps.sh check_keys
-          k=$(sh scripts/steps.sh wasm_runtime_key)
-          echo "WASM_RUNTIME_INPUTS=$k" >> "$GITHUB_ENV"
-
-      # The WebAssembly runtime (the step wasm_runtime, about 4 minutes).
-      # The step keeps it only when the SHA-256 of its inputs is the one
-      # in build/wasm-runtime/inputs, else it builds it again. The job unit
-      # restores it with the same key. So this cache also saves in a pull
-      # request: the job unit of the same run needs it.
-      - name: Cache the WebAssembly runtime
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: build/wasm-runtime
-          key: wasm-runtime-${{ env.OTP_VERSION }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.WASM_RUNTIME_INPUTS }}
-
-      # clang and ld64.lld build the helper dylib of macOS for the NIF
-      # dylibs that dyld loads (scripts/enif_dylib.sh), and the probe of
-      # the loader of dylibs in the step test.
-      - name: Install clang and lld
-        run: |
-          for try in 1 2; do
-            sudo timeout 120 apt-get update -q &&
-              sudo timeout 600 apt-get install -y -q -o Acquire::Retries=3 --no-install-recommends \
-                clang lld &&
-              break
-            echo "Try $try to install clang and lld failed."
-            [ "$try" = 2 ] && exit 1
-            sleep 10
-          done
-          clang --version | head -n 1
-          command -v ld64.lld || ls /usr/bin/ld64.lld*
-
-      - name: Build
-        run: build/cosmocc/bin/make
-
-      - name: Get the C++ compiler
-        run: sh scripts/cxx_files.sh build/cosmocc build/cxx/work build/cxx/out
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: cxx
-          path: build/cxx/out/cxx-*-x86_64.tar.zst
-          compression-level: 0
-
-      - name: Upload beam.com
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: beam.com
-          path: build/beam.com
-          if-no-files-found: error
-
   stress:
-    needs: build
     name: ${{ matrix.name }} ${{ matrix.mode }} ${{ matrix.n }}
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -146,10 +31,14 @@ jobs:
         with:
           name: beam.com
           path: bin
+          run-id: 51646273507
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: cxx
           path: cxx
+          run-id: 51646273507
+          github-token: ${{ github.token }}
       - name: Stress
         shell: pwsh
         env:
@@ -159,13 +48,12 @@ jobs:
           $exe = (Resolve-Path bin/beam.exe).Path
           $env:BEAM_COM_CXX = (Get-ChildItem cxx/*.zst).FullName
           $root = "D:\stress"; New-Item -ItemType Directory $root | Out-Null
-          # Jobs 1 and 2: one build at a time, as in CI. Else 3 at a time.
-          $workers = if ([int]$env:N -le 2) { 1 } else { 3 }
+          $workers = 3
           Copy-Item -Recurse tests/programs/cxx_src_check "$root\p0"
           $env:BEAM_COM_CACHE = "$root\c0"
           & $exe "$root\p0" 2>&1 | Select-Object -Last 30
           1..$workers | ForEach-Object { Copy-Item -Recurse "$root\c0" "$root\c$_"; Copy-Item -Recurse "$root\p0" "$root\p$_" }
-          $end = (Get-Date).AddMinutes(18)
+          $end = (Get-Date).AddMinutes(42)
           $all = 1..$workers | ForEach-Object -ThrottleLimit 4 -Parallel {
               $w = $_; $root = $using:root; $exe = $using:exe; $end = $using:end
               $n = 0; $bad = 0; $texts = @()
@@ -180,9 +68,21 @@ jobs:
                   $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false
                   $p = [System.Diagnostics.Process]::Start($psi)
                   $e = $p.StandardError.ReadToEndAsync(); $o = $p.StandardOutput.ReadToEndAsync()
-                  if (-not $p.WaitForExit(300000)) { $p.Kill($true); $code = "timeout" } else { $code = $p.ExitCode }
+                  $diag = ""
+                  if (-not $p.WaitForExit(200000)) {
+                      $code = "timeout"
+                      $list = Get-CimInstance Win32_Process
+                      $mine = @($p.Id); $n0 = 0
+                      while ($mine.Count -ne $n0) { $n0 = $mine.Count; $mine += @($list | Where-Object { $mine -contains $_.ParentProcessId -and $mine -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId }) }
+                      $diag = ($list | Where-Object { $_.CommandLine -match "beam|stress|cxx|clang|make" } | ForEach-Object { "DIAG {0} parent {1} tree {2} started {3:T} cpu {4} threads {5}: {6}" -f $_.ProcessId, $_.ParentProcessId, ($mine -contains $_.ProcessId), $_.CreationDate, (($_.KernelModeTime + $_.UserModeTime) / 1e7), $_.ThreadCount, "$($_.CommandLine)".Substring(0, [Math]::Min(300, "$($_.CommandLine)".Length)) }) -join "`n"
+                      $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
+                      if (Test-Path $cdb) {
+                          foreach ($id in $mine) { $diag += "`nDIAG stacks of $id`n" + ((& $cdb -pv -p $id -c "~*kn 14; q" 2>&1 | Where-Object { $_ -match "^\s*[0-9a-f]+ [0-9a-f]+``|Id:" }) -join "`n") }
+                      } else { $diag += "`nDIAG no cdb" }
+                      $p.Kill($true)
+                  } else { $code = $p.ExitCode }
                   $text = $e.Result + $o.Result
-                  if ($code -ne 0 -or -not $text.Contains($want)) { $bad++; $texts += "=== worker $w, run $n, exit $code, $(Get-Date -Format T)`n$text" }
+                  if ($code -ne 0 -or -not $text.Contains($want)) { $bad++; $texts += "=== worker $w, run $n, exit $code, $(Get-Date -Format T)`n$text`n$diag" }
               }
               [pscustomobject]@{ N = $n; Bad = $bad; Texts = $texts }
           }
