@@ -486,6 +486,9 @@ if (Test-Path "examples") {
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     $script:Limit = 900
     Check "beam.com" $cxx @("tests/programs/cxx_src_check") -Net
+    # The same with Mix: it compiles the deps with rebar3, and it removes
+    # the applications that the project does not need from the code path.
+    Check "beam.com" '(?m)^cxx_src_check: simdjsone: ok@@(?m)^cxx_src_check: ok' @("tests/programs/cxx_src_check", "--tool", "mix-release") -Net
     $script:Limit = $limitSaved
     $env:PATH = $path
     Remove-Item env:BEAM_COM_CXX -ErrorAction SilentlyContinue

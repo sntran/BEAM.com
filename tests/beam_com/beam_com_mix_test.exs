@@ -913,6 +913,15 @@ defmodule BeamComMixTest do
       assert {"", ""} == StringIO.contents(input)
     end
 
+    test "with_code_path/1: the code path of the start, for one call", %{dir: dir} do
+      on_exit(fn -> :persistent_term.erase({:beam_com_mix, :code_path}) end)
+      assert false == :beam_com_mix.with_code_path(fn -> dir in :code.get_path() end)
+      :persistent_term.put({:beam_com_mix, :code_path}, [dir | :code.get_path()])
+      assert true == :beam_com_mix.with_code_path(fn -> dir in :code.get_path() end)
+      catch_throw(:beam_com_mix.with_code_path(fn -> throw(:no) end))
+      refute dir in :code.get_path()
+    end
+
     test "release: an error removes the directory of the release", %{dir: dir} do
       # A program in place of beam.com: it prints bytes that are not
       # UTF-8, and it makes no release.

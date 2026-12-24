@@ -43,7 +43,7 @@ env() ->
 get() ->
     case pin() of
         none -> {error, "it needs clang, and this beam.com does not know where to get it"};
-        Pin -> get(Pin, os:getenv("BEAM_COM_CXX"))
+        Pin -> beam_com_mix:with_code_path(fun() -> get(Pin, os:getenv("BEAM_COM_CXX")) end)
     end.
 
 %% The same for the file Pin and the value of BEAM_COM_CXX (false: not set).

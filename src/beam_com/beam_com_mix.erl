@@ -21,6 +21,7 @@
 -export([reasons/1, release/2, child/0]).
 %% The hooks of Mix in the tools of Elixir (patches/elixir/0004 to 0007).
 -export([start_hook/1, compiled/0, started/0, rebar_config/2, compilers/1, linked/0]).
+-export([with_code_path/1]).
 
 -define(NPM, "https://registry.npmjs.org").
 %% The metadata of one version of a package on npm has some KB.
@@ -434,10 +435,21 @@ lock_source(_) ->
 start_hook(Priv) ->
     persistent_term:put({?MODULE, priv}, Priv),
     persistent_term:put({?MODULE, linked}, linked_apps()),
+    persistent_term:put({?MODULE, code_path}, code:get_path()),
     [{module, M} = code:ensure_loaded(M)
-     || M <- [?MODULE, beam_com, beam_com_cc, beam_com_cc_make, beam_com_make, beam_com_elixir,
-             beam_com_rustler, beam_com_wasm, beam_com_build]],
+     || M <- [?MODULE, beam_com, beam_com_cc, beam_com_cc_make, beam_com_cxx, beam_com_make,
+             beam_com_elixir, beam_com_rustler, beam_com_wasm, beam_com_build]],
     ok.
+
+%% Runs Fun with the code path of the start of the tool. Mix removes each
+%% application that the project does not need, for example ssl, and
+%% beam_com_cxx needs it for a download.
+with_code_path(Fun) ->
+    New = persistent_term:get({?MODULE, code_path}, []) -- code:get_path(),
+    ok = code:add_pathsz(New),
+    try Fun()
+    after [code:del_path(Dir) || Dir <- New]
+    end.
 
 %% The packages whose NIF is linked into beam.com.
 linked() ->

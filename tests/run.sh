@@ -887,6 +887,10 @@ if [ -d examples ]; then
         done
         export BEAM_COM_CXX="${BEAM_COM_CXX:-}"
         net_check beam.com "$cxx_want" tests/programs/cxx_src_check
+        # The same with Mix: it compiles the deps with rebar3, and it removes
+        # the applications that the project does not need from the code path.
+        net_check beam.com '^cxx_src_check: simdjsone: ok$@@^cxx_src_check: ok$' \
+            tests/programs/cxx_src_check --tool mix-release
         unset BEAM_COM_CXX
         limit=$limit_saved
         rm -rf tests/programs/cxx_src_check/_build tests/programs/cxx_src_check/deps
