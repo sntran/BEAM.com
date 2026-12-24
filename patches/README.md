@@ -118,6 +118,16 @@ project").
 | `0012-objects-of-cxx.patch` | `tccelf.c`, `libtcc.c`, `tcc.h`, `elf.h` | The linker keeps one copy of an inline function (COMDAT), runs the constructors in the order of their priorities, and removes unused functions (`--gc-sections`). | T10 |
 | `0013-got-addend.patch` | `x86_64-link.c` | The addend of a relocation of the GOT. | T11 |
 
+## LLVM (`patches/llvm/`)
+
+`scripts/cxx.sh` applies `NAME.patch` to the source NAME of LLVM, with
+`patch -p1`, for the C++ compiler that `beam.com` downloads
+([`docs/NIFS.md`](../docs/NIFS.md), "C++ code").
+
+| Patch | File | What it does | Items |
+|---|---|---|---|
+| `compiler-rt.patch` | `lib/builtins/emutls.c` | The `thread_local` variables of a thread live until their destructors are done. | LL1 |
+
 ## xcc (`patches/xcc/`)
 
 `scripts/xcc.sh` applies them, with `patch -p1`, for the C compiler that

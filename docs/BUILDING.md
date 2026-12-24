@@ -128,6 +128,8 @@ or rebar3. A custom build can have more, or less:
   Rust). Only with `ELIXIR=1`.
 - `TINYCC=0`: leave out the C compiler and the make for the C code of
   NIFs (about 2.4 MB; see "C code of a project" in [`NIFS.md`](NIFS.md)).
+  Such a `beam.com` also compiles no C++ code. The C++ compiler is not a
+  part of the build: `beam.com` downloads it ("The C++ compiler", below).
 - `XCC=0`: leave out the C compiler that makes WebAssembly for the edge
   (about 1.1 MB; see "C code at the edge" in [`NIFS.md`](NIFS.md)). The
   default is the value of `WASM`.
@@ -592,6 +594,35 @@ The build itself has no token.
   files (`nif_part_key`, `otp_part_key` and `elixir_part_key` in
   `scripts/steps.sh`): add a setting or a file that a step of a part
   starts to read.
+
+## The C++ compiler
+
+`beam.com` downloads a C++ compiler for the first C++ code of a project
+([`NIFS.md`](NIFS.md), "C++ code"). `scripts/cxx.sh` makes its two files,
+one for the computers of each CPU:
+
+- the clang of `cosmocc`, with only the half for the CPU of the computer
+  (`scripts/ape_half.py`), so the file has about 20 MB, not 45
+- libc++, libc++abi and the functions of compiler-rt for both CPUs,
+  compiled with that clang from the source of LLVM (with `patches/llvm`)
+- the headers of clang, libc++ and musl
+
+`scripts/cxx_pins.sh` has the versions, and the size and the SHA-256 of
+the two files. The build writes them into `beam.com`. The files are assets
+of the prerelease `cxx` of the repository. A file of it never changes,
+because each `beam.com` needs the file that it was made with. The job edge
+of CI puts new files there (`scripts/publish_cxx.sh`).
+
+To change the compiler:
+
+1. Change the script, a patch or a version, and count `CXX_VERSION` up.
+2. Run `sh scripts/cxx.sh build/cosmocc build/cxx/work build/cxx/out` (about
+   2 minutes, with `zstd` and `python3`), or push the branch: the job build
+   of CI prints the new values and stops.
+3. Put the values into `scripts/cxx_pins.sh`.
+
+To test it before the prerelease has the files, give the file to
+`beam.com` with `BEAM_COM_CXX=FILE`.
 
 ## The keys of the steps
 

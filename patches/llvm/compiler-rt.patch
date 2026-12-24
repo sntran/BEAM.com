@@ -1,0 +1,19 @@
+The thread_local variables live until the C++ destructors are done
+
+A thread_local variable of __emutls_get_address() is in memory that the
+destructor of a pthread key frees. libc++abi calls the C++ destructors of
+these variables from the destructor of another key, and the order of two
+keys has no rule. LLVM keeps the memory for one more round of the
+destructors on Android. beam.com needs the same.
+
+--- a/lib/builtins/emutls.c
++++ b/lib/builtins/emutls.c
+@@ -12,7 +12,7 @@
+ 
+ #include "int_lib.h"
+ 
+-#ifdef __BIONIC__
++#if 1 // __BIONIC__, and beam.com: its C library has the same order
+ // There are 4 pthread key cleanup rounds on Bionic. Delay emutls deallocation
+ // to round 2. We need to delay deallocation because:
+ //  - Android versions older than M lack __cxa_thread_atexit_impl, so apps

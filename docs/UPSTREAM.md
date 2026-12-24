@@ -9,7 +9,7 @@ The groups, and the prefix of their ids: Cosmopolitan (C), WAMR (W),
 Erlang/OTP (O), Emscripten (EM), workerd and Cloudflare Workers (CF),
 V8 (V), websock_adapter (WS), Livebook (L), Elixir (EX), Elixir packages with
 NIFs (E), Blink (B), rustler (R), fine (F), wasi-libc (WL), TinyCC (T),
-xcc (XC) and OpenSSL (SSL).
+LLVM (LL), xcc (XC) and OpenSSL (SSL).
 
 [`patches/README.md`](../patches/README.md) lists each patch file of
 BEAM.com, and the ids of the items that it is for.
@@ -5117,6 +5117,23 @@ void f(void) { if (maybe) maybe(); }   /* gcc -O2 -fPIC -c, tcc -shared */
 ```
 
 Workaround: `patches/tinycc/0013-got-addend.patch`.
+
+## LLVM
+
+The C++ compiler that `beam.com` downloads (`scripts/cxx.sh`): clang 19.1.0
+of `cosmocc`, with libc++, libc++abi and compiler-rt 19.1.0.
+
+### LL1. The memory of a `thread_local` object is free before its destructor
+
+With `-femulated-tls`, a `thread_local` variable is in memory that the
+destructor of a pthread key frees. libc++abi calls the destructors of these
+objects from another key, or from `__cxa_thread_atexit_impl()`. The order of
+two keys has no rule, and the `__cxa_thread_atexit_impl()` of Cosmopolitan
+runs after the destructors of all keys (glibc: before them). compiler-rt
+keeps the memory for one more round of the destructors, but only on Android.
+
+Workaround: `patches/llvm/compiler-rt.patch` does it here too, and libc++abi
+always uses its own key (`-D__cxa_thread_atexit_impl=beam_com_none`).
 
 ## xcc
 
