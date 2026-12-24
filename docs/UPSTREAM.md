@@ -2929,8 +2929,10 @@ of x86. `long double` of aarch64 has 128 bits, and gdtoa has `strtorQ()`
 for it. `modfl()` reads the exponent and the bits of the number with a
 structure of x86.
 
-**Workaround in BEAM.com.** `c_src/cosmo/beam_com_nif_iso.c` has the two
-functions, and `strtold_l()`.
+**Workaround in BEAM.com.** `c_src/cosmo/beam_com_ldbl.c` has the two
+functions, and `strtold_l()`. It is in the VM, for the NIFs, and in TinyCC:
+on arm64, the compiler gave each `long double` constant of the C code a
+wrong value.
 
 **Possible upstream fix.** `strtorQ()` in `third_party/gdtoa`, and
 `truncl()` in `modfl()` for each CPU.

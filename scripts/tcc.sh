@@ -68,7 +68,7 @@ build() {
     rm -rf "$d"
     mkdir -p "$d/zip/tcc" "$d/zip/erl" "$d/obj"
     PATH="$cosmocc/bin:$PATH" cosmocc -Os -mtiny -w -I"$tree" "-D$def" -DONE_SOURCE=1 \
-        -o "$d/tcc.com" "$tree/tcc.c"
+        -o "$d/tcc.com" "$tree/tcc.c" "$root/c_src/cosmo/beam_com_ldbl.c"
     mv "$work/headers/$arch/generic" "$work/headers/$arch/arch" "$d/zip/"
     cp "$tree"/include/*.h "$d/zip/tcc/"
     rm "$d/zip/tcc/tccdefs.h"

@@ -667,7 +667,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_nif_so.c "$ROOT"/c_src/cosmo/beam_com_nif_macho.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_glibc.c "$ROOT"/c_src/cosmo/beam_com_nif_epoll.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_net.c "$ROOT"/c_src/cosmo/beam_com_nif_tty.c \
-       "$ROOT"/c_src/cosmo/beam_com_nif_iso.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_iso.c "$ROOT"/c_src/cosmo/beam_com_ldbl.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_libc.h "$ROOT"/c_src/cosmo/beam_com_nif_cxx.h \
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
@@ -1570,7 +1570,7 @@ step_files() {
         bundle) echo "src priv licenses c_src/cosmo/*.inetrc c_src/wasm/include LICENSE NOTICE
                       scripts/nif_object.sh scripts/enif_dylib.sh c_src/cosmo/beam_com_enif_dylib.c
                       scripts/tcc.sh scripts/tcc_pins.sh scripts/tcc_source.sh patches/tinycc c_src/tcc
-                      scripts/musl_headers.sh scripts/cxx_pins.sh
+                      c_src/cosmo/beam_com_ldbl.c scripts/musl_headers.sh scripts/cxx_pins.sh
                       scripts/xcc.sh scripts/xcc_pins.sh patches/xcc c_src/wcc" ;;
         *) echo "step_files: no step $1" >&2
            return 1 ;;
@@ -2078,6 +2078,7 @@ stage_tcc() {
         inc="$inc $i"
     done
     key=$(cat "$ROOT"/scripts/tcc*.sh "$ROOT/scripts/musl_headers.sh" "$ROOT"/patches/tinycc/* $(find "$ROOT/c_src/tcc" -type f | LC_ALL=C sort) \
+              "$ROOT/c_src/cosmo/beam_com_ldbl.c" \
               "$ERL_TOP"/erts/emulator/beam/erl_nif*.h | sha256sum)
     if [ "$(cat "$d/stamp" 2>/dev/null)" != "$key $COSMOCC_VERSION" ]; then
         log "Building TinyCC"
