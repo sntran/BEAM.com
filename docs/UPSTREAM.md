@@ -5068,6 +5068,9 @@ or a call, so the code was wrong:
 - `vector_size(N)` and `ext_vector_type(N)`: the type was one element.
 - `scalar_storage_order("big-endian")`, `ms_struct` and `ms_abi`.
 
+The type `__int128` is not there either. Its error was `';' expected`,
+which does not name it.
+
 Workaround: `patches/tinycc/0010-type-attributes.patch`. The modes for
 integers of 8 to 64 bits work in each form and place, as in GCC, and the
 others are errors. Six more programs of `gcc.c-torture` pass (`memclr`,

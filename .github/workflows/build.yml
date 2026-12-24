@@ -367,7 +367,7 @@ jobs:
             unzip -l "build/$name.com" > build/c_code.out
             case $name in
               c_src_check) libs="point_nif lang_nif jump_nif jiffy b64fast" ;;
-              cxx_src_check) libs="cxx_nif snappyer simdjsone lib/stringprep" ;;
+              cxx_src_check) libs="cxx_nif wide_nif snappyer simdjsone lib/stringprep" ;;
               *) libs="greet_nif brotli lz4 cmark sha3" ;;
             esac
             for lib in $libs; do

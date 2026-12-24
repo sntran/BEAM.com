@@ -1,6 +1,6 @@
 # C++ code that beam.com compiles itself (docs/NIFS.md, "C++ code"), with
 # the clang that it downloads one time: c_src/cxx_nif.cc of this project, and
-# packages of Hex. snappyer and stringprep have port_specs, and simdjsone
+# packages of Hex. c_src/wide_nif.c is C code that needs clang. snappyer and stringprep have port_specs, and simdjsone
 # has a Makefile. simdjsone is JSON with the vector instructions of the CPU.
 #
 #   beam.com tests/programs/cxx_src_check

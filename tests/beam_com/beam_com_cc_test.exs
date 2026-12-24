@@ -27,9 +27,11 @@ defmodule BeamComCcTest do
   @head "int sum(int a, int b);\n#ifndef OFFSET\n#define OFFSET 0\n#endif\n"
 
   setup %{tmp_dir: tmp_dir} do
-    old = System.get_env("BEAM_COM_CC")
-    on_exit(fn -> System.put_env([{"BEAM_COM_CC", old}]) end)
+    old = for name <- ["BEAM_COM_CC", "BEAM_COM_CXX"], do: {name, System.get_env(name)}
+    on_exit(fn -> System.put_env(old) end)
     System.delete_env("BEAM_COM_CC")
+    # No download of clang (beam_com_cxx_test.exs has the tests of it).
+    System.put_env("BEAM_COM_CXX", "0")
 
     write = fn files ->
       for {name, data} <- files do
@@ -150,6 +152,9 @@ defmodule BeamComCcTest do
             {[{~c"priv/x_drv.exe", [~c"c_src/x.c"]}], [], "is not a NIF library"},
             {[{~c"priv/x.so", [~c"c_src/x.c"]}], [{~c"LDFLAGS", ~c"-l ssl"}],
              "it needs the library ssl"},
+            {[{~c"priv/x.so", [~c"c_src/x.cc"]}],
+             [{~c"DRV_LDFLAGS", ~c"$DRV_LDFLAGS c_src/re2/obj/libre2.a -lstdc++"}],
+             "it links the file c_src/re2/obj/libre2.a"},
             {[{~c"priv/x.so", [~c"c_src/x.c"]}], [], "no file c_src/x.c"},
             {[:odd], [], "a port_specs entry of another form: odd"}
           ] do
@@ -437,10 +442,7 @@ defmodule BeamComCcTest do
       write.(%{"rebar.config" => ~s({port_specs, [{"priv/x.so", ["c_src/x.cc"]}]}.\n)})
 
       write.(%{"c_src/x.cc" => ""})
-      old = System.get_env("BEAM_COM_CXX")
-      on_exit(fn -> System.put_env([{"BEAM_COM_CXX", old}]) end)
-      System.put_env("BEAM_COM_CXX", "0")
-      why = "it is C++ code, and BEAM_COM_CXX=0 turns the C++ compiler off"
+      why = "it needs clang, the C++ compiler, and BEAM_COM_CXX=0 turns it off"
 
       assert {:error, ~c"the C code, for ~ts: ~ts", [_cpu, ^why]} =
                catch_throw(:beam_com_cc.nifs(:cc_app, dir, %{}))
@@ -455,6 +457,38 @@ defmodule BeamComCcTest do
         assert capture_io(:stderr, f) =~
                  ~r/warning: the C code of cc_app is not compiled for \w+, so its NIF does not load on that CPU: #{Regex.escape(why)}/
       end
+    end
+
+    test "needs_clang/1: only what clang has and TinyCC does not have" do
+      for text <- [
+            "x.c:1: error: the type '__int128' is not supported",
+            "x.c:1: error: cannot convert 'unsigned long' to 'struct __uint128__'",
+            "x.c:1: error: the attribute 'vector_size' is not supported",
+            "x.c:1: error: the attribute 'mode (TI)' is not supported",
+            "x.c:1: error: include file 'immintrin.h' not found",
+            "x.c:1: error: include file 'arm_neon.h' not found",
+            "x.c:9: error: implicit declaration of function 'vaddq_u8'",
+            "x.c:9: error: implicit declaration of function '__builtin_cpu_supports'"
+          ],
+          do: assert({text, true} == {text, :beam_com_cc.needs_clang(text)})
+
+      for text <- [
+            "x.c:1: error: include file 'sodium.h' not found",
+            "x.c:1: error: implicit declaration of function 'value'",
+            "x.c:1: error: ';' expected (got 'f')"
+          ],
+          do: assert({text, false} == {text, :beam_com_cc.needs_clang(text)})
+    end
+
+    test "C code that TinyCC does not know asks for clang", %{dir: dir, write: write} do
+      wide = "unsigned __int128 f(unsigned long a) { return (unsigned __int128)a * a; }\n"
+      write.(%{"c_src/x.c" => wide <> "ERL_NIF_INIT(x, f, 0, 0, 0, 0)\n"})
+
+      assert {:error, _, [_cpu, text]} = catch_throw(:beam_com_cc.nifs(:cc_app, dir, %{}))
+
+      assert text ==
+               "c_src/x.c:1: error: the type '__int128' is not supported: it needs clang, " <>
+                 "the C++ compiler, and BEAM_COM_CXX=0 turns it off"
     end
 
     test "an error and a warning of the compiler", %{dir: dir, write: write, cpu: cpu} do

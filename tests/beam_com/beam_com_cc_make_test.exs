@@ -385,7 +385,11 @@ defmodule BeamComCcMakeTest do
       assert to_string(text) == "make made no NIF library in priv/: nothing"
 
       for {recipe, text} <- [
-            {"$(CXX) -c x.cc", "it is C++ code, and BEAM_COM_CXX=0 turns the C++ compiler off"},
+            {"$(CXX) -c x.cc",
+             "it needs clang, the C++ compiler, and BEAM_COM_CXX=0 turns it off"},
+            {"echo '#include <immintrin.h>' > w.c; $(CC) -shared -o w.so w.c",
+             "w.c:1: error: include file 'immintrin.h' not found: it needs clang, the C++ compiler, " <>
+               "and BEAM_COM_CXX=0 turns it off"},
             {"cargo build", "error: the Makefile runs cargo, which beam.com does not have"},
             {"$(CC) -o prog x.c",
              "cc: error: the C compiler of beam.com makes NIF libraries (-shared), not programs"},

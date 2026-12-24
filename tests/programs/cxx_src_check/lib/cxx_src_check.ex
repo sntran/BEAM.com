@@ -26,6 +26,10 @@ defmodule CxxSrcCheck do
       check("C++: #{name}", fn -> parts[name] == want || (IO.inspect(parts[name]) && false) end)
     end
 
+    check("C with integers of 128 bits", fn ->
+      CxxSrcCheck.Wide.multiply(0xFFFFFFFFFFFFFFFF, 3) == {2, 4_294_967_286}
+    end)
+
     check("snappyer", fn ->
       {:ok, data} = :snappyer.compress(@text)
       byte_size(data) < 1000 and {:ok, @text} == :snappyer.decompress(data)

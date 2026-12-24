@@ -108,17 +108,22 @@ last(File, Key) ->
         error:_ -> none
     end.
 
-%% make/7 in a new copy. When the build calls c++, and the C++ compiler is
-%% not in the cache, beam_com_cxx gets it, and make runs again.
+%% make/7 in a new copy. make runs again when the build calls c++, and the
+%% C++ compiler is not in the cache: beam_com_cxx gets it. The same for C
+%% code that needs clang (beam_com_cc:needs_clang/1).
 new_make(What, Arch, Links, Files, Tree, Long) ->
     Cxx = beam_com_cxx:env(),
-    {_, _, _, Notes} = Result = new_make(What, Arch, Links, Files, Tree, Long, Cxx),
-    case Cxx =:= [] andalso binary:match(Notes, <<"needs the C++ compiler">>) =/= nomatch
-        andalso beam_com_cxx:get()
-    of
-        false -> Result;
-        {ok, Env} -> new_make(What, Arch, Links, Files, Tree, Long, Env);
-        {error, Why} -> {1, [], unicode:characters_to_binary(Why), Notes}
+    {Status, _, Text, Notes} = Result = new_make(What, Arch, Links, Files, Tree, Long, Cxx),
+    NeedsCxx = Cxx =:= [] andalso binary:match(Notes, <<"needs the C++ compiler">>) =/= nomatch,
+    NeedsClang = Status =/= 0 andalso Arch =/= "wasm32" andalso beam_com_cc:needs_clang(Text),
+    case (NeedsCxx orelse NeedsClang) andalso beam_com_cxx:get() of
+        false ->
+            Result;
+        {ok, Env} ->
+            new_make(What, Arch, Links, Files, Tree, Long,
+                     [{"BEAM_COM_CC", "clang"} || NeedsClang] ++ Env);
+        {error, Why} ->
+            {1, [], unicode:characters_to_binary([[Text, ": "] || NeedsClang] ++ Why), Notes}
     end.
 
 new_make(What, Arch, Links, Files, Tree, Long, Cxx) ->

@@ -1,8 +1,9 @@
 %% The C++ compiler for the C++ code of a NIF (docs/NIFS.md, "C++ code"):
-%% clang with libc++. It is large, and most projects have no C++ code, so
-%% beam.com does not have it. The first C++ code gets it: one file of about
-%% 20 MB for the CPU of the computer (scripts/cxx.sh). It stays in the
-%% cache, and compiles for both CPUs.
+%% clang with libc++. It is large, and most projects do not need it, so
+%% beam.com does not have it. The first C++ code gets it, and C code that
+%% TinyCC cannot compile (beam_com_cc:needs_clang/1): one file of about 20 MB
+%% for the CPU of the computer (scripts/cxx.sh). It stays in the cache, and
+%% compiles for both CPUs.
 %%
 %% priv/cc/cxx.term has the URL, the size and the SHA-256 of the file
 %% (scripts/cxx_pins.sh), so each beam.com takes only the file that it was
@@ -41,7 +42,7 @@ env() ->
 %% or {error, Text}.
 get() ->
     case pin() of
-        none -> {error, "it is C++ code, and this beam.com has no C++ compiler"};
+        none -> {error, "it needs clang, and this beam.com does not know where to get it"};
         Pin -> get(Pin, os:getenv("BEAM_COM_CXX"))
     end.
 
@@ -56,25 +57,25 @@ get_one(#{name := Name} = Pin, From) ->
         true ->
             {ok, variables(Dir)};
         false when From =:= "0" ->
-            {error, "it is C++ code, and BEAM_COM_CXX=0 turns the C++ compiler off"};
+            {error, "it needs clang, the C++ compiler, and BEAM_COM_CXX=0 turns it off"};
         false ->
             try
                 unpack(check(file(Pin, From), Pin), Dir),
                 {ok, variables(Dir)}
             catch
                 throw:{error, Format, Args} ->
-                    {error, io_lib:format("it is C++ code, and beam.com did not get the C++ compiler (" ++
+                    {error, io_lib:format("it needs clang, the C++ compiler, and beam.com did not get it (" ++
                                               Format ++ "). You can get the file ~ts on another "
                                               "computer: BEAM_COM_CXX=FILE gives it to beam.com",
                                           Args ++ [url(Pin)])};
                 error:{badmatch, {error, Why}} ->
-                    {error, io_lib:format("it is C++ code, and beam.com cannot write the C++ compiler "
+                    {error, io_lib:format("it needs clang, the C++ compiler, and beam.com cannot write "
                                           "~ts into ~ts: ~tp", [Name, Dir, Why])}
             end
     end.
 
 file(#{size := Size} = Pin, From) when From =:= false; From =:= "" ->
-    io:format(standard_error, "~ts: the project has C++ code. Getting the C++ compiler, one time "
+    io:format(standard_error, "~ts: the code of a NIF needs clang, the C++ compiler. Getting it one time "
               "(~b MB): ~ts~n", [beam_com_make:name(), (Size + 500000) div 1000000, url(Pin)]),
     beam_com_hex:http(get, url(Pin), [], none, Size, #{timeout => ?TIMEOUT, idle => ?IDLE});
 file(_Pin, From) ->

@@ -300,9 +300,9 @@ the plugin `pc` puts them too.
 The limits:
 
 - C++ code needs one download ("C++ code", below). The compiler of C knows
-  C11 and most extensions of GCC. It does not have `__int128`, and it does not have the vector types of SSE,
-  AVX and NEON (`vector_size`). Code that needs them stops with an error.
-  `arm_neon.h` has only the few functions that jiffy needs.
+  C11 and most extensions of GCC. It does not have `__int128` and the vector
+  types of SSE, AVX and NEON (`vector_size`, `immintrin.h`). C code that
+  needs them gets the compiler of C++ too, with the same download.
 - The C library, `libm` and the `enif_*` functions, and no other library:
   a flag `-lNAME` of `port_env` for another library gives an error, as
   does `ei.h`.
@@ -351,9 +351,10 @@ them out.
 
 C++ code needs a larger compiler. `beam.com` does not have it, because most
 projects do not need it. The first C++ code of a project or a package gets
-it: `beam.com` downloads one file of about 20 MB, and tells it. The file
-stays in the cache (about 80 MB there), so the next build needs no network. You do not have to
-change the project: `port_specs`, a `Makefile` with `c++`, `g++` or
+it, and C code with `__int128` or vector types: `beam.com` downloads one
+file of about 20 MB, and tells it. The file stays in the cache (about 80 MB
+there), so the next build needs no network. You do not have to change the
+project: `port_specs`, a `Makefile` with `c++`, `g++` or
 `clang++`, and the files of `c_src/` work as for C.
 
 The download is clang 19 with libc++ and the headers, made by
@@ -370,7 +371,7 @@ aarch64 does not use `x18`, so it also runs on Apple silicon.
 | --- | --- |
 | `BEAM_COM_CXX=FILE` | takes the file of the disk, not a download. For a computer with no network: the error of `beam.com` gives the URL. |
 | `BEAM_COM_CXX=0` | no download: C++ code is an error, or a warning for a dep |
-| `BEAM_COM_CC=clang` | clang compiles the C code too. Its code is faster, and it has `__int128` and the vector types of SSE, AVX and NEON. Delete `_build` after a change of this variable. |
+| `BEAM_COM_CC=clang` | clang compiles all the C code. Its code is faster. Delete `_build` after a change of this variable. |
 
 The limits:
 

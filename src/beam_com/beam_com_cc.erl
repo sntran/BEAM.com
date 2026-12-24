@@ -24,8 +24,9 @@
 %%      c_src/NAME.c with ERL_NIF_INIT is the library priv/NAME, with the
 %%      other files of c_src/*.c. NAME.cc, .cpp and .cxx too.
 %%
-%% TinyCC compiles C. C++ code gets clang, which beam_com_cxx downloads one
-%% time, and TinyCC links its objects. Code that needs a library of the
+%% TinyCC compiles C. C++ code, and C code that needs a type or a function
+%% that TinyCC does not have (needs_clang/1), get clang, which beam_com_cxx
+%% downloads one time, and TinyCC links its objects. Code that needs a library of the
 %% computer, and C++ code at the edge, gives a warning for a package, and an
 %% error for the project (a warning when its priv directory has the library
 %% of another build). BEAM_COM_CC=0 turns this module off, and
@@ -34,7 +35,7 @@
 -module(beam_com_cc).
 
 -export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/3, make/4, make_hook/1, edge/1, file/2,
-         note/1, is_long/1]).
+         note/1, is_long/1, needs_clang/1]).
 
 -ifdef(TEST).
 -export([flags/2, flags/3, words/1, inputs/2, fresh/2, rebar_config/1]).
@@ -466,6 +467,11 @@ spec({Regex, Target, Sources, Options}, Env0) ->
              || "-l" ++ L <- flags("x86_64", Env),
                 not lists:member(L, ["ei", "erl_interface", "c", "m", "pthread", "dl", "rt",
                                      "stdc++", "c++"])],
+            %% re2 makes this file with a script and the compiler of the
+            %% computer.
+            [throw({cc, io_lib:format("it links the file ~ts, which the package makes itself", [F])})
+             || F <- flags("x86_64", Env), lists:member(filename:extension(F), [".a", ".o", ".so"]),
+                hd(F) =/= $-],
             [#{name => Name, files => Sources,
                flags => fun(Arch) -> [F || F <- flags(Arch, Env), for_tcc(F)] end,
                cxx_flags => fun(Arch) -> flags(Arch, Env, ["CXXFLAGS", "DRV_CFLAGS", "DRV_CXXFLAGS"]) end}]
@@ -600,7 +606,7 @@ cc(Dir, #{files := Files, flags := Flags} = Lib, Arch, Out, Options) ->
         false ->
             {1, <<"this beam.com has no C compiler">>};
         _ when Clang, Arch =/= ?EDGE ->
-            cxx(Dir, Lib, Arch, Out);
+            cxx(Dir, Lib, Arch, Out, []);
         Tcc ->
             %% A function with no declaration is a name that no library has,
             %% so the NIF would not load. Not -w for a package: it hides
@@ -612,9 +618,18 @@ cc(Dir, #{files := Files, flags := Flags} = Lib, Arch, Out, Options) ->
             Args = ["-shared", "-o", filename:absname(Out), No] ++ Options ++ Flags(Arch) ++ Files,
             case [F || F <- Files, is_cxx(F)] of
                 [] ->
-                    {Status, _} = Result = run(Tcc, Args, [], Dir),
-                    Status =:= 0 orelse file:delete(Out),
-                    Result;
+                    case run(Tcc, Args, [], Dir) of
+                        {0, _} = Ok ->
+                            Ok;
+                        {_, Text} = Result ->
+                            _ = file:delete(Out),
+                            Error = message(Text),
+                            case Arch =/= ?EDGE andalso needs_clang(Error) andalso beam_com_cxx:get() of
+                                false -> Result;
+                                {ok, _} -> cxx(Dir, Lib, Arch, Out, [{"BEAM_COM_CC", "clang"}]);
+                                {error, Why} -> {1, unicode:characters_to_binary([Error, ": ", Why])}
+                            end
+                    end;
                 [F | _] ->
                     {1, iolist_to_binary([F, " is C++ code, and the compiler of beam.com for "
                                           "WebAssembly takes C"])}
@@ -623,12 +638,12 @@ cc(Dir, #{files := Files, flags := Flags} = Lib, Arch, Out, Options) ->
 
 %% The same for a library with C++ code, with the tools of a Makefile
 %% (c_src/cosmo/beam_com_cc.c): an object of each file, more than one file
-%% at the same time, and then the library.
-cxx(Dir, #{files := Files, flags := Flags, cxx_flags := CxxFlags}, Arch, Out) ->
+%% at the same time, and then the library. Env: more variables for the tools.
+cxx(Dir, #{files := Files, flags := Flags, cxx_flags := CxxFlags}, Arch, Out, Env0) ->
     maybe
         {ok, Vars} ?= beam_com_cxx:get(),
         {ok, Links} ?= beam_com_cc_make:links(),
-        Env = [{"BEAM_COM_CC_ARCH", Arch} | Vars],
+        Env = [{"BEAM_COM_CC_ARCH", Arch} | Env0 ++ Vars],
         Tool = fun(Name, Args) -> run(filename:join(Links, Name), Args, Env, Dir) end,
         Tmp = filename:absname(Out) ++ ".objects",
         ok = filelib:ensure_path(Tmp),
@@ -681,6 +696,16 @@ run(Program, Args, Env, Dir) ->
     Port = open_port({spawn_executable, Program}, [{args, Args}, {env, Env}, {cd, Dir}, exit_status,
                                                    stderr_to_stdout, binary, hide]),
     output(Port, []).
+
+%% The error Text of TinyCC is about something that clang has: an integer of
+%% 128 bits, a vector type, a header with the instructions of a CPU, or a
+%% builtin function. Another error of the code is the same with clang.
+needs_clang(Text) ->
+    re:run(Text, "the type '__int128' is not|'struct __u?int128__'"
+                 "|the attribute '(vector_size|ext_vector_type|mode \\(TI\\))' is not"
+                 "|include file '(\\w*intrin|arm_neon|arm_acle|cpuid)\\.h' not found"
+                 "|declaration of function '(__builtin_\\w+|v\\w+_[usfp]\\d+)'",
+           [{capture, none}]) =:= match.
 
 %% What does not work at the edge in C code that compiles (the warnings of
 %% wcc), as a text after the name of the package, or none:

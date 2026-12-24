@@ -103,13 +103,17 @@ defmodule BeamComCxxTest do
         assert [{:ok, vars}, {:ok, vars}, {:ok, vars}] = results
       end)
 
-    assert text =~ "the project has C++ code. Getting the C++ compiler, one time (0 MB): http:"
+    assert text =~
+             "the code of a NIF needs clang, the C++ compiler. Getting it one time (0 MB): http:"
+
     assert_received {:request, "/cxx-1-test.tar.zst"}
     refute_received {:request, _}
   end
 
   test "get/2: errors", %{pin: pin, data: data, archive: file, dir: dir} do
-    assert error(pin, ~c"0") == "it is C++ code, and BEAM_COM_CXX=0 turns the C++ compiler off"
+    assert error(pin, ~c"0") ==
+             "it needs clang, the C++ compiler, and BEAM_COM_CXX=0 turns it off"
+
     assert error(pin, ~c"/no/such/file") =~ "BEAM_COM_CXX: /no/such/file: no such file"
 
     # Another file: nothing of it goes into the cache.
@@ -121,7 +125,7 @@ defmodule BeamComCxxTest do
       text = error(pin, false)
 
       assert text =~
-               "it is C++ code, and beam.com did not get the C++ compiler (http://127.0.0.1:1/"
+               "it needs clang, the C++ compiler, and beam.com did not get it (http://127.0.0.1:1/"
 
       assert text =~
                "You can get the file http://127.0.0.1:1/cxx-1-test.tar.zst on another computer: " <>
@@ -153,6 +157,8 @@ defmodule BeamComCxxTest do
     # With no compiler in the cache, and no download.
     assert [] == :beam_com_cxx.env()
     System.put_env("BEAM_COM_CXX", "0")
-    assert {:error, ~c"it is C++ code, and BEAM_COM_CXX=0" ++ _} = :beam_com_cxx.get()
+
+    assert {:error, ~c"it needs clang, the C++ compiler, and BEAM_COM_CXX=0" ++ _} =
+             :beam_com_cxx.get()
   end
 end
