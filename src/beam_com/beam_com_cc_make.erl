@@ -23,7 +23,7 @@
 %% system, and on Windows the ones of c_src/cosmo/beam_com_sh.c.
 -module(beam_com_cc_make).
 
--export([build/3]).
+-export([build/3, links/0]).
 
 -ifdef(TEST).
 -export([files/1, copy/3, replace/2, libraries/2, shell/1, make_flags/1,
@@ -65,7 +65,7 @@ build(#{root := Root0} = What, Arch, Tree0) ->
             Files = files(Root),
             Last = filename:join(Tree, "last"),
             Key = {Files, maps:with([args, cwd, env, mix, app_path], What), Links,
-                   application:get_key(beam_com, vsn)},
+                   application:get_key(beam_com, vsn), os:getenv("BEAM_COM_CC")},
             case last(Last, Key) of
                 {ok, Libs} ->
                     {ok, Libs, none};
@@ -108,20 +108,33 @@ last(File, Key) ->
         error:_ -> none
     end.
 
-%% make/6 in a new copy.
+%% make/7 in a new copy. When the build calls c++, and the C++ compiler is
+%% not in the cache, beam_com_cxx gets it, and make runs again.
 new_make(What, Arch, Links, Files, Tree, Long) ->
+    Cxx = beam_com_cxx:env(),
+    {_, _, _, Notes} = Result = new_make(What, Arch, Links, Files, Tree, Long, Cxx),
+    case Cxx =:= [] andalso binary:match(Notes, <<"needs the C++ compiler">>) =/= nomatch
+        andalso beam_com_cxx:get()
+    of
+        false -> Result;
+        {ok, Env} -> new_make(What, Arch, Links, Files, Tree, Long, Env);
+        {error, Why} -> {1, [], unicode:characters_to_binary(Why), Notes}
+    end.
+
+new_make(What, Arch, Links, Files, Tree, Long, Cxx) ->
     _ = file:del_dir_r(Tree),
     ok = filelib:ensure_path(Tree),
     Work = work_dir(Tree),
-    try make(What, Arch, Links, Files, Work, Long)
+    try make(What, Arch, Links, Files, Work, Long, Cxx)
     after
         Work =:= Tree orelse file:del_dir_r(Work)
     end.
 
 %% The run in the directory Work: {Status, Libraries, Text, Notes}. Status 0:
 %% it worked, else Text is the error. Notes: what the compiler says about the
-%% edge. Long: "64" for a long of 64 bits at the edge, or false.
-make(#{root := Root} = What, Arch, Links, Files, Work, Long) ->
+%% edge, or that the build needs the C++ compiler. Long: "64" for a long of
+%% 64 bits at the edge, or false. Cxx: the variables of beam_com_cxx.
+make(#{root := Root} = What, Arch, Links, Files, Work, Long, Cxx) ->
     Src = filename:join(Work, maps:get(name, What, filename:basename(Root))),
     %% The build path of Mix, with the application in lib/NAME.
     Build = filename:join(Work, "mix_build"),
@@ -131,8 +144,8 @@ make(#{root := Root} = What, Arch, Links, Files, Work, Long) ->
     %% The compiler writes what does not work at the edge into this file
     %% too: a task of Mix can hide the output of make.
     Notes = filename:join(Work, "notes"),
-    Env = [{"BEAM_COM_CC_NOTES", Notes}, {"BEAM_COM_CC_LONG", Long}
-           | env(Arch, Links, App, [{N, replace(V, Paths)} || {N, V} <- maps:get(env, What, [])])],
+    Env = [{"BEAM_COM_CC_NOTES", Notes}, {"BEAM_COM_CC_LONG", Long}] ++ Cxx
+        ++ env(Arch, Links, App, [{N, replace(V, Paths)} || {N, V} <- maps:get(env, What, [])]),
     ok = filelib:ensure_path(filename:join(App, "priv")),
     ok = copy(Files, Root, Src),
     {Status, Text} =

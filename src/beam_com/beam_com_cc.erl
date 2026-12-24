@@ -22,19 +22,22 @@
 %%      the zip runs the Makefile (beam_com_cc_make).
 %%   3. With no port_specs and no build file (?BUILD_FILES): each file
 %%      c_src/NAME.c with ERL_NIF_INIT is the library priv/NAME, with the
-%%      other files of c_src/*.c.
+%%      other files of c_src/*.c. NAME.cc, .cpp and .cxx too.
 %%
-%% TinyCC compiles C. C++ code, and code that needs a library of the
-%% computer, gives a warning for a package, and an error for the project
-%% (a warning when its priv directory has the library of another build).
-%% BEAM_COM_CC=0 turns this module off.
+%% TinyCC compiles C. C++ code gets clang, which beam_com_cxx downloads one
+%% time, and TinyCC links its objects. Code that needs a library of the
+%% computer, and C++ code at the edge, gives a warning for a package, and an
+%% error for the project (a warning when its priv directory has the library
+%% of another build). BEAM_COM_CC=0 turns this module off, and
+%% BEAM_COM_CC=clang gives the C code to clang too, because its code is
+%% faster.
 -module(beam_com_cc).
 
 -export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/3, make/4, make_hook/1, edge/1, file/2,
          note/1, is_long/1]).
 
 -ifdef(TEST).
--export([flags/2, words/1, inputs/2, fresh/2, rebar_config/1]).
+-export([flags/2, flags/3, words/1, inputs/2, fresh/2, rebar_config/1]).
 -endif.
 
 -include_lib("kernel/include/file.hrl").
@@ -48,6 +51,7 @@
 -define(ARCHS, ["x86_64", "aarch64"]).
 -define(EDGE, "wasm32").
 -define(TIMEOUT, 600000).
+-define(CXX, [".cc", ".cpp", ".cxx", ".C"]).
 
 %% The libraries of the C code of the application Name in Dir, for its priv
 %% directory: [{File, Data}]. Options: dep (true: a problem is a warning),
@@ -359,10 +363,11 @@ host() -> hd(string:split(erlang:system_info(system_architecture), "-")).
 
 %% --- what to compile ---------------------------------------------------------
 
-%% {ok, [#{name, files, flags}]}: the libraries of the code in Dir. name
-%% is the path in the priv directory with no suffix, and flags is a
-%% function of the CPU. none: no code for this module. {error, Text}: code
-%% that it cannot compile.
+%% {ok, [#{name, files, flags, cxx_flags}]}: the libraries of the code in
+%% Dir. name is the path in the priv directory with no suffix, and flags
+%% and cxx_flags are functions of the CPU, for the files of C and of C++.
+%% none: no code for this module. {error, Text}: code that it cannot
+%% compile.
 plan(Dir) ->
     case os:getenv("BEAM_COM_CC") =/= "0" andalso rebar_config(Dir) of
         false -> none;
@@ -451,8 +456,6 @@ spec({Regex, Target, Sources, Options}, Env0) ->
         false ->
             [];
         true ->
-            [throw({cc, [F, " is C++ code, and the compiler of beam.com takes C"]})
-             || F <- Sources, lists:member(filename:extension(F), [".cc", ".cpp", ".cxx", ".C"])],
             Name = case {filename:split(Target), filename:extension(Target)} of
                        {["priv", _ | _], ".so"} ->
                            filename:rootname(string:prefix(Target, "priv/"));
@@ -461,9 +464,11 @@ spec({Regex, Target, Sources, Options}, Env0) ->
                    end,
             [throw({cc, io_lib:format("it needs the library ~ts of the computer", [L])})
              || "-l" ++ L <- flags("x86_64", Env),
-                not lists:member(L, ["ei", "erl_interface", "c", "m", "pthread", "dl", "rt"])],
+                not lists:member(L, ["ei", "erl_interface", "c", "m", "pthread", "dl", "rt",
+                                     "stdc++", "c++"])],
             [#{name => Name, files => Sources,
-               flags => fun(Arch) -> [F || F <- flags(Arch, Env), for_tcc(F)] end}]
+               flags => fun(Arch) -> [F || F <- flags(Arch, Env), for_tcc(F)] end,
+               cxx_flags => fun(Arch) -> flags(Arch, Env, ["CXXFLAGS", "DRV_CFLAGS", "DRV_CXXFLAGS"]) end}]
     end;
 spec(Other, _Env) ->
     throw({cc, io_lib:format("a port_specs entry of another form: ~tP", [Other, 10])}).
@@ -482,6 +487,10 @@ sources(Dir, Patterns) ->
 %% of port_env for the CPU Arch. An entry is {Name, Value} or {ArchRegex,
 %% Name, Value}. $NAME and ${NAME} in a value: the value before it.
 flags(Arch, Env) ->
+    flags(Arch, Env, ["CFLAGS", "DRV_CFLAGS", "LDFLAGS", "DRV_LDFLAGS"]).
+
+%% The same for the variables Names.
+flags(Arch, Env, Names) ->
     Values = lists:foldl(
                fun({Name, Value}, Acc) -> Acc#{Name => expand(Value, Acc)};
                   ({Regex, Name, Value}, Acc) ->
@@ -491,8 +500,7 @@ flags(Arch, Env) ->
                        end;
                   (_, Acc) -> Acc
                end, #{}, Env),
-    lists:append([words(maps:get(N, Values, ""))
-                  || N <- ["CFLAGS", "DRV_CFLAGS", "LDFLAGS", "DRV_LDFLAGS"]]).
+    lists:append([words(maps:get(N, Values, "")) || N <- Names]).
 
 expand(Value, Values) ->
     case re:run(Value, "\\$(?:(\\w+)|\\{(\\w+)\\})", [{capture, all, list}]) of
@@ -536,15 +544,20 @@ for_tcc(_) -> false.
 c_src(Dir) ->
     Build = [F || Pattern <- ?BUILD_FILES, D <- ["", "c_src/"],
                   F <- filelib:wildcard(D ++ Pattern, Dir)],
-    Files = filelib:wildcard("c_src/*.c", Dir),
+    Files = filelib:wildcard("c_src/*.c", Dir)
+        ++ [F || F <- filelib:wildcard("c_src/*", Dir), is_cxx(F)],
     {Inits, Others} = lists:partition(fun(F) -> nif_init(filename:join(Dir, F)) end, Files),
     case {Build, Inits} of
         {[], [_ | _]} ->
-            {ok, [#{name => filename:basename(F, ".c"), files => [F | Others],
-                    flags => fun(_Arch) -> ["-Ic_src"] end} || F <- Inits]};
+            %% This form has no place for options: C++20, as in GCC 16.
+            {ok, [#{name => filename:rootname(filename:basename(F)), files => [F | Others],
+                    flags => fun(_Arch) -> ["-Ic_src"] end,
+                    cxx_flags => fun(_Arch) -> ["-Ic_src", "-std=gnu++20"] end} || F <- Inits]};
         _ ->
             none
     end.
+
+is_cxx(File) -> lists:member(filename:extension(File), ?CXX).
 
 nif_init(File) ->
     case file:read_file(File) of
@@ -581,25 +594,93 @@ result(_Name, _Status, Text, _Dep) ->
 
 %% Runs the compiler for the file Out: {Status, Text}, what it writes. No
 %% file when Status is not 0.
-cc(Dir, #{files := Files, flags := Flags}, Arch, Out, Options) ->
-    %% A function with no declaration is a name that no library has, so the
-    %% NIF would not load. Not -w for a package: it hides this error too.
-    %% For wcc it is an error always.
-    No = case Arch of
-             ?EDGE -> "-w";
-             _ -> "-Werror=implicit-function-declaration"
-         end,
-    Args = ["-shared", "-o", filename:absname(Out), No] ++ Options ++ Flags(Arch) ++ Files,
+cc(Dir, #{files := Files, flags := Flags} = Lib, Arch, Out, Options) ->
+    Clang = lists:any(fun is_cxx/1, Files) orelse os:getenv("BEAM_COM_CC") =:= "clang",
     case compiler(Arch) of
         false ->
             {1, <<"this beam.com has no C compiler">>};
+        _ when Clang, Arch =/= ?EDGE ->
+            cxx(Dir, Lib, Arch, Out);
         Tcc ->
-            Port = open_port({spawn_executable, Tcc}, [{args, Args}, {cd, Dir}, exit_status,
-                                                       stderr_to_stdout, binary, hide]),
-            {Status, _} = Result = output(Port, []),
-            Status =:= 0 orelse file:delete(Out),
-            Result
+            %% A function with no declaration is a name that no library has,
+            %% so the NIF would not load. Not -w for a package: it hides
+            %% this error too. For wcc it is an error always.
+            No = case Arch of
+                     ?EDGE -> "-w";
+                     _ -> "-Werror=implicit-function-declaration"
+                 end,
+            Args = ["-shared", "-o", filename:absname(Out), No] ++ Options ++ Flags(Arch) ++ Files,
+            case [F || F <- Files, is_cxx(F)] of
+                [] ->
+                    {Status, _} = Result = run(Tcc, Args, [], Dir),
+                    Status =:= 0 orelse file:delete(Out),
+                    Result;
+                [F | _] ->
+                    {1, iolist_to_binary([F, " is C++ code, and the compiler of beam.com for "
+                                          "WebAssembly takes C"])}
+            end
     end.
+
+%% The same for a library with C++ code, with the tools of a Makefile
+%% (c_src/cosmo/beam_com_cc.c): an object of each file, more than one file
+%% at the same time, and then the library.
+cxx(Dir, #{files := Files, flags := Flags, cxx_flags := CxxFlags}, Arch, Out) ->
+    maybe
+        {ok, Vars} ?= beam_com_cxx:get(),
+        {ok, Links} ?= beam_com_cc_make:links(),
+        Env = [{"BEAM_COM_CC_ARCH", Arch} | Vars],
+        Tool = fun(Name, Args) -> run(filename:join(Links, Name), Args, Env, Dir) end,
+        Tmp = filename:absname(Out) ++ ".objects",
+        ok = filelib:ensure_path(Tmp),
+        try
+            Objects = [{F, filename:join(Tmp, integer_to_list(N) ++ ".o")}
+                       || {N, F} <- lists:enumerate(Files)],
+            Compile = fun({F, O}) ->
+                              case is_cxx(F) of
+                                  true -> Tool("c++", CxxFlags(Arch) ++ ["-c", F, "-o", O]);
+                                  false -> Tool("cc", Flags(Arch) ++ ["-c", F, "-o", O])
+                              end
+                      end,
+            Texts = parallel(Compile, Objects, erlang:system_info(schedulers_online)),
+            case [Result || {Status, _} = Result <- Texts, Status =/= 0] of
+                [Failed | _] ->
+                    Failed;
+                [] ->
+                    {Status, Text} = Tool("c++", ["-shared", "-o", filename:absname(Out)
+                                                  | [O || {_, O} <- Objects]]),
+                    Status =:= 0 orelse file:delete(Out),
+                    {Status, iolist_to_binary([[T || {_, T} <- Texts], Text])}
+            end
+        after
+            file:del_dir_r(Tmp)
+        end
+    else
+        {error, Why} -> {1, unicode:characters_to_binary(Why)}
+    end.
+
+%% [F(X)], with at most N at the same time.
+parallel(F, Xs, N) ->
+    {Now, Later} = lists:split(min(N, length(Xs)), Xs),
+    parallel(F, [start(F, X) || X <- Now], Later, []).
+
+parallel(_F, [], [], Acc) ->
+    lists:reverse(Acc);
+parallel(F, [Ref | Refs], Later, Acc) ->
+    Result = receive
+                 {'DOWN', Ref, process, _, {done, R}} -> R;
+                 {'DOWN', Ref, process, _, Reason} -> {1, iolist_to_binary(io_lib:format("~tP", [Reason, 20]))}
+             end,
+    {New, Rest} = lists:split(min(1, length(Later)), Later),
+    parallel(F, Refs ++ [start(F, X) || X <- New], Rest, [Result | Acc]).
+
+start(F, X) ->
+    {_, Ref} = spawn_monitor(fun() -> exit({done, F(X)}) end),
+    Ref.
+
+run(Program, Args, Env, Dir) ->
+    Port = open_port({spawn_executable, Program}, [{args, Args}, {env, Env}, {cd, Dir}, exit_status,
+                                                   stderr_to_stdout, binary, hide]),
+    output(Port, []).
 
 %% What does not work at the edge in C code that compiles (the warnings of
 %% wcc), as a text after the name of the package, or none:

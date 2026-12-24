@@ -1569,6 +1569,7 @@ step_files() {
         bundle) echo "src priv licenses c_src/cosmo/*.inetrc c_src/wasm/include LICENSE NOTICE
                       scripts/nif_object.sh scripts/enif_dylib.sh c_src/cosmo/beam_com_enif_dylib.c
                       scripts/tcc.sh scripts/tcc_pins.sh scripts/tcc_source.sh patches/tinycc c_src/tcc
+                      scripts/musl_headers.sh scripts/cxx_pins.sh
                       scripts/xcc.sh scripts/xcc_pins.sh patches/xcc c_src/wcc" ;;
         *) echo "step_files: no step $1" >&2
            return 1 ;;
@@ -2075,7 +2076,7 @@ stage_tcc() {
     for i in "$ERL_TOP"/erts/include/*-*-*; do
         inc="$inc $i"
     done
-    key=$(cat "$ROOT"/scripts/tcc*.sh "$ROOT"/patches/tinycc/* $(find "$ROOT/c_src/tcc" -type f | LC_ALL=C sort) \
+    key=$(cat "$ROOT"/scripts/tcc*.sh "$ROOT/scripts/musl_headers.sh" "$ROOT"/patches/tinycc/* $(find "$ROOT/c_src/tcc" -type f | LC_ALL=C sort) \
               "$ERL_TOP"/erts/emulator/beam/erl_nif*.h | sha256sum)
     if [ "$(cat "$d/stamp" 2>/dev/null)" != "$key $COSMOCC_VERSION" ]; then
         log "Building TinyCC"
@@ -2085,6 +2086,18 @@ stage_tcc() {
     fi
     mkdir -p "$STAGE/lib/beam_com/priv/cc"
     cp -p "$d"/out/tcc-* "$COSMOCC/bin/make" "$STAGE/lib/beam_com/priv/cc/"
+    cp -Rp "$d/out/include" "$STAGE/lib/beam_com/priv/cc/"
+    # The file of the C++ compiler that beam.com downloads for C++ code
+    # (src/beam_com/beam_com_cxx.erl).
+    (
+        # shellcheck source=scripts/cxx_pins.sh
+        . "$ROOT/scripts/cxx_pins.sh"
+        cat > "$STAGE/lib/beam_com/priv/cc/cxx.term" <<X
+{url, "$CXX_URL/"}.
+{file, "x86_64", "cxx-$CXX_VERSION-x86_64.tar.zst", $CXX_SIZE_X86_64, "$CXX_SHA256_X86_64"}.
+{file, "aarch64", "cxx-$CXX_VERSION-aarch64.tar.zst", $CXX_SIZE_AARCH64, "$CXX_SHA256_AARCH64"}.
+X
+    )
 }
 
 # The C compiler for the edge, wcc of xcc with wasi-libc (scripts/xcc.sh),
@@ -2478,6 +2491,7 @@ step_test() {
         unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/tcc-x86_64$'
         unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/tcc-aarch64$'
         unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/make$'
+        unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/cxx.term$'
         unzip -l "$OUT" | grep -q ' licenses/lgpl-2.1.txt$'
     fi
     if [ "$XCC" = 1 ] && [ "$TINYCC" = 1 ]; then

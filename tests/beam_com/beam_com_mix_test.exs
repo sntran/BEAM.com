@@ -642,9 +642,9 @@ defmodule BeamComMixTest do
                         :beam_com_mix.rebar_config(:stream_data, hooks)
              end) =~ "the C code of stream_data is not compiled"
 
-      # C++ code stays the work of pc.
-      cpp = Keyword.put(config, :port_specs, [{~c"priv/x.so", [~c"c_src/x.cc"]}])
-      assert cpp == :beam_com_mix.rebar_config(:other, cpp)
+      # A program for a port stays the work of pc.
+      port = Keyword.put(config, :port_specs, [{~c"priv/x", [~c"c_src/x.c"]}])
+      assert port == :beam_com_mix.rebar_config(:other, port)
     end
 
     # The copy of the project has no other task: Mix starts in it again.

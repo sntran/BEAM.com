@@ -103,6 +103,42 @@ defmodule BeamComCcTest do
                for(l <- libs, do: {l.name, l.files, l.flags.(~c"x86_64"), l.flags.(~c"aarch64")})
     end
 
+    test "C++ code: its own flags, and libstdc++ is no library of the computer",
+         %{dir: dir, write: write} do
+      write.(%{"c_src/x.cc" => "", "c_src/y.c" => ""})
+
+      config = [
+        port_env: [
+          {~c"CFLAGS", ~c"-std=c99 -DC"},
+          {~c"CXXFLAGS", ~c"$CXXFLAGS -std=c++11 -O3 -Wall"},
+          {~c"DRV_CFLAGS", ~c"-Iinclude"},
+          {~c"LDFLAGS", ~c"$LDFLAGS -lstdc++"}
+        ],
+        port_specs: [{~c"priv/x.so", [~c"c_src/x.cc", ~c"c_src/y.c"]}]
+      ]
+
+      assert :port_specs == :beam_com_cc.can_build(config)
+      assert {:ok, [lib]} = :beam_com_cc.plan(dir, config)
+      assert [~c"c_src/x.cc", ~c"c_src/y.c"] == lib.files
+      assert [~c"-std=c99", ~c"-DC", ~c"-Iinclude"] == lib.flags.(~c"x86_64")
+
+      assert [~c"-std=c++11", ~c"-O3", ~c"-Wall", ~c"-Iinclude"] ==
+               lib.cxx_flags.(~c"x86_64")
+    end
+
+    test "c_src with C++ code", %{dir: dir, write: write} do
+      write.(%{
+        "c_src/one.cpp" => "ERL_NIF_INIT(one, f, nullptr, nullptr, nullptr, nullptr)\n",
+        "c_src/more.cc" => "",
+        "c_src/c.c" => "",
+        "c_src/one.hpp" => ""
+      })
+
+      assert {:ok, [%{name: ~c"one"} = lib]} = :beam_com_cc.plan(dir)
+      assert [~c"c_src/one.cpp", ~c"c_src/c.c", ~c"c_src/more.cc"] == lib.files
+      assert [~c"-Ic_src", ~c"-std=gnu++20"] == lib.cxx_flags.(~c"x86_64")
+    end
+
     test "port_specs for other systems only", %{dir: dir} do
       assert :none ==
                :beam_com_cc.plan(dir, port_specs: [{~c"win32", ~c"priv/w.dll", [~c"c_src/w.c"]}])
@@ -110,7 +146,6 @@ defmodule BeamComCcTest do
 
     test "port_specs that it cannot compile", %{dir: dir} do
       for {specs, env, text} <- [
-            {[{~c"priv/x.so", [~c"c_src/x.cc"]}], [], "c_src/x.cc is C++ code"},
             {[{~c"bin/x", [~c"c_src/x.c"]}], [], "bin/x is not a NIF library in priv/"},
             {[{~c"priv/x_drv.exe", [~c"c_src/x.c"]}], [], "is not a NIF library"},
             {[{~c"priv/x.so", [~c"c_src/x.c"]}], [{~c"LDFLAGS", ~c"-l ssl"}],
@@ -401,18 +436,24 @@ defmodule BeamComCcTest do
       :persistent_term.put(key, [])
       write.(%{"rebar.config" => ~s({port_specs, [{"priv/x.so", ["c_src/x.cc"]}]}.\n)})
 
-      assert {:error, ~c"the C code: ~ts", [why]} =
-               catch_throw(:beam_com_cc.nifs(:cc_app, dir, %{}))
+      write.(%{"c_src/x.cc" => ""})
+      old = System.get_env("BEAM_COM_CXX")
+      on_exit(fn -> System.put_env([{"BEAM_COM_CXX", old}]) end)
+      System.put_env("BEAM_COM_CXX", "0")
+      why = "it is C++ code, and BEAM_COM_CXX=0 turns the C++ compiler off"
 
-      assert to_string(why) =~ "c_src/x.cc is C++ code, and the compiler of beam.com takes C"
+      assert {:error, ~c"the C code, for ~ts: ~ts", [_cpu, ^why]} =
+               catch_throw(:beam_com_cc.nifs(:cc_app, dir, %{}))
 
       for f <- [
             fn -> [] = :beam_com_cc.nifs(:cc_app, dir, %{dep: true}) end,
-            fn -> :error = :beam_com_cc.write(:cc_app, dir, dir, %{dep: true}) end
+            fn ->
+              priv = :filename.join(dir, ~c"_build/lib/cc_app/priv")
+              :error = :beam_com_cc.write(:cc_app, dir, priv, %{dep: true})
+            end
           ] do
         assert capture_io(:stderr, f) =~
-                 "warning: the C code of cc_app is not compiled, so its NIF does not load: " <>
-                   "c_src/x.cc is C++ code"
+                 ~r/warning: the C code of cc_app is not compiled for \w+, so its NIF does not load on that CPU: #{Regex.escape(why)}/
       end
     end
 

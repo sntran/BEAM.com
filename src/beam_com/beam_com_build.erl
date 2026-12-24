@@ -18,7 +18,7 @@
 %% that the WebAssembly runtime reads, and no native program.
 -module(beam_com_build).
 
--export([run/1, missing_nifs/0, allow/2, check_target/1, split_dir/1, temp_dir/1, executable/0,
+-export([run/1, missing_nifs/0, allow/2, check_target/1, split_dir/1, temp_dir/1, new_dir/2, executable/0,
          build_env/1]).
 
 -ifdef(TEST).

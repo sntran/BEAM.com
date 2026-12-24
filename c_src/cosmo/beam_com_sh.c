@@ -709,7 +709,9 @@ struct command {
     int fd[3];
 };
 
-static int wait_for(pid_t pid)
+/* The exit status of the program PID, as a shell gives it (also for
+ * beam_com_cc.c). */
+int beam_com_sh_wait(pid_t pid)
 {
     int status;
 
@@ -791,7 +793,7 @@ static char *output_of(struct sh *s, const char *text)
     close(fds[1]);
     read_all(fds[0], &out);
     close(fds[0]);
-    s->output = s->status = pid < 0 ? 127 : wait_for(pid);
+    s->output = s->status = pid < 0 ? 127 : beam_com_sh_wait(pid);
     while (out.n && (out.s[out.n - 1] == '\n' || out.s[out.n - 1] == '\r'))
         out.s[--out.n] = '\0';
     return out.s;
@@ -1138,7 +1140,7 @@ static int run_simple(struct sh *s, struct command *c)
     if ((rc = builtin(s, c)) != -1)
         return rc;
     pid = start(c, -1, -1);
-    return pid < 0 ? 127 : wait_for(pid);
+    return pid < 0 ? 127 : beam_com_sh_wait(pid);
 }
 
 /* A loop reads its text again for each turn. */
@@ -1248,7 +1250,7 @@ static void run_group(struct sh *s, char end)
     list_add(&c.words, s->errexit ? "-ec" : "-c");
     list_add(&c.words, text);
     pid = start(&c, -1, -1);
-    s->status = pid < 0 ? 127 : wait_for(pid);
+    s->status = pid < 0 ? 127 : beam_com_sh_wait(pid);
 }
 
 /* 1 when a word of the shell starts a compound command: it runs. */
@@ -1327,7 +1329,7 @@ static void run_pipeline(struct sh *s)
                 in = fds[0];
             }
             for (i = 0; i < n; i++)
-                s->status = pids[i] < 0 ? 127 : wait_for(pids[i]);
+                s->status = pids[i] < 0 ? 127 : beam_com_sh_wait(pids[i]);
         }
         for (i = 0; i < n; i++)
             for (bad = 0; bad < 3; bad++)
