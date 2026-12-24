@@ -5054,6 +5054,27 @@ source gave two results.
 Workaround: `patches/tinycc/0009-constant-doubles.patch` computes with a
 `double`. The same change is a fix upstream.
 
+### T8. An attribute that changes a type has no effect, with no message
+
+TinyCC ignores an attribute that it does not know, and tells it only with
+`-Wunsupported`. For most attributes, this is right. These change a type
+or a call, so the code was wrong:
+
+- `__attribute__((mode(NAME)))`. Only the form `__mode__(__QI__)` before
+  the name of the variable or of the type worked. `typedef unsigned t
+  __attribute__((mode(QI)))` had 4 bytes in place of 1. `mode(TI)` is an
+  integer of 128 bits, which code for elliptic curves uses, and it had 32
+  bits. `__word__` had 32 bits on a CPU of 64 bits.
+- `vector_size(N)` and `ext_vector_type(N)`: the type was one element.
+- `scalar_storage_order("big-endian")`, `ms_struct` and `ms_abi`.
+
+Workaround: `patches/tinycc/0010-type-attributes.patch`. The modes for
+integers of 8 to 64 bits work in each form and place, as in GCC, and the
+others are errors. Six more programs of `gcc.c-torture` pass (`memclr`,
+`memcpy-a1` to `memcpy-a8`, `misalign`). In a survey of 44 packages of
+Hex, no C file uses such an attribute. The compiler for the edge had an
+error for them before.
+
 ## xcc
 
 The C compiler that makes WebAssembly for the edge (`scripts/xcc.sh`):
