@@ -286,6 +286,30 @@ static std::string library()
     return text;
 }
 
+// The functions of C and of compiler-rt that the library calls: the numbers
+// of wide text and of a long double, lgamma_r(), and the locks of an atomic
+// structure that no CPU changes in one step.
+static std::string c_library()
+{
+    struct Large {
+        long x[4];
+    };
+    std::atomic<Large> large(Large{{1, 2, 3, 4}});
+    Large old = large.load();
+    std::mt19937 fixed(42);
+    std::binomial_distribution<int> binomial(1000, 0.5);
+    std::string text = to_string(std::stof(L"2.5x") + std::stod(L" -1e2"));
+    int sum = 0;
+
+    text += std::stold("0.1") == 0.1L ? " 0.1" : " not 0.1";
+    text += std::to_wstring(1.5) == L"1.500000" ? " wide" : " not wide";
+    for (int i = 0; i < 100; i++)
+        sum += binomial(fixed);
+    text += sum > 49000 && sum < 51000 ? " binomial" : " not binomial";
+    text += large.compare_exchange_strong(old, Large{{5, 6, 7, 8}}) ? " exchanged " : " kept ";
+    return text + to_string(large.load().x[3]);
+}
+
 // --- the language ---
 
 struct Numbers {
@@ -377,6 +401,7 @@ static ERL_NIF_TERM run(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
         {"streams", streams},
         {"files", [&] { return files(top); }},
         {"library", library},
+        {"c_library", c_library},
         {"language", language},
     };
     ERL_NIF_TERM list = enif_make_list(env, 0);

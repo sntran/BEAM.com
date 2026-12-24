@@ -15,6 +15,7 @@ defmodule CxxSrcCheck do
     streams: "0xff 3.142 ****42 2577.000   42|ab  |0xff|1e+100",
     files: "hello 12 3 8 none",
     library: "value 1608637542 1999 random string bad_any_cast",
+    c_library: "-97.500000 0.1 wide binomial exchanged 8",
     language: "123end 6 3628800 142030248437391 583210722 374"
   }
 
@@ -29,6 +30,8 @@ defmodule CxxSrcCheck do
     check("C with integers of 128 bits", fn ->
       CxxSrcCheck.Wide.multiply(0xFFFFFFFFFFFFFFFF, 3) == {2, 4_294_967_286}
     end)
+
+    check("C with complex numbers", fn -> CxxSrcCheck.Wide.root(-3.0, 4.0) == {1.0, 2.0} end)
 
     check("snappyer", fn ->
       {:ok, data} = :snappyer.compress(@text)

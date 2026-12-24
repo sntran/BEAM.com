@@ -878,7 +878,7 @@ if [ -d examples ]; then
     # The same for C++ code (docs/NIFS.md, "C++ code"), with clang: the file
     # of CI, else the download of beam.com. A check of the project on this
     # system, with its own C++20 code, port_specs and a Makefile.
-    cxx_want='^cxx_src_check: C++: constructors: ok$@@^cxx_src_check: C++: exceptions: ok$@@^cxx_src_check: C++: threads: ok$@@^cxx_src_check: C++: streams: ok$@@^cxx_src_check: C++: files: ok$@@^cxx_src_check: C++: language: ok$@@^cxx_src_check: C with integers of 128 bits: ok$@@^cxx_src_check: snappyer: ok$@@^cxx_src_check: stringprep: ok$@@^cxx_src_check: simdjsone: ok$@@^cxx_src_check: ok$'
+    cxx_want='^cxx_src_check: C++: constructors: ok$@@^cxx_src_check: C++: exceptions: ok$@@^cxx_src_check: C++: threads: ok$@@^cxx_src_check: C++: streams: ok$@@^cxx_src_check: C++: files: ok$@@^cxx_src_check: C++: language: ok$@@^cxx_src_check: C++: c_library: ok$@@^cxx_src_check: C with complex numbers: ok$@@^cxx_src_check: C with integers of 128 bits: ok$@@^cxx_src_check: snappyer: ok$@@^cxx_src_check: stringprep: ok$@@^cxx_src_check: simdjsone: ok$@@^cxx_src_check: ok$'
     if [ -n "$nif_deps" ]; then
         limit_saved=$limit
         limit=900

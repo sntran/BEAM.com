@@ -300,9 +300,10 @@ the plugin `pc` puts them too.
 The limits:
 
 - C++ code needs one download ("C++ code", below). The compiler of C knows
-  C11 and most extensions of GCC. It does not have `__int128` and the vector
-  types of SSE, AVX and NEON (`vector_size`, `immintrin.h`). C code that
-  needs them gets the compiler of C++ too, with the same download.
+  C11 and most extensions of GCC. It does not have `__int128`, complex
+  numbers (`complex.h`) and the vector types of SSE, AVX and NEON
+  (`vector_size`, `immintrin.h`). C code that needs them gets the compiler
+  of C++ too, with the same download.
 - The C library, `libm` and the `enif_*` functions, and no other library:
   a flag `-lNAME` of `port_env` for another library gives an error, as
   does `ei.h`. The C library has the functions of ISO C and the common ones
@@ -355,10 +356,10 @@ them out.
 
 C++ code needs a larger compiler. `beam.com` does not have it, because most
 projects do not need it. The first C++ code of a project or a package gets
-it, and C code with `__int128` or vector types: `beam.com` downloads one
-file of about 20 MB, and tells it. The file stays in the cache (about 80 MB
-there), so the next build needs no network. You do not have to change the
-project: `port_specs`, a `Makefile` with `c++`, `g++` or
+it, and C code with `__int128`, complex numbers or vector types:
+`beam.com` downloads one file of about 20 MB, and tells it. The file stays
+in the cache (about 80 MB there), so the next build needs no network. You
+do not have to change the project: `port_specs`, a `Makefile` with `c++`, `g++` or
 `clang++`, and the files of `c_src/` work as for C.
 
 The download is clang 19 with libc++ and the headers, made by

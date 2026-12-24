@@ -33,8 +33,8 @@ notes of its release.
   time, about 20 MB, into the cache. `beam.com` itself does not get larger.
   The libraries are for both CPUs and run on each system, also on Apple
   silicon, and need no `libstdc++`. C code that TinyCC does not know
-  (`__int128`, `vector_size`, `immintrin.h`) gets clang too. C++ code has no
-  build for the edge.
+  (`__int128`, `complex.h`, `vector_size`, `immintrin.h`) gets clang too.
+  C++ code has no build for the edge.
   `BEAM_COM_CXX=FILE` gives the file for a computer with no network, and
   `BEAM_COM_CXX=0` turns the download off. `BEAM_COM_CC=clang` compiles the
   C code with clang too, for faster code. See "C++ code" in `docs/NIFS.md`.

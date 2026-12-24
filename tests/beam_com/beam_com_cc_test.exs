@@ -464,6 +464,7 @@ defmodule BeamComCcTest do
             "x.c:1: error: the type '__int128' is not supported",
             "x.c:1: error: cannot convert 'unsigned long' to 'struct __uint128__'",
             "x.c:1: error: the attribute 'vector_size' is not supported",
+            "x.c:1: error: _Complex is not yet supported",
             "x.c:1: error: the attribute 'mode (TI)' is not supported",
             "x.c:1: error: include file 'immintrin.h' not found",
             "x.c:1: error: include file 'arm_neon.h' not found",

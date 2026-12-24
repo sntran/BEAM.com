@@ -698,10 +698,11 @@ run(Program, Args, Env, Dir) ->
     output(Port, []).
 
 %% The error Text of TinyCC is about something that clang has: an integer of
-%% 128 bits, a vector type, a header with the instructions of a CPU, or a
-%% builtin function. Another error of the code is the same with clang.
+%% 128 bits, a complex number, a vector type, a header with the instructions
+%% of a CPU, or a builtin function. Another error of the code is the same with clang.
 needs_clang(Text) ->
     re:run(Text, "the type '__int128' is not|'struct __u?int128__'"
+                 "|_Complex is not yet|'__complex__' undeclared"
                  "|the attribute '(vector_size|ext_vector_type|mode \\(TI\\))' is not"
                  "|include file '(\\w*intrin|arm_neon|arm_acle|cpuid)\\.h' not found"
                  "|declaration of function '(__builtin_\\w+|v\\w+_[usfp]\\d+)'",

@@ -14,4 +14,5 @@ defmodule CxxSrcCheck.Wide do
   def load, do: :erlang.load_nif(:filename.join(:code.priv_dir(:cxx_src_check), ~c"wide_nif"), 0)
 
   def multiply(_a, _b), do: :erlang.nif_error(:not_loaded)
+  def root(_real, _imaginary), do: :erlang.nif_error(:not_loaded)
 end
