@@ -30,7 +30,8 @@ notes of its release.
 - `beam.com` compiles the C++ code of NIFs too (for example snappyer,
   stringprep and simdjsone), with `port_specs`, a `Makefile` or plain
   files in `c_src/`. The first C++ code downloads clang with libc++ one
-  time, about 20 MB, into the cache. `beam.com` itself does not get larger.
+  time, about 20 MB, into the cache. `beam.com` itself is about 0.5 MB
+  larger, for more functions of the C library.
   The libraries are for both CPUs and run on each system, also on Apple
   silicon, and need no `libstdc++`. C code that TinyCC does not know
   (`__int128`, `complex.h`, `vector_size`, `immintrin.h`) gets clang too.
