@@ -744,6 +744,8 @@ pull request, that is the tree of the merge.
   of the build URLs** take the files of that run, and `edge` changes
   about two minutes after the merge. Such a run of `main` shows no
   benchmarks; the run of the pull request had the performance gate.
+  The line `Commit` of `beam.com --version` names the head of the pull
+  request, because GitHub makes the commit of the merge after the build.
 - **A tag**: the job waits for the run of the push of the same commit to
   `main`. When that run passed, the tag run builds and tests nothing: the
   release job takes `beam.com` and `beam-emu.com` of the run that built
@@ -751,7 +753,7 @@ pull request, that is the tree of the merge.
   two minutes.
 
 When there is no such run, or it did not pass, the run builds and tests
-the commit (about 25 minutes).
+the commit (about one hour).
 
 [Another workflow](../.github/workflows/pages.yml) publishes the site of
 BEAM.com on GitHub Pages ([`site.sh`](site.sh)): these docs as ExDoc

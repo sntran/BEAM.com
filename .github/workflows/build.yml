@@ -50,6 +50,11 @@ env:
   COSMOCC_VERSION: "4.0.2-patched.9"
   OPENSSL_VERSION: "4.0.4"
   EMSDK_VERSION: "6.0.10"
+  # The line Commit of "beam.com --version". The merge commit that GitHub
+  # makes to test a pull request never comes to main, and a push to main
+  # can take the files of that run (the job reuse). So the files name the
+  # head of the pull request, which a merge puts on main.
+  BEAM_COM_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
 # The Linux jobs name their image (ubuntu-26.04), not ubuntu-latest: that
 # label moves to a new Ubuntu on a date of GitHub (26.04 from 2026-10-19),
@@ -77,9 +82,11 @@ jobs:
   reuse:
     name: Find a tested run of this commit
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       actions: read
+      contents: read
+      pull-requests: read
     outputs:
       run: ${{ steps.find.outputs.run }}
     env:
@@ -94,9 +101,9 @@ jobs:
             push:refs/tags/v*:) ;;
             workflow_dispatch:refs/heads/main:release) ;;
             push:refs/heads/main:)
-              # 100 tries, 30 s apart, while a run of the same tree has not
+              # 200 tries, 30 s apart, while a run of the same tree has not
               # ended: the job ends before its timeout.
-              for try in $(seq 100); do
+              for try in $(seq 200); do
                 status=0
                 run=$(.github/scripts/tested_run.sh "$GITHUB_SHA") || status=$?
                 case $status in
@@ -111,9 +118,9 @@ jobs:
             *) echo "not a run for main or a release: this run builds and tests the commit"; exit 0 ;;
           esac
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA"
-          # 100 tries, 30 s apart: the job ends before its timeout, and an
+          # 200 tries, 30 s apart: the job ends before its timeout, and an
           # error of the API gives no id.
-          for try in $(seq 100); do
+          for try in $(seq 200); do
             state=$(gh api "$runs" --jq '[.workflow_runs[] | "\(.id) \(.status) \(.conclusion)"] | first // ""') || state=""
             echo "the push to main of $GITHUB_SHA: ${state:-no run}"
             case $state in
@@ -160,6 +167,10 @@ jobs:
       OUT: ${{ github.workspace }}/build/${{ matrix.out }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The head of a pull request (BEAM_COM_COMMIT), for its date: the
+          # second parent of the merge commit.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - name: Cache cosmocc
         id: cache_cosmocc
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -1501,6 +1512,8 @@ jobs:
         with:
           name: cxx
           path: cxx
+          run-id: ${{ needs.reuse.outputs.run || github.run_id }}
+          github-token: ${{ needs.reuse.outputs.run && github.token || '' }}
 
       - name: Publish the C++ compiler
         if: steps.newest.outputs.newest == 'true'
@@ -1549,7 +1562,8 @@ jobs:
   edge-parts:
     name: Publish the parts of the build URLs
     needs: [reuse, edge]
-    if: needs.edge.outputs.published == 'true'
+    # !cancelled(): the test jobs that edge needs did not run after a reuse.
+    if: ${{ !cancelled() && needs.edge.result == 'success' && needs.edge.outputs.published == 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     concurrency:
@@ -1653,7 +1667,7 @@ jobs:
   pages-edge:
     name: Build a site with edge
     needs: edge
-    if: needs.edge.outputs.published == 'true'
+    if: ${{ !cancelled() && needs.edge.result == 'success' && needs.edge.outputs.published == 'true' }}
     concurrency:
       group: edge
       cancel-in-progress: false

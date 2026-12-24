@@ -327,8 +327,8 @@ check beam.com "Erlang/OTP  : 29\.@@OS type     : unix/$os@@Emulator    : jit@@s
 # The line Commit names the commit of the source of the build, and its
 # date (BEAM_COM_COMMIT of scripts/steps.sh). CI builds the commit of this
 # checkout, so the line names HEAD when the tree has git (the VMs of
-# test-bsd have no .git).
-if head=$(git rev-parse HEAD 2>/dev/null) && [ -n "$head" ]; then
+# test-bsd have no .git). For a pull request, CI sets BEAM_COM_COMMIT.
+if head=${BEAM_COM_COMMIT:-$(git rev-parse HEAD 2>/dev/null)} && [ -n "$head" ]; then
     check beam.com "  Commit      : $head (20" --version
 fi
 # The architecture is the CPU and the system where the file runs (O28 of
