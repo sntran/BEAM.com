@@ -1,0 +1,35 @@
+The upper half of a 32-bit result
+
+The ABI of x86_64 and of arm64 leaves the upper half of the register of a
+32-bit result undefined, and the code of an unsigned value uses the whole
+register: a[f()] with an unsigned result of f read another address, when f
+comes from a compiler that leaves something there. (int)x of a long double
+also is such a result. One mov after the call makes the upper half 0.
+
+--- a/tccgen.c
++++ b/tccgen.c
+@@ -7346,6 +7346,13 @@ special_math_val:
+                     vtop->type.t = VT_INT;
+ #endif
+                 }
++#if PTR_SIZE == 8 && defined NB_VAR_REGS
++                /* The upper half of the register of a 32-bit result is
++                   undefined, and the code of an unsigned value uses the
++                   whole register (an index, a conversion).  */
++                if (t == VT_INT)
++                    gen_cvt_trunc();
++#endif
+             }
+             if (s->f.func_noreturn) {
+                 if (debug_modes)
+--- a/x86_64-gen.c
++++ b/x86_64-gen.c
+@@ -2531,6 +2531,8 @@ void gen_cvt_ftoi(int t)
+         vtop->r = REG_IRET;
+         if (t != VT_INT)
+ 	    vtop->r2 = REG_IRE2;
++        else
++            o(0xc089); /* mov %eax, %eax: a clean upper half */
+         return;
+     }
+ 

@@ -5121,6 +5121,36 @@ void f(void) { if (maybe) maybe(); }   /* gcc -O2 -fPIC -c, tcc -shared */
 
 Workaround: `patches/tinycc/0013-got-addend.patch`.
 
+### T12. x86_64: a `long double` argument after another one is wrong
+
+The conversion of a `double` or a `float` to a `long double` calls
+`save_reg(RC_ST0)`. The function takes a register, and `RC_ST0` is a class
+of registers, so nothing is saved. With two such arguments, both values are
+on the stack of the FPU, and the code for an argument takes two values from
+it: `fstpt` one, and `vpop()` one more.
+
+```c
+long double f(long double, long double);
+volatile double x = 3, y = 2;
+long double g(void) { return f(x, y); }   /* f gets a NaN and 2 */
+```
+
+Workaround: `patches/tinycc/0014-long-double-arguments.patch`.
+
+### T13. An `unsigned` result of a function has garbage in its upper half
+
+The ABI of x86_64 and of arm64 leaves the upper 32 bits of the register of a
+32-bit result undefined. TinyCC takes them as 0: an `unsigned` result as an
+index, or as a value of 64 bits, uses the whole register. GCC compiles
+`unsigned f(unsigned long x) { return x; }` to one `mov` of 64 bits.
+
+```c
+unsigned f(unsigned long);              /* from GCC */
+int g(int *a) { return a[f(0x100000001)]; }   /* must be a[1] */
+```
+
+Workaround: `patches/tinycc/0015-32-bit-results.patch`.
+
 ## LLVM
 
 The C++ compiler that `beam.com` downloads (`scripts/cxx.sh`): clang 19.1.0

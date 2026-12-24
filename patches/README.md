@@ -117,6 +117,8 @@ project").
 | `0011-unwind-table-of-cxx.patch` | `tccdbg.c`, `arm64-link.c` | The search table of the unwinder has the functions of C++ too, so an exception finds its handler. | T9 |
 | `0012-objects-of-cxx.patch` | `tccelf.c`, `libtcc.c`, `tcc.h`, `elf.h` | The linker keeps one copy of an inline function (COMDAT), runs the constructors in the order of their priorities, and removes unused functions (`--gc-sections`). | T10 |
 | `0013-got-addend.patch` | `x86_64-link.c` | The addend of a relocation of the GOT. | T11 |
+| `0014-long-double-arguments.patch` | `x86_64-gen.c` | A `long double` argument after another one has its own value. | T12 |
+| `0015-32-bit-results.patch` | `tccgen.c`, `x86_64-gen.c` | The upper half of the register of a 32-bit result is 0. | T13 |
 
 ## LLVM (`patches/llvm/`)
 
