@@ -2413,6 +2413,56 @@ NtStatus __wrap_NtSetTimerResolution(uint32_t want, bool32 set, uint32_t *now)
     return 0;
 }
 
+/*
+ * The FPU of a thread on Windows (C85 of docs/UPSTREAM.md). Windows starts
+ * each thread with a precision of 53 bits for the x87 registers. The code
+ * of a NIF and the libc need 64 bits for a long double: truncl(-2.5L) was
+ * not -2. The libc sets the precision only in the main thread. The wrap of
+ * pthread_create() (THREAD_WRAPS of scripts/steps.sh) sets it in each
+ * thread: the threads of ERTS, which call the NIFs, and the ones that a
+ * NIF starts.
+ */
+int __real_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*run)(void *),
+                          void *arg);
+int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*run)(void *),
+                          void *arg);
+
+#ifdef __x86_64__
+struct fpu_thread {
+    void *(*run)(void *);
+    void *arg;
+};
+
+static void *fpu_thread_run(void *p)
+{
+    struct fpu_thread t = *(struct fpu_thread *)p;
+    unsigned short control = 0x37f; /* 64 bits, no traps, to the nearest: as on Linux */
+
+    free(p);
+    __asm__ volatile("fldcw\t%0" : : "m"(control));
+    return t.run(t.arg);
+}
+#endif
+
+int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*run)(void *),
+                          void *arg)
+{
+#ifdef __x86_64__
+    if (beam_com_is_windows()) {
+        struct fpu_thread *t = malloc(sizeof(*t));
+        int r;
+        if (!t)
+            return EAGAIN;
+        t->run = run;
+        t->arg = arg;
+        if ((r = __real_pthread_create(thread, attr, fpu_thread_run, t)))
+            free(t);
+        return r;
+    }
+#endif
+    return __real_pthread_create(thread, attr, run, arg);
+}
+
 static void windows_timer_setup(void)
 {
     uint32_t coarse, fine, now;

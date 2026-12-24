@@ -48,6 +48,7 @@ notes of its release.
   compiler is right as an index.
 - `beam.com` on arm64, such as Apple silicon, compiles a `long double`
   constant of C code right. Before, the value was near 0.
+- A NIF on Windows x86_64 calculates with all 64 bits of a `long double`.
 - C code for the edge can have `\u00e9` in a text.
 - `beam.com` also compiles the C code of NIFs to WebAssembly, for the edge
   part of a program of `-o` and for `--target wasm32`, with the same

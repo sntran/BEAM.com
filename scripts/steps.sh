@@ -271,6 +271,9 @@ EXEC_WRAPS="-Wl,--wrap=__sys_execve"
 # lseek() of a directory on FreeBSD and NetBSD, for readdir()
 # (c_src/cosmo/beam_com.c, C80 of docs/UPSTREAM.md).
 DIR_WRAPS="-Wl,--wrap=lseek"
+# The precision of the FPU in each thread on Windows (c_src/cosmo/beam_com.c,
+# C85 of docs/UPSTREAM.md).
+THREAD_WRAPS="-Wl,--wrap=pthread_create"
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 
 # The OTP applications in the zip. "beam.com INPUT -o OUTPUT" copies the ones that
@@ -1957,9 +1960,10 @@ step_multicall() {
     # and the wrap of SOCK_WRAPS (sockets on Windows) in beam_com_sock.c,
     # and the wrap of TIMER_WRAPS (the timer of Windows) in beam_com.c,
     # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c,
-    # and the wrap of DIR_WRAPS (lseek() of a directory) in beam_com.c.
+    # and the wraps of DIR_WRAPS (lseek() of a directory) and of
+    # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c.
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR \
-        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $LIBC_WRAPS $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $DIR_WRAPS" \
+        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $LIBC_WRAPS $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
         "STATIC_NIFS=$nifs" "$ERL_TOP/bin/$t/beam.$FLAVOR"
 }
 

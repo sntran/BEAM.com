@@ -2967,6 +2967,27 @@ number has only characters of ASCII, and a text goes through UTF-8.
 
 **Possible upstream fix.** The same functions, or the ones of musl.
 
+### C85. Windows x86_64: the FPU of a thread has a precision of 53 bits
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Symptom.** In a thread on Windows, `truncl()`, `roundl()`, `rintl()`,
+`lroundl()`, `modfl()` and `exp10l()` give wrong values, and
+`strtold("0.1", NULL)` is not `1.0L / 10`.
+
+**Cause.** Windows starts each thread with the control word 0x27f of the
+x87 registers. `cosmo()` loads 0x37f (`libc/runtime/cosmo.S`), only in the
+main thread. `WinThreadEntry()` of `libc/runtime/clone.c` does not. The
+functions above add and subtract 2^63, which needs 64 bits. On Linux, the
+same functions fail after `fldcw` with 0x27f.
+
+**Workaround in BEAM.com.** The emulator is linked with
+`-Wl,--wrap=pthread_create` (`THREAD_WRAPS` of `scripts/steps.sh`).
+`__wrap_pthread_create()` of `c_src/cosmo/beam_com.c` loads 0x37f at the
+start of each thread on Windows.
+
+**Possible upstream fix.** The `fldcw` of `cosmo.S` in `WinThreadEntry()`.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
