@@ -2616,7 +2616,7 @@ step_test() {
         sh "$ROOT/tests/cosmo/cxx_probe.sh" "$BUILD"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
             log "Checking the shims with a NIF library of Linux for x86_64"
-            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12 dl:7; do
+            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12 dl:7 locks:7; do
                 "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
@@ -2665,8 +2665,8 @@ step_test() {
             # has an enter stub + 100 when x18 comes back after each
             # personality routine; mask: the mask of sigsetjmp(); deps: the
             # libraries in the folder of the NIF; dl: dlopen(), dlsym() and
-            # dladdr() of these libraries.
-            for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0x6f mask:0x2 deps:0xc dl:0x7; do
+            # dladdr() of these libraries; locks: the locks of an older g++.
+            for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0x6f mask:0x2 deps:0xc dl:0x7 locks:0x7; do
                 $probe_run -w -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"

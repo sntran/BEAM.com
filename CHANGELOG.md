@@ -13,6 +13,12 @@ notes of its release.
   NIF of `elixir_make` (for example adbc). Before, the build with no NIF
   stayed in the cache, and each next run failed until a file of the
   project changed.
+- A precompiled NIF library of Linux in C++ takes its locks. A library
+  that GCC built for a glibc before 2.34, such as the libvips of vix, got
+  no address for `__pthread_key_create` and thus used `std::mutex` with no
+  lock. Two threads could then damage the memory of the program: on
+  Windows under load, 1 to 3 of 100 runs of a project with vix stopped
+  with SIGSEGV.
 - `beam.com` compiles the C code of NIFs itself, for x86_64 and aarch64,
   with no compiler on the computer: `port_specs` of `rebar.config` (the
   plugin `pc`, for example jiffy and b64fast), a `Makefile` of

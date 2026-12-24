@@ -3722,6 +3722,12 @@ static int so_sym(bcn_so_t *s, size_t i, uintptr_t *out)
     }
     if (!(name = so_name(s, i)))
         return fail(&s->l, "a symbol has no name");
+    /* The old name of glibc. The C++ headers of GCC for a glibc before 2.34
+     * have a weak reference to it: "has the program threads?". With no
+     * address, std::mutex takes no lock, and std::shared_ptr counts with
+     * no atomic operation. */
+    if (!strcmp(name, "__pthread_key_create"))
+        name = "pthread_key_create";
 #if defined(__aarch64__)
     {
         /* setjmp() and longjmp() of the library: no stub, because they

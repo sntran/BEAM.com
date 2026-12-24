@@ -905,6 +905,12 @@ of the library into the C library goes to `beam.com`.
     (0: libstdc++ always uses atomic operations). The table of the
     program also has the helpers of libgcc for 128-bit integers and for
     `popcount`.
+  - `__pthread_key_create()`, the old name of `pthread_key_create()`. The
+    C++ headers of GCC for a glibc before 2.34 have a weak reference to
+    it. When the name has no address, the library takes the program for
+    one with a single thread: `std::mutex` takes no lock, and
+    `std::shared_ptr` counts with no atomic operation. For example, the
+    libvips of vix and the library of lazy_html have this reference.
   - On x86_64, the comparisons of `__float128`, `strtof128()` and
     `strfromf128()`. The two conversions go through `long double`: 64
     bits of precision, not 113.
