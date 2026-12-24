@@ -128,6 +128,18 @@ beam.com contains it; a custom build with TINYCC=0 does not have it)
   program: libtcc1.c and atomic.S have the GNU GPL with an exception for
   the link, and lib-arm64.c has a permission for each use.
 
+The C++ compiler that beam.com downloads for C++ code of NIFs (the assets
+cxx-VERSION-CPU.tar.zst of the prerelease cxx; beam.com itself does not
+contain it, scripts/cxx.sh makes it)
+  - clang 19.1.0-rc3 from cosmocc, without changes, and its headers; libc++
+    and libc++abi 19.1.0; compiler-rt 19.1.0 with patches/llvm: Apache
+    License 2.0 with LLVM Exceptions (licenses/llvm.txt). A NIF library of
+    C++ contains parts of libc++, libc++abi and compiler-rt.
+    https://llvm.org
+  - The C library in clang is Cosmopolitan (ISC License,
+    licenses/cosmopolitan.txt).
+  - The headers of musl 1.2.5: MIT License (licenses/musl.txt).
+
 xcc, a commit of its branch main (the C compiler of the C code of NIFs
 for the edge, lib/beam_com/priv/cc/wcc; only beam.com contains it; a
 custom build with XCC=0 does not have it)

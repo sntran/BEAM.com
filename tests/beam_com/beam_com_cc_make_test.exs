@@ -377,12 +377,19 @@ defmodule BeamComCcMakeTest do
     end
 
     test "errors", ctx do
+      old = System.get_env("BEAM_COM_CXX")
+      on_exit(fn -> System.put_env([{"BEAM_COM_CXX", old}]) end)
+      System.put_env("BEAM_COM_CXX", "0")
       ctx.write.(%{"pkg/Makefile" => "all:\n\techo nothing\n"})
       assert {:error, text} = ctx.build.(%{}, ~c"x86_64")
       assert to_string(text) == "make made no NIF library in priv/: nothing"
 
       for {recipe, text} <- [
-            {"$(CXX) -c x.cc", "c++: error: the compiler of beam.com takes C, not C++"},
+            {"$(CXX) -c x.cc",
+             "it needs clang, the C++ compiler, and BEAM_COM_CXX=0 turns it off"},
+            {"echo '#include <immintrin.h>' > w.c; $(CC) -shared -o w.so w.c",
+             "w.c:1: error: include file 'immintrin.h' not found: it needs clang, the C++ compiler, " <>
+               "and BEAM_COM_CXX=0 turns it off"},
             {"cargo build", "error: the Makefile runs cargo, which beam.com does not have"},
             {"$(CC) -o prog x.c",
              "cc: error: the C compiler of beam.com makes NIF libraries (-shared), not programs"},

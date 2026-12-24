@@ -113,7 +113,22 @@ project").
 | `0007-x86_64-registers.patch` | `x86_64-gen.c` | The part of 0006 for x86_64: `rbx` and `r12` to `r15`. | T6 |
 | `0008-arm64-registers.patch` | `arm64-gen.c` | The part of 0006 for arm64: `x19` to `x26`. | T6 |
 | `0009-constant-doubles.patch` | `tccgen.c` | A constant expression of doubles has the value of the same operation at run time. | T7 |
-| `0010-type-attributes.patch` | `tccgen.c` | `mode (QI)` to `mode (DI)` in each place, and an error for an attribute that changes a type and that TinyCC does not have, such as `vector_size`. | T8 |
+| `0010-type-attributes.patch` | `tccgen.c`, `tcctok.h` | `mode (QI)` to `mode (DI)` in each place, and an error for an attribute that changes a type and that TinyCC does not have, such as `vector_size`, and for `__int128`. | T8 |
+| `0011-unwind-table-of-cxx.patch` | `tccdbg.c`, `arm64-link.c` | The search table of the unwinder has the functions of C++ too, so an exception finds its handler. | T9 |
+| `0012-objects-of-cxx.patch` | `tccelf.c`, `libtcc.c`, `tcc.h`, `elf.h` | The linker keeps one copy of an inline function (COMDAT), runs the constructors in the order of their priorities, and removes unused functions (`--gc-sections`). | T10 |
+| `0013-got-addend.patch` | `x86_64-link.c` | The addend of a relocation of the GOT. | T11 |
+| `0014-long-double-arguments.patch` | `x86_64-gen.c` | A `long double` argument after another one has its own value. | T12 |
+| `0015-32-bit-results.patch` | `tccgen.c`, `x86_64-gen.c` | The upper half of the register of a 32-bit result is 0. | T13 |
+
+## LLVM (`patches/llvm/`)
+
+`scripts/cxx.sh` applies `NAME.patch` to the source NAME of LLVM, with
+`patch -p1`, for the C++ compiler that `beam.com` downloads
+([`docs/NIFS.md`](../docs/NIFS.md), "C++ code").
+
+| Patch | File | What it does | Items |
+|---|---|---|---|
+| `compiler-rt.patch` | `lib/builtins/emutls.c` | The `thread_local` variables of a thread live until their destructors are done. | LL1 |
 
 ## xcc (`patches/xcc/`)
 
@@ -125,7 +140,7 @@ the parts need each other. `c_src/wcc/wcc_ar.c` is a new file, and
 
 | Patch | File | What it does | Items |
 |---|---|---|---|
-| `0001-front-end.patch` | `src/cc/frontend/` | The types of the arithmetic, the values of constants, the layout of structures and bit fields as in clang, more declarations of C11 and GCC, no output of a static function that nothing uses, which code can run after a loop, a warning for a value of 64 bits in a `long`, a `long` of 64 bits, and the address of a weak symbol. | XC1, XC2, XC3, XC8, XC10, XC15, XC16 |
+| `0001-front-end.patch` | `src/cc/frontend/` | The types of the arithmetic, the values of constants, the layout of structures and bit fields as in clang, more declarations of C11 and GCC, no output of a static function that nothing uses, which code can run after a loop, a warning for a value of 64 bits in a `long`, a `long` of 64 bits, the address of a weak symbol, and `\u` in a text. | XC1, XC2, XC3, XC8, XC10, XC15, XC16, XC17 |
 | `0002-preprocessor.patch` | `src/cpp/` | A space between two tokens that are one token without it, `__COUNTER__`, `push_macro`, `#warning`, the list of the files for `-MMD`, and a limit for `#include`. | XC4, XC11 |
 | `0003-wasm-code.patch` | `src/wcc/` | Each `goto` and each `case` in a loop, `setjmp` in each statement, a value of a small type in its range, the builtin functions that are one instruction, the end of a function, small copies with no call, the offsets of loads and stores, and a `long` of 64 bits. | XC1, XC5, XC7, XC8, XC12, XC13, XC16 |
 | `0004-linker.patch` | `src/wcc/wasm_linker.c`, `src/wcc/wasm_obj.c`, `src/util/archive.c` | The objects of LLVM, the symbols of wasi-libc, an error for a call with other types than the function has, a function that stops its caller in place of one that does not exist, no unused functions and data, and the address 0 for a weak symbol that no object defines. | XC6, XC9, XC14, XC15 |

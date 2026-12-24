@@ -22,7 +22,8 @@ With `beam.com` you can:
   its source, with no C compiler.
 - **Use NIFs** with no compiler: precompiled NIF libraries of Hex
   packages load on each system, and `beam.com` compiles the C code of
-  your project itself, also to WebAssembly for the edge
+  your project itself, also to WebAssembly for the edge. For C++ code, it
+  downloads a compiler one time
   ([`docs/NIFS.md`](docs/NIFS.md)).
 - **Run the same file on Cloudflare Workers, Deno Deploy or a web page**:
   the `app.com` of `beam.com INPUT -o app.com` also runs there, with a

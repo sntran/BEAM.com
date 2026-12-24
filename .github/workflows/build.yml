@@ -307,12 +307,29 @@ jobs:
           build/nif_deps_check.com | tee build/nif_deps_check.out
           grep -q '^nif_deps_check: 8 of 8 work$' build/nif_deps_check.out
 
-      # The programs of -o of two projects with C code (docs/NIFS.md, "C
-      # code of a project"), one with port_specs and plain C files, and one
-      # with Makefiles: the compilers in beam.com make the libraries of
-      # both CPUs, and the ones in WebAssembly for the edge part. The jobs
-      # test and test-bsd run them on each system. PATH has no compiler and
-      # no make.
+      # The C++ compiler that beam.com downloads for C++ code (docs/NIFS.md,
+      # "C++ code"): the files of the prerelease cxx, or new ones when a
+      # branch changes them. The jobs test and test-bsd use them, and the
+      # job edge publishes them.
+      - name: Get the C++ compiler
+        if: matrix.out == 'beam.com'
+        run: sh scripts/cxx_files.sh build/cosmocc build/cxx/work build/cxx/out
+
+      - name: Upload the C++ compiler
+        if: matrix.out == 'beam.com'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: cxx
+          path: build/cxx/out/cxx-*.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+
+      # The programs of -o of three projects with C and C++ code
+      # (docs/NIFS.md, "C code of a project"), one with port_specs and plain
+      # C files, one with Makefiles, and one with C++: the compilers in
+      # beam.com make the libraries of both CPUs, and the ones in
+      # WebAssembly for the edge part. The jobs test and test-bsd run them on
+      # each system. PATH has no compiler and no make.
       - name: Build the programs of the C code
         if: matrix.out == 'beam.com'
         run: |
@@ -322,14 +339,18 @@ jobs:
               pwd rm sed sh sort tail touch tr uname wc; do
             ln -s "$(type -P "$t")" "$tools/$t"
           done
-          for name in c_src_check c_make_check; do
+          # shellcheck source=/dev/null
+          . scripts/cxx_pins.sh
+          for name in c_src_check c_make_check cxx_src_check; do
             main=
             [ "$name" != c_src_check ] || main="--main c_src_check"
             for try in 1 2 3; do
               # env -i: the Makefile of brotli reads the variable OUT, which
               # this job sets.
               # shellcheck disable=SC2086 # main: no word, or two
-              timeout 600 env -i HOME="$HOME" PATH="$tools" build/beam.com "tests/programs/$name" $main \
+              timeout 600 env -i HOME="$HOME" PATH="$tools" \
+                BEAM_COM_CXX="$PWD/build/cxx/out/cxx-$CXX_VERSION-x86_64.tar.zst" \
+                build/beam.com "tests/programs/$name" $main \
                 -o "build/$name.com" > build/c_code.out 2>&1 && break
               cat build/c_code.out
               echo "Try $try to build $name.com failed."
@@ -337,19 +358,23 @@ jobs:
               sleep $((try * 20))
             done
             cat build/c_code.out
-            if grep 'is not compiled' build/c_code.out; then
+            # C++ code has no build for the edge.
+            skip='^$'
+            [ "$name" != cxx_src_check ] || skip='for WebAssembly'
+            if grep 'is not compiled' build/c_code.out | grep -v "$skip"; then
               exit 1
             fi
             unzip -l "build/$name.com" > build/c_code.out
             case $name in
               c_src_check) libs="point_nif lang_nif jump_nif jiffy b64fast" ;;
+              cxx_src_check) libs="cxx_nif wide_nif snappyer simdjsone lib/stringprep" ;;
               *) libs="greet_nif brotli lz4 cmark sha3" ;;
             esac
             for lib in $libs; do
               for cpu in x86_64 aarch64; do
                 grep -q "priv/$lib\.$cpu\.so$" build/c_code.out
               done
-              grep -q "priv/$lib\.wasm$" build/c_code.out
+              [ "$name" = cxx_src_check ] || grep -q "priv/$lib\.wasm$" build/c_code.out
             done
             "build/$name.com" | tee build/c_code.out
             grep -q "^$name: ok$" build/c_code.out
@@ -392,6 +417,7 @@ jobs:
             build/nif_deps_check.com
             build/c_src_check.com
             build/c_make_check.com
+            build/cxx_src_check.com
             build/pipe_check.com
             build/agent_check.com
             build/sock_check.com
@@ -784,7 +810,7 @@ jobs:
           sh bin/beam.com tests/programs/c_src_check --main c_src_check -o c_src_check.com
           sh ./c_src_check.com | grep '^c_src_check: ok$'
           node tests/host/boot_app_com.mjs "$RUNNER_TEMP/wasm32" c_src_check.com --expect 'c_src_check: ok'
-          sh bin/beam.com --nif-modules c_src_check.com "$RUNNER_TEMP/c_nifs" < /dev/null | grep -q '(6 NIF libraries'
+          sh bin/beam.com --nif-modules c_src_check.com "$RUNNER_TEMP/c_nifs" < /dev/null | grep -q '(7 NIF libraries'
           sh bin/beam.com tests/programs/c_make_check -o c_make_check.com --target wasm32
           node tests/host/boot_app_com.mjs "$RUNNER_TEMP/wasm32" c_make_check.com --expect 'c_make_check: ok'
 
@@ -1010,7 +1036,7 @@ jobs:
         with:
           path: bin
           merge-multiple: true
-          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs}"
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs,cxx}"
 
       - name: Run (Unix)
         if: runner.os != 'Windows'
@@ -1099,7 +1125,7 @@ jobs:
         with:
           path: bin
           merge-multiple: true
-          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs}"
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs,cxx}"
 
       # The packages of QEMU for the VM actions, with time limits: when the
       # Ubuntu archives do not answer, the job stops before its own limit,
@@ -1260,7 +1286,7 @@ jobs:
         with:
           path: bin
           merge-multiple: true
-          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs}"
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs,cxx}"
 
       # QEMU with time limits, as in the job test-bsd. virtme-ng 1.42 from
       # its wheel, with its SHA-256, and its two dependencies from Ubuntu.
@@ -1397,6 +1423,18 @@ jobs:
           grep -q 'gh attestation verify' "$RUNNER_TEMP/check.sh"
           cd bin
           TAG=edge bash -eo pipefail "$RUNNER_TEMP/check.sh"
+
+      # The C++ compiler that this beam.com downloads, before beam.com
+      # itself. The prerelease cxx keeps each file (scripts/publish_cxx.sh).
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        if: steps.newest.outputs.newest == 'true'
+        with:
+          name: cxx
+          path: cxx
+
+      - name: Publish the C++ compiler
+        if: steps.newest.outputs.newest == 'true'
+        run: sh scripts/publish_cxx.sh cxx/cxx-*.tar.zst
 
       - name: Publish the prerelease edge
         if: steps.newest.outputs.newest == 'true'

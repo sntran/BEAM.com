@@ -8,8 +8,8 @@ Keep it up to date when a new problem or workaround comes.
 The groups, and the prefix of their ids: Cosmopolitan (C), WAMR (W),
 Erlang/OTP (O), Emscripten (EM), workerd and Cloudflare Workers (CF),
 V8 (V), websock_adapter (WS), Livebook (L), Elixir (EX), Elixir packages with
-NIFs (E), Blink (B), rustler (R), fine (F), wasi-libc (WL) and OpenSSL
-(SSL).
+NIFs (E), Blink (B), rustler (R), fine (F), wasi-libc (WL), TinyCC (T),
+LLVM (LL), xcc (XC) and OpenSSL (SSL).
 
 [`patches/README.md`](../patches/README.md) lists each patch file of
 BEAM.com, and the ids of the items that it is for.
@@ -2886,6 +2886,108 @@ certificates and a directory with 3,000 files.
 its own, and give `telldir()` the index of a saved position, as the libc
 of FreeBSD does.
 
+### C81. x86_64: `fenv_t` has 8 bytes, and `fegetenv()` writes 32
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** `lrintl()` keeps an `fenv_t` on its stack. In a NIF, the
+call after it stopped the VM with `SIGSEGV`, because the saved `rbp` had a
+part of the state of the FPU:
+
+```c
+#include <fenv.h>
+#include <stdio.h>
+int main(void)
+{
+    struct { fenv_t env; long after[3]; } x = {0};
+    fegetenv(&x.env);
+    printf("%zu %lx %lx %lx\n", sizeof(x.env), x.after[0], x.after[1], x.after[2]);
+}
+```
+
+It prints `8`, and values that are not 0.
+
+**Cause.** `libc/runtime/fenv.h` has `typedef void *fenv_t` for x86_64.
+`fegetenv()` stores the 28 bytes of `fnstenv` and the 4 bytes of `mxcsr`.
+The type of musl has these 32 bytes.
+
+**Workaround in BEAM.com.** `lrintl()` of
+`c_src/cosmo/beam_com_nif_iso.c` is one `fistpll`.
+
+**Possible upstream fix.** A structure of 32 bytes for `fenv_t`, as in musl.
+
+### C82. aarch64: `strtold()` and `modfl()` use the long double of x86
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** On arm64, `strtold("1", NULL)` gives `4.10413e-4936`, and
+`modfl(2.5L, &whole)` with a value that the compiler does not know gives
+2.5 and 0.
+
+**Cause.** `strtold()` calls `strtorx()` of gdtoa, which writes the 80 bits
+of x86. `long double` of aarch64 has 128 bits, and gdtoa has `strtorQ()`
+for it. `modfl()` reads the exponent and the bits of the number with a
+structure of x86.
+
+**Workaround in BEAM.com.** `c_src/cosmo/beam_com_ldbl.c` has the two
+functions, and `strtold_l()`. It is in the VM, for the NIFs, and in TinyCC:
+on arm64, the compiler gave each `long double` constant of the C code a
+wrong value.
+
+**Possible upstream fix.** `strtorQ()` in `third_party/gdtoa`, and
+`truncl()` in `modfl()` for each CPU.
+
+### C83. `sscanf()` with `%Lf` stores a double
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** `sscanf("2.5", "%Lf", &x)` with a `long double x = 0` gives
+1 and a value near 0, on both CPUs.
+
+**Cause.** `vcscanf()` reads the length `L` and then writes a `double` to
+the address. The other 8 bytes stay as they are.
+
+**Workaround in BEAM.com.** None. `std::stold()` and the streams of C++ use
+`strtold()`.
+
+**Possible upstream fix.** `strtold()` and a store of a `long double` for
+the length `L`.
+
+### C84. `wcstod()`, `wcstof()`, `wcstold()` and `swprintf()` stop the program
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** `wcstod(L"1", NULL)` stops the program with
+`assert(!"not implemented") failed`, and `swprintf()` with "not supported
+yet by cosmo libc". `std::stod(L"1")` and `std::to_wstring(1.5)` call them.
+
+**Workaround in BEAM.com.** `c_src/cosmo/beam_com_nif_iso.c` has the four
+functions, and `vswprintf()`. Each one uses the function for narrow text: a
+number has only characters of ASCII, and a text goes through UTF-8.
+
+**Possible upstream fix.** The same functions, or the ones of musl.
+
+### C85. Windows x86_64: the FPU of a thread has a precision of 53 bits
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Symptom.** In a thread on Windows, `truncl()`, `roundl()`, `rintl()`,
+`lroundl()`, `modfl()` and `exp10l()` give wrong values, and
+`strtold("0.1", NULL)` is not `1.0L / 10`.
+
+**Cause.** Windows starts each thread with the control word 0x27f of the
+x87 registers. `cosmo()` loads 0x37f (`libc/runtime/cosmo.S`), only in the
+main thread. `WinThreadEntry()` of `libc/runtime/clone.c` does not. The
+functions above add and subtract 2^63, which needs 64 bits. On Linux, the
+same functions fail after `fldcw` with 0x27f.
+
+**Workaround in BEAM.com.** The emulator is linked with
+`-Wl,--wrap=pthread_create` (`THREAD_WRAPS` of `scripts/steps.sh`).
+`__wrap_pthread_create()` of `c_src/cosmo/beam_com.c` loads 0x37f at the
+start of each thread on Windows.
+
+**Possible upstream fix.** The `fldcw` of `cosmo.S` in `WinThreadEntry()`.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
@@ -5068,12 +5170,105 @@ or a call, so the code was wrong:
 - `vector_size(N)` and `ext_vector_type(N)`: the type was one element.
 - `scalar_storage_order("big-endian")`, `ms_struct` and `ms_abi`.
 
+The type `__int128` is not there either. Its error was `';' expected`,
+which does not name it.
+
 Workaround: `patches/tinycc/0010-type-attributes.patch`. The modes for
 integers of 8 to 64 bits work in each form and place, as in GCC, and the
 others are errors. Six more programs of `gcc.c-torture` pass (`memclr`,
 `memcpy-a1` to `memcpy-a8`, `misalign`). In a survey of 44 packages of
 Hex, no C file uses such an attribute. The compiler for the edge had an
 error for them before.
+
+### T9. An exception of C++ finds no handler
+
+TinyCC links the objects of other compilers, and writes the search table of
+the unwinder (`.eh_frame_hdr`). The table had only the records with the
+augmentation `zR`. A function of C++ with a destructor or a `catch` has
+`zPLR`: a personality function (P) and a table of its handlers (L). The
+unwinder did not find it, and `throw` called `std::terminate()`. On arm64,
+clang writes the addresses of these tables with 64 bits
+(`R_AARCH64_PREL64`), which the linker did not know.
+
+Workaround: `patches/tinycc/0011-unwind-table-of-cxx.patch` reads each
+augmentation of GCC and clang.
+
+### T10. The linker does not know what a C++ compiler needs
+
+- `SHT_GROUP`: each object has a copy of each inline function that it uses.
+  The linker kept all of them.
+- `.init_array.N`: a constructor with a priority did not run, because the
+  section stayed next to `.init_array`.
+- `STV_HIDDEN`: a shared object showed its hidden names.
+- `NAME@plt`: the linker cut the name at 200 bytes, so two templates with
+  long names gave "defined twice".
+
+Workaround: `patches/tinycc/0012-objects-of-cxx.patch`. It also has
+`-Wl,--gc-sections`, because a program uses a small part of libc++. A NIF
+with exceptions, `std::string` and `std::map` has 198 KB with it and 320 KB
+without it.
+
+### T11. `cmpq $0, name@GOTPCREL(%rip)` reads the wrong bytes
+
+The linker used the distance -4 for each relocation of the GOT on x86_64,
+and not the addend of the relocation. GCC and clang test a weak function
+with this instruction, which has a constant of one byte after the address,
+so the addend is -5. The test read seven bytes of the entry and one byte of
+the next entry. When that byte was not 0, the code called the address 0.
+
+```c
+extern void maybe(void) __attribute__((weak));
+void f(void) { if (maybe) maybe(); }   /* gcc -O2 -fPIC -c, tcc -shared */
+```
+
+Workaround: `patches/tinycc/0013-got-addend.patch`.
+
+### T12. x86_64: a `long double` argument after another one is wrong
+
+The conversion of a `double` or a `float` to a `long double` calls
+`save_reg(RC_ST0)`. The function takes a register, and `RC_ST0` is a class
+of registers, so nothing is saved. With two such arguments, both values are
+on the stack of the FPU, and the code for an argument takes two values from
+it: `fstpt` one, and `vpop()` one more.
+
+```c
+long double f(long double, long double);
+volatile double x = 3, y = 2;
+long double g(void) { return f(x, y); }   /* f gets a NaN and 2 */
+```
+
+Workaround: `patches/tinycc/0014-long-double-arguments.patch`.
+
+### T13. An `unsigned` result of a function has garbage in its upper half
+
+The ABI of x86_64 and of arm64 leaves the upper 32 bits of the register of a
+32-bit result undefined. TinyCC takes them as 0: an `unsigned` result as an
+index, or as a value of 64 bits, uses the whole register. GCC compiles
+`unsigned f(unsigned long x) { return x; }` to one `mov` of 64 bits.
+
+```c
+unsigned f(unsigned long);              /* from GCC */
+int g(int *a) { return a[f(0x100000001)]; }   /* must be a[1] */
+```
+
+Workaround: `patches/tinycc/0015-32-bit-results.patch`.
+
+## LLVM
+
+The C++ compiler that `beam.com` downloads (`scripts/cxx.sh`): clang 19.1.0
+of `cosmocc`, with libc++, libc++abi and compiler-rt 19.1.0.
+
+### LL1. The memory of a `thread_local` object is free before its destructor
+
+With `-femulated-tls`, a `thread_local` variable is in memory that the
+destructor of a pthread key frees. libc++abi calls the destructors of these
+objects from another key, or from `__cxa_thread_atexit_impl()`. The order of
+two keys has no rule, and the `__cxa_thread_atexit_impl()` of Cosmopolitan
+runs after the destructors of all keys (glibc: before them). compiler-rt
+keeps the memory for one more round of the destructors, but only on Android.
+
+Workaround: `patches/llvm/compiler-rt.patch` does it here too, and libc++abi
+always uses its own key (`-D__cxa_thread_atexit_impl=beam_com_none`).
 
 ## xcc
 
@@ -5251,6 +5446,15 @@ library is the same one. With the option:
 The macro `__WCC_LONG64__` is there, and `__ILP32__` is not. The tests
 compare random programs of csmith with clang for x86_64, and SQLite with
 its result for wasm32.
+
+### XC17. `\u00e9` in a text, and escapes in a wide text
+
+`"\u00e9"` gave the text `u00e9`, with no message. A wide text went through
+bytes: `L"\x1a1"` lost its high bits, `L"a\0b"` ended at the 0, and the
+lexer read the escapes of `L"\\n"` two times, so it gave a new line.
+
+Workaround: `0001-front-end.patch` reads `\u` and `\U`, keeps the characters
+of a wide text in UTF-8 until the end, and reads each escape one time.
 
 ## OpenSSL
 

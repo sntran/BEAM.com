@@ -1760,17 +1760,6 @@ static int bcn_glibc_lutimes(const char *path, const struct timeval tv[2])
     return utimensat(AT_FDCWD, path, ts, AT_SYMLINK_NOFOLLOW);
 }
 
-/* llround() and llroundl(): Cosmopolitan does not have them. */
-static long long bcn_glibc_llround(double x)
-{
-    return (long long)round(x);
-}
-
-static long long bcn_glibc_llroundl(long double x)
-{
-    return (long long)roundl(x);
-}
-
 /* msync(): MS_ASYNC 1, MS_INVALIDATE 2 and MS_SYNC 4 of Linux. */
 static int bcn_glibc_msync(void *a, size_t n, int flags)
 {
@@ -2042,8 +2031,6 @@ static const struct {
     { "linkat", (void *)bcn_glibc_linkat },
     { "listxattr", (void *)bcn_glibc_enotsup },
     { "llistxattr", (void *)bcn_glibc_enotsup },
-    { "llround", (void *)bcn_glibc_llround },
-    { "llroundl", (void *)bcn_glibc_llroundl },
     { "lutimes", (void *)bcn_glibc_lutimes },
     { "madvise", (void *)bcn_glibc_madvise },
     { "mprotect", (void *)bcn_glibc_mprotect },

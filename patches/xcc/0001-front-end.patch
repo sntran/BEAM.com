@@ -1232,7 +1232,7 @@ index 75989a7257..0d1d7a6bbd 100644
      } bracket;
    };
 diff --git a/src/cc/frontend/lexer.c b/src/cc/frontend/lexer.c
-index 92ee651a1d..b6315c3df2 100644
+index 92ee651a1d..3394bc6dbb 100644
 --- a/src/cc/frontend/lexer.c
 +++ b/src/cc/frontend/lexer.c
 @@ -35,14 +35,14 @@ static const struct {
@@ -1286,7 +1286,27 @@ index 92ee651a1d..b6315c3df2 100644
  
    va_list ap;
    va_start(ap, fmt);
-@@ -210,7 +214,11 @@ static int backslash(int c, bool is_wide, const char **pp) {
+@@ -200,6 +204,19 @@ static int backslash(int c, bool is_wide, const char **pp) {
+         vv = (signed char)vv;
+       return vv;
+     }
++  case 'u': case 'U':  // The number of a character of Unicode.
++    {
++      const char *p = *pp + 1;
++      int vv = 0;
++      for (int i = 0, n = c == 'u' ? 4 : 8; i < n; ++i, ++p) {
++        int v = xvalue(*p);
++        if (v < 0)
++          lex_error(p, "Illegal escape");
++        vv = (vv << 4) | v;
++      }
++      *pp = p - 1;
++      return vv;
++    }
+   case 'a':  return '\a';
+   case 'b':  return '\b';
+   case 'f':  return '\f';
+@@ -210,7 +227,11 @@ static int backslash(int c, bool is_wide, const char **pp) {
    case '?':  return '\?';
  
    default:
@@ -1299,7 +1319,7 @@ index 92ee651a1d..b6315c3df2 100644
      // Fallthrough
    case '\'': case '"': case '\\':
      return c;
-@@ -295,6 +303,33 @@ static int scan_linemarker(const char *line, long *pnum, char **pfn, int *pflag)
+@@ -295,6 +316,33 @@ static int scan_linemarker(const char *line, long *pnum, char **pfn, int *pflag)
    return n;
  }
  
@@ -1333,7 +1353,7 @@ index 92ee651a1d..b6315c3df2 100644
  static bool read_next_line(void) {
    if (lexer.fp == NULL || feof(lexer.fp))
      return false;
-@@ -311,6 +346,10 @@ static bool read_next_line(void) {
+@@ -311,6 +359,10 @@ static bool read_next_line(void) {
        break;
  
      // linemarkers: # linenum filename flags
@@ -1344,7 +1364,7 @@ index 92ee651a1d..b6315c3df2 100644
      long num = -1;
      char *fn;
      int flag = -1;
-@@ -385,13 +424,8 @@ static const char *skip_whitespace_or_comment(const char *p) {
+@@ -385,13 +437,8 @@ static const char *skip_whitespace_or_comment(const char *p) {
  static Token *read_flonum(const char **pp, int base) {
    const char *start = *pp;
    char *next;
@@ -1359,7 +1379,7 @@ index 92ee651a1d..b6315c3df2 100644
    enum { FLOAT, DOUBLE, LDOUBLE };
    int kind = DOUBLE;
    switch (tolower(*next)) {
-@@ -453,6 +487,8 @@ static Token *read_num(const char **pp) {
+@@ -453,6 +500,8 @@ static Token *read_num(const char **pp) {
    unsigned long long val = strtoull(p, (char**)&p, base);
    if (p == q)
      lex_error(p, "Illegal literal");
@@ -1368,7 +1388,7 @@ index 92ee651a1d..b6315c3df2 100644
  
  #ifndef __NO_FLONUM
    if (base == 16 && (*p == '.' || tolower(*p) == 'p'))
-@@ -490,7 +526,7 @@ const char *read_ident(const char *p_) {
+@@ -490,7 +539,7 @@ const char *read_ident(const char *p_) {
    const unsigned char *p = (const unsigned char*)p_;
    unsigned char uc = *p;
    int ucc = isutf8first(uc) - 1;
@@ -1377,7 +1397,7 @@ index 92ee651a1d..b6315c3df2 100644
      return NULL;
  
    for (;;) {
-@@ -561,7 +597,7 @@ static Token *read_char(const char **pp) {
+@@ -561,31 +610,41 @@ static Token *read_char(const char **pp) {
    ++p;
    Token *tok = alloc_token(TK_INTLIT, lexer.line, begin, p);
    tok->fixnum.value = c;
@@ -1386,6 +1406,82 @@ index 92ee651a1d..b6315c3df2 100644
    *pp = p;
    return tok;
  }
+ 
+-#ifndef __NO_WCHAR
+-static void *convert_str_to_wstr(const char *src, size_t *plen) {
+-  // Count characters.
+-  size_t len = 0;  // Include '\0'.
+-  for (const char *p = src;; ) {
+-    int c;
+-    p = read_utf8_char(p, true, &c);
+-    ++len;
+-    if (c == '\0')
+-      break;
++// Writes the character C to P in UTF-8, in the long form for a number above 0x10ffff.
++static int write_utf8(char *p, unsigned int c) {
++  if (c < 0x80) {
++    *p = c;
++    return 1;
+   }
++  int n = c < 0x800 ? 2 : c < 0x10000 ? 3 : c < 0x200000 ? 4 : c < 0x4000000 ? 5 : 6;
++  for (int i = n; --i > 0; c >>= 6)
++    p[i] = 0x80 | (c & 0x3f);
++  p[0] = (0xff00 >> n) | c;
++  return n;
++}
+ 
+-  wchar_t *wstr = malloc_or_die(len * sizeof(*wstr));
+-  wchar_t *q = wstr;
+-  for (const char *p = src;; ) {
+-    int c;
+-    p = read_utf8_char(p, true, &c);
+-    *q++ = c;
+-    if (c == '\0')
+-      break;
++#ifndef __NO_WCHAR
++// The string SRC of *PLEN bytes with its escapes already read, as wide characters.
++static void *convert_str_to_wstr(const char *src, size_t *plen) {
++  wchar_t *wstr = malloc_or_die(*plen * sizeof(*wstr));
++  size_t len = 0;
++  for (const unsigned char *p = (const unsigned char*)src, *end = p + *plen; p < end; ) {
++    unsigned int c = *p++;
++    int ucc = isutf8first(c);
++    if (ucc > 0) {
++      c &= (1 << (ucc >= 6 ? 2 : 7 - ucc)) - 1;
++      for (int i = 1; i < ucc; ++i) {
++        if (!isutf8follow(*p))
++          lex_error((const char*)p, "Illegal byte sequence");
++        c = (c << 6) | (*p++ & 0x3f);
++      }
++    }
++    wstr[len++] = c;
+   }
+   *plen = len;
+   return wstr;
+@@ -613,17 +672,21 @@ static Token *read_string(const char **pp) {
+     for (int c; (c = *(unsigned char*)p++) != '"'; ) {
+       if (c == '\0')
+         lex_error(p - 1, "String not closed");
+-      if (len + 1 >= capa) {
++      if (len + 8 >= capa) {
+         capa += ADD;
+         str = realloc_or_die(str, capa * sizeof(*str));
+       }
+ 
+       if (c == '\\') {
+-        c = *(unsigned char*)p;
++        int kind = c = *(unsigned char*)p;
+         if (c == '\0')
+           lex_error(p, "String not closed");
+         c = backslash(c, is_wide, &p);
+         ++p;
++        if (is_wide || kind == 'u' || kind == 'U') {
++          len += write_utf8(&str[len], c);
++          continue;
++        }
+       }
+       assert(len < capa);
+       str[len++] = c;
 diff --git a/src/cc/frontend/lexer.h b/src/cc/frontend/lexer.h
 index 012bb59caa..2b0e405ebd 100644
 --- a/src/cc/frontend/lexer.h

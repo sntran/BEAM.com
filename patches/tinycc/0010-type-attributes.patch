@@ -5,8 +5,19 @@ a variable or of a type. It ignored the same attribute after the name, the
 form mode(QI), mode(TI) (128 bits), vector_size(N) and others, with no
 message. The type then had the wrong size, and the code gave wrong
 results. Now the integer modes work in each form and place, and an
-attribute that the compiler does not have is an error.
+attribute that the compiler does not have is an error. The type __int128 also
+has an error of its own, not "';' expected".
 
+--- a/tcctok.h
++++ b/tcctok.h
+@@ -51,6 +51,7 @@
+      DEF(TOK_DOUBLE, "double")
+      DEF(TOK_BOOL, "_Bool")
+      DEF(TOK_COMPLEX, "_Complex")
++     DEF(TOK_INT128, "__int128")
+      DEF(TOK_SHORT, "short")
+      DEF(TOK_LONG, "long")
+      DEF(TOK_STRUCT, "struct")
 --- a/tccgen.c
 +++ b/tccgen.c
 @@ -4497,6 +4497,29 @@
@@ -93,7 +104,16 @@ attribute that the compiler does not have is an error.
              tcc_warning_c(warn_unsupported)("'%s' attribute ignored", get_tok_str(t, NULL));
              /* skip parameters */
  skip_param:
-@@ -5501,10 +5527,6 @@
+@@ -5391,6 +5417,8 @@
+             goto basic_type;
+         case TOK_COMPLEX:
+             tcc_error("_Complex is not yet supported");
++        case TOK_INT128:
++            tcc_error("the type '__int128' is not supported");
+         case TOK_FLOAT:
+             u = VT_FLOAT;
+             goto basic_type;
+@@ -5501,10 +5529,6 @@
          case TOK_ATTRIBUTE1:
          case TOK_ATTRIBUTE2:
              parse_attribute(ad);
@@ -104,7 +124,7 @@ attribute that the compiler does not have is an error.
              continue;
          case TOK_TYPEOF1:
          case TOK_TYPEOF2:
-@@ -5578,7 +5600,7 @@
+@@ -5578,7 +5602,7 @@
      if (bt == VT_LDOUBLE)
          t = (t & ~(VT_BTYPE|VT_LONG)) | (VT_DOUBLE|VT_LONG);
  #endif
@@ -113,7 +133,7 @@ attribute that the compiler does not have is an error.
      return type_found;
  }
  
-@@ -5911,7 +5933,7 @@
+@@ -5911,7 +5935,7 @@
      post_type(post, ad, post != ret ? 0 : storage,
                td & ~(TYPE_DIRECT|TYPE_ABSTRACT));
      parse_attribute(ad);

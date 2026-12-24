@@ -3,8 +3,9 @@
 # beam.com, TinyCC, for the C code of NIFs (src/beam_com/beam_com_cc.erl).
 #
 # OUT gets two programs, tcc-x86_64 and tcc-aarch64: each one makes code for
-# its CPU, and runs on each system (cosmocc). The zip of each program has
-# all that the compiler needs, so it takes no file of the computer:
+# its CPU, and runs on each system (cosmocc). OUT/include gets the headers of
+# a NIF, for clang (beam_com_cxx.erl). The zip of each program has all that
+# the compiler needs, so it takes no file of the computer:
 #
 #   tcc/        the headers of TinyCC (stddef.h, stdarg.h, ...)
 #   compat/     small headers that some packages use (c_src/tcc/compat, and
@@ -26,27 +27,14 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=scripts/tcc_pins.sh
 . "$root/scripts/tcc_pins.sh"
 src=$work/tinycc-$TINYCC_COMMIT
-musl=$work/musl-$MUSL_VERSION
 mkdir -p "$work" "$out"
 sh "$root/scripts/tcc_source.sh" "$src"
 
-if [ ! -d "$musl" ]; then
-    # Ubuntu keeps the same file for its package.
-    for url in "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/musl/$MUSL_VERSION-1/musl_$MUSL_VERSION.orig.tar.gz" \
-        "https://musl.libc.org/releases/musl-$MUSL_VERSION.tar.gz"; do
-        curl -fsSL --retry 2 --retry-all-errors --max-time 60 -o "$work/musl.tar.gz" "$url" || continue
-        got=$(sha256sum "$work/musl.tar.gz" | cut -d' ' -f1)
-        [ "$got" != "$MUSL_SHA256" ] || break
-        echo "Bad SHA-256 of $url: $got" >&2
-        rm -f "$work/musl.tar.gz"
-    done
-    [ -f "$work/musl.tar.gz" ] || { echo "$0: no server has musl $MUSL_VERSION" >&2; exit 1; }
-    rm -rf "$musl.tmp"
-    mkdir -p "$musl.tmp"
-    tar -xzf "$work/musl.tar.gz" -C "$musl.tmp" --strip-components=1
-    mv "$musl.tmp" "$musl"
-    rm -f "$work/musl.tar.gz"
-fi
+# One time here: the builds of the two CPUs run at the same time.
+rm -rf "${work:?}/headers"
+for arch in x86_64 aarch64; do
+    sh "$root/scripts/musl_headers.sh" "$work" "$arch" "$work/headers/$arch"
+done
 
 # The compiler with the patches, in a folder of its own.
 tree=$work/tree
@@ -80,15 +68,8 @@ build() {
     rm -rf "$d"
     mkdir -p "$d/zip/tcc" "$d/zip/erl" "$d/obj"
     PATH="$cosmocc/bin:$PATH" cosmocc -Os -mtiny -w -I"$tree" "-D$def" -DONE_SOURCE=1 \
-        -o "$d/tcc.com" "$tree/tcc.c"
-    # A copy for each CPU: make keeps bits/alltypes.h of the first CPU.
-    cp -R "$musl" "$d/src"
-    rm -rf "$d/src/obj"
-    make -s -C "$d/src" install-headers "ARCH=$arch" prefix= "DESTDIR=$d/musl"
-    mv "$d/musl/include" "$d/zip/generic"
-    # musl has one folder for a CPU: bits/ is the part of the CPU.
-    mkdir -p "$d/zip/arch"
-    mv "$d/zip/generic/bits" "$d/zip/arch/"
+        -o "$d/tcc.com" "$tree/tcc.c" "$root/c_src/cosmo/beam_com_ldbl.c"
+    mv "$work/headers/$arch/generic" "$work/headers/$arch/arch" "$d/zip/"
     cp "$tree"/include/*.h "$d/zip/tcc/"
     rm "$d/zip/tcc/tccdefs.h"
     cp -R "$root/c_src/tcc/compat" "$d/zip/"
@@ -122,3 +103,5 @@ build() {
 one=$!
 (build aarch64)
 wait "$one"
+mkdir -p "$out/include"
+cp "$work"/x86_64/zip/erl/*.h "$out/include/"

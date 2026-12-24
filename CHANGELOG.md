@@ -28,11 +28,35 @@ notes of its release.
   `beam.com DIR -o FILE` and `beam.com mix compile` do it. A program of
   `-o` has the libraries of both CPUs and runs on each system. The
   compiler is TinyCC, and the make is GNU Make: about 2.4 MB in
-  `beam.com`, and not in a program. The compiler takes C, not C++, and
+  `beam.com`, and not in a program. The compiler takes C, and
   its code is slower than the code of `gcc -O2` (1.3 to 5.8 times the
   time) and in most cases faster than the code of `gcc -O0`.
   `BEAM_COM_CC=0` turns it off. See "C code of a project" in
   `docs/NIFS.md`.
+- `beam.com` compiles the C++ code of NIFs too (for example snappyer,
+  stringprep and simdjsone), with `port_specs`, a `Makefile` or plain
+  files in `c_src/`. The first C++ code downloads clang with libc++ one
+  time, about 20 MB, into the cache. `beam.com` itself is about 0.5 MB
+  larger, for more functions of the C library.
+  The libraries are for both CPUs and run on each system, also on Apple
+  silicon, and need no `libstdc++`. C code that TinyCC does not know
+  (`__int128`, `complex.h`, `vector_size`, `immintrin.h`) gets clang too.
+  C++ code has no build for the edge.
+  `BEAM_COM_CXX=FILE` gives the file for a computer with no network, and
+  `BEAM_COM_CXX=0` turns the download off. `BEAM_COM_CC=clang` compiles the
+  C code with clang too, for faster code. See "C++ code" in `docs/NIFS.md`.
+- A NIF can call all common functions of the C library. About 370 were
+  missing, for example `htonl()`, `strsep()`, `getline()`, `remainder()` and
+  the functions of `complex.h`, and the NIF did not load. Some functions
+  gave a wrong result or stopped the VM: `strtold()` and `modfl()` on
+  arm64, `lrintl()` on x86_64, `wcstod()` and `swprintf()`.
+- C code of a NIF on x86_64: a call with two `long double` arguments gets
+  the right values, and an `unsigned` result of a function of another
+  compiler is right as an index.
+- `beam.com` on arm64, such as Apple silicon, compiles a `long double`
+  constant of C code right. Before, the value was near 0.
+- A NIF on Windows x86_64 calculates with all 64 bits of a `long double`.
+- C code for the edge can have `\u00e9` in a text.
 - `beam.com` also compiles the C code of NIFs to WebAssembly, for the edge
   part of a program of `-o` and for `--target wasm32`, with the same
   sources and Makefiles. The compiler is wcc of xcc: about 1.1 MB in

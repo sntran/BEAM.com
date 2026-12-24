@@ -241,10 +241,9 @@ Three packages need more than the functions of a C library:
 
 The limits:
 
-- A package of Rustler with no rustler_precompiled, or of elixir_make
-  with no precompiler and with C++ code, needs a compiler of the system.
-  `beam.com` compiles C code, also with a `Makefile`, and not a crate of
-  Rust ("C code of a project", below): the compilation of a crate of Rustler stops with
+- A package of Rustler with no rustler_precompiled needs a compiler of the
+  system. `beam.com` compiles C and C++ code, also with a `Makefile`, and
+  not a crate of Rust ("C code of a project", below): the compilation of a crate of Rustler stops with
   an error (`BEAM_COM_UNLINKED_NIFS=stub` compiles the module with no
   NIF).
 
@@ -269,7 +268,8 @@ The C code is one of these:
 3. The folder `c_src/`, when the project has none of these and no build
    file (`Makefile`, `CMakeLists.txt`, `configure` and others). Each file
    `c_src/NAME.c` with `ERL_NIF_INIT` makes the library `priv/NAME`. Each
-   other `.c` file of the folder is a part of each library.
+   other `.c` file of the folder is a part of each library. Files of C++
+   (`.cc`, `.cpp`, `.cxx`) are the same, with C++20.
 
 For example, this project of the third form needs nothing else:
 
@@ -299,13 +299,18 @@ the plugin `pc` puts them too.
 
 The limits:
 
-- C only, not C++. The compiler knows C11 and most extensions of GCC. It
-  does not have `__int128`, and it does not have the vector types of SSE,
-  AVX and NEON (`vector_size`). Code that needs them stops with an error.
-  `arm_neon.h` has only the few functions that jiffy needs.
+- C++ code needs one download ("C++ code", below). The compiler of C knows
+  C11 and most extensions of GCC. It does not have `__int128`, complex
+  numbers (`complex.h`) and the vector types of SSE, AVX and NEON
+  (`vector_size`, `immintrin.h`). C code that needs them gets the compiler
+  of C++ too, with the same download.
 - The C library, `libm` and the `enif_*` functions, and no other library:
   a flag `-lNAME` of `port_env` for another library gives an error, as
-  does `ei.h`.
+  does `ei.h`. The C library has the functions of ISO C and the common ones
+  of POSIX. It does not have `threads.h`, `quick_exit()`, `wprintf()` and
+  `wscanf()`, and the error of `load_nif/2` names a function that is
+  missing. `mkfifo()` always gives an error. `system()` runs its command and
+  returns -1, because ERTS ignores `SIGCHLD`, as on each Erlang.
 - The code is slower than the code of `gcc -O2`. In most of the programs
   below, it is faster than the code of `gcc -O0`. TinyCC is made to
   compile fast: it reads the source one time and writes the code at once.
@@ -323,7 +328,9 @@ The limits:
   | SHA-3 (the reference code) | 5.5 | 11 | 5.8 |
 
   The option `-O0` in the flags of a project turns the second time off.
-  `beam.com` ignores `-g`.
+  `beam.com` ignores `-g`. `BEAM_COM_CC=clang` gives the C code to clang
+  ("C++ code", below). For the programs of the table, its code takes 0.4
+  to 1.1 times the time of the code of `gcc -O2`.
 
 An error in the C code of the project stops the build. For a dep, or when
 `priv/` has the library of another build, it is a warning that names the
@@ -345,6 +352,45 @@ the one of `cosmocc`. They add about 2.4 MB to `beam.com`. A program of
 `-o` does not have them. A build of `beam.com` with `TINYCC=0` leaves
 them out.
 
+### C++ code
+
+C++ code needs a larger compiler. `beam.com` does not have it, because most
+projects do not need it. The first C++ code of a project or a package gets
+it, and C code with `__int128`, complex numbers or vector types:
+`beam.com` downloads one file of about 20 MB, and tells it. The file stays
+in the cache (about 80 MB there), so the next build needs no network. You
+do not have to change the project: `port_specs`, a `Makefile` with `c++`, `g++` or
+`clang++`, and the files of `c_src/` work as for C.
+
+The download is clang 19 with libc++ and the headers, made by
+`scripts/cxx.sh`. It runs on each system of `beam.com`, and it compiles for
+both CPUs. Thus a program of `-o` has the C++ code of both CPUs, as for C.
+`beam.com` knows the SHA-256 of the file, and takes no other file. TinyCC
+links the objects of clang.
+
+A NIF has its own copy of the parts of libc++ that it uses, for example 215
+KB for snappyer. So it needs no `libstdc++` of the computer, and the code of
+aarch64 does not use `x18`, so it also runs on Apple silicon.
+
+| Variable | What it does |
+| --- | --- |
+| `BEAM_COM_CXX=FILE` | takes the file of the disk, not a download. For a computer with no network: the error of `beam.com` gives the URL. |
+| `BEAM_COM_CXX=0` | no download: C++ code is an error, or a warning for a dep |
+| `BEAM_COM_CC=clang` | clang compiles all the C code. Its code is faster. Delete `_build` after a change of this variable. |
+
+The limits:
+
+- C++ code has no build for the edge: a warning tells it.
+- The library is libc++, as on macOS, and not libstdc++. Code that needs
+  the names of libstdc++ (`__gnu_cxx`, `bits/stdc++.h`) does not compile.
+- `beam.com` ignores `-Werror`, `-march=native`, `-flto` and `-fsanitize`: the
+  library can run on another computer, and the download has no library for
+  the sanitizers.
+- `cmake` and `ninja` are not there.
+
+`tests/programs/cxx_src_check` is a project with C++20 code, snappyer,
+stringprep and simdjsone. CI runs it on each system.
+
 ### A Makefile
 
 The Makefile of a package does not change. `beam.com` runs it with the
@@ -355,10 +401,11 @@ tools (`c_src/cosmo/beam_com_cc.c`):
 | --- | --- |
 | `make`, `gmake` | GNU Make 4.4.1 |
 | `cc`, `gcc`, `clang`, `c99` | the compiler in `beam.com`, with no options for a linker |
+| `c++`, `g++`, `clang++` | clang, which `beam.com` downloads one time ("C++ code", above) |
 | `ar`, `ranlib`, `strip` | the archives of the compiler |
 | `uname` | `Linux` and the CPU of the code, so a Makefile takes its flags for Linux on each system |
 | `erl` | the emulator of `beam.com` |
-| `c++`, `g++`, `clang++`, `cargo`, `cmake` | an error: `beam.com` does not have them |
+| `cargo`, `cmake` | an error: `beam.com` does not have them |
 
 `CC`, `AR` and the other variables of make have these names, and the
 variables of `elixir_make` (`MIX_APP_PATH`, `ERTS_INCLUDE_DIR` and

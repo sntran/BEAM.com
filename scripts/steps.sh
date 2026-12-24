@@ -271,6 +271,9 @@ EXEC_WRAPS="-Wl,--wrap=__sys_execve"
 # lseek() of a directory on FreeBSD and NetBSD, for readdir()
 # (c_src/cosmo/beam_com.c, C80 of docs/UPSTREAM.md).
 DIR_WRAPS="-Wl,--wrap=lseek"
+# The precision of the FPU in each thread on Windows (c_src/cosmo/beam_com.c,
+# C85 of docs/UPSTREAM.md).
+THREAD_WRAPS="-Wl,--wrap=pthread_create"
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 
 # The OTP applications in the zip. "beam.com INPUT -o OUTPUT" copies the ones that
@@ -667,6 +670,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_nif_so.c "$ROOT"/c_src/cosmo/beam_com_nif_macho.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_glibc.c "$ROOT"/c_src/cosmo/beam_com_nif_epoll.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_net.c "$ROOT"/c_src/cosmo/beam_com_nif_tty.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_iso.c "$ROOT"/c_src/cosmo/beam_com_ldbl.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_libc.h "$ROOT"/c_src/cosmo/beam_com_nif_cxx.h \
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
@@ -1569,6 +1573,7 @@ step_files() {
         bundle) echo "src priv licenses c_src/cosmo/*.inetrc c_src/wasm/include LICENSE NOTICE
                       scripts/nif_object.sh scripts/enif_dylib.sh c_src/cosmo/beam_com_enif_dylib.c
                       scripts/tcc.sh scripts/tcc_pins.sh scripts/tcc_source.sh patches/tinycc c_src/tcc
+                      c_src/cosmo/beam_com_ldbl.c scripts/musl_headers.sh scripts/cxx_pins.sh
                       scripts/xcc.sh scripts/xcc_pins.sh patches/xcc c_src/wcc" ;;
         *) echo "step_files: no step $1" >&2
            return 1 ;;
@@ -1955,9 +1960,10 @@ step_multicall() {
     # and the wrap of SOCK_WRAPS (sockets on Windows) in beam_com_sock.c,
     # and the wrap of TIMER_WRAPS (the timer of Windows) in beam_com.c,
     # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c,
-    # and the wrap of DIR_WRAPS (lseek() of a directory) in beam_com.c.
+    # and the wraps of DIR_WRAPS (lseek() of a directory) and of
+    # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c.
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR \
-        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $LIBC_WRAPS $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $DIR_WRAPS" \
+        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $LIBC_WRAPS $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
         "STATIC_NIFS=$nifs" "$ERL_TOP/bin/$t/beam.$FLAVOR"
 }
 
@@ -2075,7 +2081,8 @@ stage_tcc() {
     for i in "$ERL_TOP"/erts/include/*-*-*; do
         inc="$inc $i"
     done
-    key=$(cat "$ROOT"/scripts/tcc*.sh "$ROOT"/patches/tinycc/* $(find "$ROOT/c_src/tcc" -type f | LC_ALL=C sort) \
+    key=$(cat "$ROOT"/scripts/tcc*.sh "$ROOT/scripts/musl_headers.sh" "$ROOT"/patches/tinycc/* $(find "$ROOT/c_src/tcc" -type f | LC_ALL=C sort) \
+              "$ROOT/c_src/cosmo/beam_com_ldbl.c" \
               "$ERL_TOP"/erts/emulator/beam/erl_nif*.h | sha256sum)
     if [ "$(cat "$d/stamp" 2>/dev/null)" != "$key $COSMOCC_VERSION" ]; then
         log "Building TinyCC"
@@ -2085,6 +2092,18 @@ stage_tcc() {
     fi
     mkdir -p "$STAGE/lib/beam_com/priv/cc"
     cp -p "$d"/out/tcc-* "$COSMOCC/bin/make" "$STAGE/lib/beam_com/priv/cc/"
+    cp -Rp "$d/out/include" "$STAGE/lib/beam_com/priv/cc/"
+    # The file of the C++ compiler that beam.com downloads for C++ code
+    # (src/beam_com/beam_com_cxx.erl).
+    (
+        # shellcheck source=scripts/cxx_pins.sh
+        . "$ROOT/scripts/cxx_pins.sh"
+        cat > "$STAGE/lib/beam_com/priv/cc/cxx.term" <<X
+{url, "$CXX_URL/"}.
+{file, "x86_64", "cxx-$CXX_VERSION-x86_64.tar.zst", $CXX_SIZE_X86_64, "$CXX_SHA256_X86_64"}.
+{file, "aarch64", "cxx-$CXX_VERSION-aarch64.tar.zst", $CXX_SIZE_AARCH64, "$CXX_SHA256_AARCH64"}.
+X
+    )
 }
 
 # The C compiler for the edge, wcc of xcc with wasi-libc (scripts/xcc.sh),
@@ -2478,6 +2497,7 @@ step_test() {
         unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/tcc-x86_64$'
         unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/tcc-aarch64$'
         unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/make$'
+        unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/cxx.term$'
         unzip -l "$OUT" | grep -q ' licenses/lgpl-2.1.txt$'
     fi
     if [ "$XCC" = 1 ] && [ "$TINYCC" = 1 ]; then
