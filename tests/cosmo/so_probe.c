@@ -88,6 +88,9 @@
  *                   of Linux (the comment of net()).
  *   tty()           127 (7 bits): the settings of a terminal, and 1 on
  *                   Windows (the comment of tty()).
+ *   locks()         7: 4 threads count with a mutex that they take only
+ *                   when the program has threads, as std::mutex does (the
+ *                   comment of locks()).
  *   certs()         1 when SSL_CERT_FILE names a file of certificates
  *                   (the comment of certs()).
  *   fault()         7: handlers of SIGSEGV and SIGILL that return, the
@@ -124,6 +127,11 @@ int enif_thread_join(void *, void **);
 int pthread_create(uint64_t *, const void *, void *(*)(void *), void *);
 int pthread_join(uint64_t, void **);
 int pthread_key_create(unsigned *, void (*)(void *));
+int pthread_key_delete(unsigned);
+void *pthread_getspecific(unsigned);
+int pthread_mutex_lock(void *);
+int pthread_mutex_unlock(void *);
+__attribute__((weak)) int __pthread_key_create(unsigned *, void (*)(void *));
 int pthread_setspecific(unsigned, const void *);
 int pthread_once(int *, void (*)(void));
 void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
@@ -298,6 +306,54 @@ static term threads(env_t *env, int argc, const term *argv)
     RET(enif_make_tuple(env, 3, enif_make_int(env, made),
                            enif_make_int(env, __atomic_load_n(&dtors_key, __ATOMIC_SEQ_CST)),
                            enif_make_int(env, onces)));
+}
+
+/* std::mutex, std::shared_ptr and the other parts of C++ in a library that
+ * GCC built for a glibc before 2.34 (for example libvips of vix): the
+ * library takes a lock only when the weak name __pthread_key_create has an
+ * address. The bits: the name has an address (1), the function makes a key
+ * (2), and no count of the 4 threads is lost (4). */
+#define LOCK_THREADS 4
+#define LOCK_COUNTS 50000
+static uint64_t lock_mutex[6]; /* pthread_mutex_t: 40 bytes (x86_64), 48 (aarch64) */
+static volatile int lock_count;
+
+static void *lock_main(void *arg)
+{
+    int i;
+    for (i = 0; i < LOCK_COUNTS; i++) {
+        if (__pthread_key_create)
+            pthread_mutex_lock(lock_mutex);
+        lock_count = lock_count + 1;
+        if (__pthread_key_create)
+            pthread_mutex_unlock(lock_mutex);
+    }
+    RET(arg);
+}
+
+static term locks(env_t *env, int argc, const term *argv)
+{
+    uint64_t t[LOCK_THREADS];
+    unsigned k;
+    int i, made = 0, ok = 0;
+    (void)argc, (void)argv;
+    if (__pthread_key_create) {
+        ok |= 1;
+        if (!__pthread_key_create(&k, NULL)) {
+            if (!pthread_setspecific(k, &ok) && pthread_getspecific(k) == &ok)
+                ok |= 2;
+            pthread_key_delete(k);
+        }
+    }
+    lock_count = 0;
+    for (i = 0; i < LOCK_THREADS; i++)
+        if (!pthread_create(&t[made], NULL, lock_main, NULL))
+            made++;
+    for (i = 0; i < made; i++)
+        pthread_join(t[i], NULL);
+    if (made == LOCK_THREADS && lock_count == LOCK_THREADS * LOCK_COUNTS)
+        ok |= 4;
+    RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
 static int cmp(const void *a, const void *b)
@@ -2151,6 +2207,7 @@ static struct func funcs[] = {
     { "ep2", 0, ep2, 0 },           { "vm", 0, vm, 0 },
     { "fault", 0, fault, 0 },       { "net", 0, net, 0 },
     { "certs", 0, certs, 0 },       { "tty", 0, tty, 0 },
+    { "locks", 0, locks, 0 },
 };
 static struct {
     int major, minor;
