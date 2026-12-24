@@ -96,6 +96,7 @@
 #define R_AARCH64_TLSDESC 1031
 #define R_AARCH64_IRELATIVE 1032
 
+#define BCN_STT_NOTYPE 0
 #define BCN_STT_OBJECT 1
 
 #define BCN_STT_FUNC 2
@@ -3569,12 +3570,31 @@ static size_t so_morph_guard(uint8_t *p, size_t n)
 }
 #endif
 
+#if defined(__aarch64__)
+extern char __executable_start[], __etext[]; /* the text of the program */
+
+/* The import I at A is a variable of the program. The type of the symbol
+ * says it when the linker of the library saw the C library. A compiler
+ * writes no type for a name of another file (stdout), and the linker of
+ * beam_com_cc has only such files: then a function is in the text of the
+ * program. The text also has the constants of the program. */
+static int so_is_variable(bcn_so_t *s, size_t i, uintptr_t a)
+{
+    int type = s->syms[i].st_info & 15;
+
+    if (type != BCN_STT_NOTYPE)
+        return type == BCN_STT_OBJECT;
+    return a < (uintptr_t)__executable_start || a >= (uintptr_t)__etext ||
+           strncmp(so_name(s, i), "in6addr_", 8) == 0;
+}
+#endif
+
 /* The address that the library gets for the import I at A: on aarch64,
  * the stub of a function. */
 static int so_import(bcn_so_t *s, size_t i, uintptr_t a, uintptr_t *out)
 {
 #if defined(__aarch64__)
-    if (a && (s->syms[i].st_info & 15) != BCN_STT_OBJECT) {
+    if (a && !so_is_variable(s, i, a)) {
         if (!s->stub_of[i]) {
             if (s->nstubs >= s->stub_cap)
                 return fail(&s->l, "too many stubs");
