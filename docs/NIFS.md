@@ -445,6 +445,9 @@ usual when it makes no library, or when it does not work with the tools of
 
 The limits:
 
+- On Windows, a recipe or a `$(shell ...)` with `\"` does not work, for
+  example `-DVERSION=\"1.0\"`: make gives the shell another text (C86 of
+  `docs/UPSTREAM.md`). The next `cosmocc` can have the fix.
 - The compiler makes libraries, not programs. A package that also makes a
   program for a port gets its NIF, with a warning.
 - In a dep, `beam.com DIR` does not run the aliases of `mix.exs`. A

@@ -3199,6 +3199,14 @@ void beam_com_main(int *argcp, char ***argvp)
             push(&file, "-boot");
             push(&file, BEAM_COM_BINDIR "/start_clean");
         }
+        /* $(shell erl ...) of a Makefile (beam_com_cc_make.erl): the output
+         * is a value of the Makefile, and a report of the logger must not
+         * be a part of it. */
+        if (getenv("BEAM_COM_CC_ARCH")) {
+            push(&file, "-kernel");
+            push(&file, "logger_level");
+            push(&file, "none");
+        }
         push(&file, "...");
         has_release = 1;
         has_args = 0;
