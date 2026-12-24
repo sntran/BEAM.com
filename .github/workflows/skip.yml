@@ -1,0 +1,36 @@
+name: Skip
+on:
+  push:
+    branches: [debug/skip]
+permissions:
+  contents: read
+jobs:
+  reuse:
+    runs-on: ubuntu-26.04
+    outputs: { run: "${{ steps.f.outputs.run }}" }
+    steps: [{ id: f, run: 'echo run=1 >> "$GITHUB_OUTPUT"' }]
+  build:
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.run == '' }}
+    runs-on: ubuntu-26.04
+    steps: [{ run: "true" }]
+  unit:
+    needs: build
+    runs-on: ubuntu-26.04
+    steps: [{ run: "true" }]
+  edge:
+    needs: [reuse, unit]
+    if: ${{ !cancelled() && (needs.reuse.outputs.run != '' || needs.unit.result == 'success') }}
+    runs-on: ubuntu-26.04
+    outputs: { published: "${{ steps.f.outputs.published }}" }
+    steps: [{ id: f, run: 'echo published=true >> "$GITHUB_OUTPUT"' }]
+  parts-old:
+    needs: [reuse, edge]
+    if: needs.edge.outputs.published == 'true'
+    runs-on: ubuntu-26.04
+    steps: [{ run: "true" }]
+  parts-new:
+    needs: [reuse, edge]
+    if: ${{ !cancelled() && needs.edge.outputs.published == 'true' }}
+    runs-on: ubuntu-26.04
+    steps: [{ run: "true" }]
