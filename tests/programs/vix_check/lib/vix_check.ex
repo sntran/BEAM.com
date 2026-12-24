@@ -81,6 +81,11 @@ defmodule VixCheck do
       "#{Image.width(back)}x#{Image.height(back)}"
     end)
 
+    # AVIF with an alpha band, for RGB and for gray: libheif encodes the
+    # alpha band as a second image. A static build with vix and ex_pdfium
+    # crashed in this encode (issue 234).
+    part("avif alpha", fn -> avif_alpha(small) end)
+
     part("gif", fn ->
       {:ok, gif} = Image.write_to_buffer(small, ".gif")
       {:ok, back} = Image.new_from_buffer(gif)
@@ -132,6 +137,19 @@ defmodule VixCheck do
       File.rm(base <> ".svg")
       File.rm(base <> ".png")
     end
+  end
+
+  defp avif_alpha(img) do
+    {:ok, a} = Operation.extract_band(img, 0)
+    {:ok, rgba} = Operation.bandjoin([img, a])
+    {:ok, ga} = Operation.bandjoin([a, a])
+    {:ok, ga} = Operation.copy(ga, interpretation: :VIPS_INTERPRETATION_B_W)
+
+    Enum.map_join([rgba, ga], ", ", fn i ->
+      {:ok, avif} = Image.write_to_buffer(i, ".avif[Q=60]")
+      {:ok, back} = Image.new_from_buffer(avif)
+      "#{Image.bands(i)} bands to #{Image.bands(back)}"
+    end)
   end
 
   defp alpha(img) do

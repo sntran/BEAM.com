@@ -100,7 +100,8 @@ transaction_status(Conn) ->
 execute(Conn, Sql0) ->
     Sql = iolist_to_binary(Sql0),
     C = conn(Conn),
-    case local(Sql) of
+    case is_utf8(Sql) andalso local(Sql) of
+        false -> not_utf8();
         tx_begin -> put_conn(Conn, C#{depth := maps:get(depth, C) + 1}), ok;
         tx_commit -> put_conn(Conn, C#{depth := 0}), ok;
         tx_rollback -> put_conn(Conn, C#{depth := 0}), ok;
@@ -146,11 +147,21 @@ pragma(Sql) ->
 prepare(Conn, Sql0) ->
     _ = conn(Conn),
     Sql = iolist_to_binary(Sql0),
-    Stmt = {wasm_sqlite_stmt, make_ref()},
-    {Count, Names} = params(Sql),
-    ets:insert(?TABLE, {Stmt, #{conn => Conn, sql => Sql, count => Count, names => Names,
-                                binds => #{}, result => none}}),
-    {ok, Stmt}.
+    case is_utf8(Sql) of
+        true ->
+            Stmt = {wasm_sqlite_stmt, make_ref()},
+            {Count, Names} = params(Sql),
+            ets:insert(?TABLE, {Stmt, #{conn => Conn, sql => Sql, count => Count, names => Names,
+                                        binds => #{}, result => none}}),
+            {ok, Stmt};
+        false ->
+            not_utf8()
+    end.
+
+%% The host gets the SQL as text of JSON, which is UTF-8.
+not_utf8() -> {error, <<"the SQL is not UTF-8">>}.
+
+is_utf8(B) -> unicode:characters_to_binary(B) =:= B.
 
 release(_Conn, Stmt) -> ets:delete(?TABLE, Stmt), ok.
 
@@ -256,9 +267,18 @@ run(Conn, C, Sql, Params) ->
     end.
 
 %% The values on the wire (JSON): an integer out of the safe range of
-%% JavaScript as {"i": "123"}, a blob as {"b": base64}.
+%% JavaScript as {"i": "123"}, a blob as {"b": base64}. A text that is not
+%% UTF-8 goes as a blob: the text of JSON and of JavaScript cannot hold its
+%% bytes, and json:encode/1 stopped the process of the connection. The
+%% native SQLite takes such a text. As a blob, the bytes come back
+%% unchanged, and a search with the same bytes finds the row.
 wire(null) -> null;
 wire({blob, B}) -> #{b => base64:encode(B)};
+wire(T) when is_binary(T) ->
+    case is_utf8(T) of
+        true -> T;
+        false -> wire({blob, T})
+    end;
 wire(I) when is_integer(I), abs(I) > 9007199254740991 -> #{i => integer_to_binary(I)};
 wire(V) -> V.
 

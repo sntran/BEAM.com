@@ -12,7 +12,7 @@
 -ifdef(TEST).
 -export([command/1, build_options/2, help/1, version/0, name/1, run_file/2,
          is_project/1, nif_include/0, fresh/3, write_inputs/2, after_build/3,
-         self_file/0]).
+         keep/3, self_file/0]).
 -endif.
 
 -include_lib("kernel/include/file.hrl").
@@ -88,18 +88,29 @@ is_project(Dir) ->
 %% changes, see fresh/3). This process ends, and beam_com.c replaces it
 %% with the executable (execv, at exit; the path in the file
 %% BEAM_COM_RUN_FILE), with the arguments after "--": the program gets
-%% the terminal, and its exit status is the one of beam.com.
+%% the terminal, and its exit status is the one of beam.com. The
+%% executable keeps the libraries of the NIFs of Linux (nif/), because
+%% the program can load a NIF from a file (beam_com_build:nif_libs/2). It
+%% has the precompiled NIFs of the current system only.
 run(#{target := _}) ->
     throw({error, "--target makes a file for another system: use it with -o", []});
-run(#{input := Input} = Opts) ->
+run(#{input := Input} = Opts0) ->
+    %% The values of --env and --env-file are in the name of the file: a
+    %% change of a .env file makes a new build. With no values, the name
+    %% does not change.
+    Opts = case beam_com_build:build_env(Opts0) of
+               [] -> Opts0;
+               Env -> Opts0#{build_env => Env}
+           end,
     File = run_file(Input, maps:without([input, args], Opts)),
     Start = os:system_time(second),
     case fresh(File, Input, self_file()) of
         true -> ok;
         {false, Inputs} ->
             ok = filelib:ensure_dir(File),
-            beam_com_build:run(Opts#{output => File, quiet => true}),
-            write_inputs(File, after_build(Inputs, Input, Start))
+            beam_com_build:run(Opts#{output => File, quiet => true, nif_libs => true,
+                                     nif_platforms => host}),
+            keep(File, after_build(Inputs, Input, Start), beam_com_build:missing_nifs())
     end,
     %% beam_com.c runs File at exit (execv): it names the file for its path.
     case os:getenv("BEAM_COM_RUN_FILE") of
@@ -258,6 +269,19 @@ read_inputs(File) ->
         _:_ -> none
     end.
 
+%% The executable File stays in the cache with its Inputs. With no NIF for
+%% the packages Missing, because a download failed, File runs one time:
+%% the next run builds again. The FILE.inputs of an older build must go
+%% too, because the project can get the data of that build again.
+keep(File, Inputs, []) ->
+    write_inputs(File, Inputs);
+keep(File, _Inputs, Missing) ->
+    io:format(standard_error, "~ts: warning: the program has no NIF of ~ts, because the download "
+              "failed: the next run tries again~n",
+              [name(), lists:join(", ", [atom_to_list(M) || M <- Missing])]),
+    _ = file:delete(inputs_file(File)),
+    ok.
+
 %% When the write of FILE.inputs fails, the next run builds again.
 write_inputs(File, Inputs) ->
     _ = file:write_file(inputs_file(File), term_to_binary(Inputs)),
@@ -322,16 +346,32 @@ build_options(["--extract-priv", App | Rest], Opts) ->
     build_options(Rest, Opts#{extract_priv => maps:get(extract_priv, Opts, []) ++ [list_to_atom(App)]});
 build_options(["--no-edge" | Rest], Opts) ->
     build_options(Rest, Opts#{edge => false});
-build_options(["--page" | Rest], Opts) ->
-    build_options(Rest, Opts#{page => true});
+%% --page wrote a site with a native app.com (before 0.1.0). The site of
+%% --target wasm32 (DIR/page) needs no native program, and no host with
+%% range requests.
+build_options(["--page" | _], _Opts) ->
+    throw({error, "there is no option --page: use \"~ts INPUT -o DIR --target wasm32\", "
+           "and publish DIR/page", [name()]});
 build_options(["--cacerts", File | Rest], Opts) ->
     build_options(Rest, Opts#{cacerts => File});
+%% --env NAME=VALUE and --env-file[=FILE], as Deno: see
+%% beam_com_build:build_env/1. --env-file with no file is .env.
+build_options(["--env", Var | Rest], Opts) ->
+    build_options(Rest, add_env(Var, Opts));
+build_options(["--env=" ++ Var | Rest], Opts) ->
+    build_options(Rest, add_env(Var, Opts));
+build_options(["--env-file" | Rest], Opts) ->
+    build_options(Rest, Opts#{env_files => maps:get(env_files, Opts, []) ++ [default]});
+build_options(["--env-file=" | _], _Opts) ->
+    throw({error, "--env-file= needs a file", []});
+build_options(["--env-file=" ++ File | Rest], Opts) ->
+    build_options(Rest, Opts#{env_files => maps:get(env_files, Opts, []) ++ [File]});
 build_options(["--target", Target | Rest], Opts) ->
     build_options(Rest, Opts#{target => beam_com_build:check_target(Target)});
 build_options([Option], _Opts) when Option =:= "-o"; Option =:= "-a";
                                     Option =:= "--target"; Option =:= "--main";
                                     Option =:= "--tool"; Option =:= "--extract-priv";
-                                    Option =:= "--cacerts" ->
+                                    Option =:= "--cacerts"; Option =:= "--env" ->
     throw({error, "option ~ts needs a value", [Option]});
 build_options([[$- | _] = Option | _], _Opts) ->
     throw({error, "unknown option ~ts", [Option]});
@@ -346,6 +386,16 @@ build_options([Arg | _], #{input := Input}) ->
 
 %% The commands before beam.com 0.2 (help, version and build): a hint,
 %% when there is no file of that name.
+%% A variable of --env: NAME=VALUE, with a NAME (an empty VALUE is a
+%% value). beam_com_build:build_env/1 checks the name.
+add_env(Var, Opts) ->
+    case string:split(Var, "=") of
+        [Name, Value] when Name =/= "" ->
+            Opts#{env => maps:get(env, Opts, []) ++ [{Name, Value}]};
+        _ ->
+            throw({error, "--env ~ts: not NAME=VALUE", [Var]})
+    end.
+
 old_command(Input) ->
     case is_old_command(Input) andalso not filelib:is_file(Input) of
         true -> old_hint(Input);
@@ -425,10 +475,10 @@ help([]) ->
      "            wasm32 with -o FILE.com: only the part that the WebAssembly\n"
      "            runtime reads (a zip with the release and the edge part), with\n"
      "            no native program: about 25 MB less, for serve(app) of the\n"
-     "            npm package beam.com. It does not run natively\n"
-     "  --page    (with -o) OUTPUT is a directory: a static site that runs\n"
-     "            the app in the browser of each visitor (GitHub Pages), with\n"
-     "            OUTPUT/app.com and the page of the WebAssembly runtime\n"
+     "            npm package beam.com. It does not run natively.\n"
+     "            wasm32 with -o DIR: the files of a Worker, and DIR/page, a\n"
+     "            static site that runs the app in the browser of each\n"
+     "            visitor (GitHub Pages)\n"
      "  --no-edge (with -o) no WebAssembly part in OUTPUT. By default, the\n"
      "            same file also runs in the WebAssembly runtime (Workers,\n"
      "            Deno, a web page), with about 40 to 80 KB more\n"
@@ -436,6 +486,13 @@ help([]) ->
      "            the trusted root certificates of the WebAssembly runtime\n"
      "            (TLS), a PEM file, in the edge part of OUTPUT; by default,\n"
      "            none\n"
+     "  --env NAME=VALUE  --env-file[=FILE]\n"
+     "            a variable of the program, or the variables of a\n"
+     "            file of NAME=VALUE lines (.env by default), as Deno. The\n"
+     "            program gets each one that its environment does not have:\n"
+     "            natively, on Workers, on Deno and in a web page. A later\n"
+     "            file wins, and --env wins over the files. Do not give a\n"
+     "            secret: the new file holds the values\n"
      "  --main MODULE\n"
      "            for an application: the module whose main/1 runs, with the\n"
      "            arguments, after the start (as an escript); found in\n"
@@ -487,6 +544,7 @@ version() ->
                        || {A, _, V} <- application:loaded_applications()] ++
                       zip_apps()),
     [name(), " ", vsn(), "\n",
+     commit_line(),
      io_lib:format("  Erlang/OTP  : ~ts~n", [otp_version()]),
      case elixir_version() of
          none -> [];
@@ -520,6 +578,20 @@ version() ->
      io_lib:format("  Applications: ~ts~n",
                    [lists:join(" ", [[A, "-", V] || {A, V} <- lists:usort(Apps)])])].
 
+%% The line of the commit of the source of the build, and of its date,
+%% from the .app file (BEAM_COM_COMMIT of scripts/steps.sh). A build in a
+%% tree with no git has no commit, and no line.
+commit_line() ->
+    _ = application:load(beam_com),
+    case {application:get_env(beam_com, commit), application:get_env(beam_com, commit_date)} of
+        {{ok, Commit}, {ok, Date}} when Commit =/= "", Date =/= "" ->
+            io_lib:format("  Commit      : ~ts (~ts)~n", [Commit, Date]);
+        {{ok, Commit}, _} when Commit =/= "" ->
+            io_lib:format("  Commit      : ~ts~n", [Commit]);
+        _ ->
+            []
+    end.
+
 vsn() ->
     _ = application:load(beam_com),
     case application:get_key(beam_com, vsn) of
@@ -527,7 +599,7 @@ vsn() ->
         undefined -> "(unknown version)"
     end.
 
-%% The full OTP version (29.1.2), which the build (scripts/steps.sh)
+%% The full OTP version (29.2), which the build (scripts/steps.sh)
 %% writes into the .app
 %% file. erlang:system_info(otp_release) gives only the major version.
 otp_version() ->
@@ -537,10 +609,13 @@ otp_version() ->
         _ -> erlang:system_info(otp_release)
     end.
 
-%% The applications in the lib directory ("name-vsn"), also the ones that
-%% are not loaded.
+%% The applications in the lib directory ("NAME-VSN"), also the ones that
+%% are not loaded, as {"NAME", "VSN"}. The version starts at
+%% the first "-" before a digit (beam_com_build:split_dir/1): thus
+%% "elixir-1.21.0-rc.0" is Elixir 1.21.0-rc.0, not "elixir-1.21.0".
 zip_apps() ->
     Lib = code:lib_dir(),
-    [list_to_tuple(string:split(D, "-", trailing))
+    [{atom_to_list(Name), Vsn}
      || D <- filelib:wildcard("*-*", Lib),
-        filelib:is_dir(filename:join(Lib, D))].
+        filelib:is_dir(filename:join(Lib, D)),
+        {Name, Vsn} <- [beam_com_build:split_dir(D)], Vsn =/= none].

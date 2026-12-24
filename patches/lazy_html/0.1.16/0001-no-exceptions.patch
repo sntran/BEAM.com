@@ -1,0 +1,328 @@
+BEAM.com: lazy_html 0.1.16 with no C++ exceptions, with
+patches/fine/0001-no-exceptions.patch: each throw becomes a return with
+the pending error of fine (FINE_THROW), so the ScopeGuard cleanup still
+runs (docs/NIFS.md, "C++"). Apply in the directory of the package.
+
+--- a/c_src/lazy_html.cpp
++++ b/c_src/lazy_html.cpp
+@@ -305,28 +305,28 @@
+     return;
+ 
+   case ParseLimits::Exceeded::depth:
+-    throw std::runtime_error("failed to parse html, elements nest deeper than "
++    FINE_THROW_VOID(runtime_error, "failed to parse html, elements nest deeper than "
+                              ":max_depth (" +
+                              std::to_string(*max_depth) + ")");
+ 
+   case ParseLimits::Exceeded::memory:
+-    throw std::runtime_error("failed to parse html, the document takes more "
++    FINE_THROW_VOID(runtime_error, "failed to parse html, the document takes more "
+                              "memory than :max_memory (" +
+                              std::to_string(*max_memory) + " bytes)");
+ 
+   case ParseLimits::Exceeded::attributes:
+-    throw std::runtime_error("failed to parse html, a tag has more attributes "
++    FINE_THROW_VOID(runtime_error, "failed to parse html, a tag has more attributes "
+                              "than :max_attributes (" +
+                              std::to_string(*max_attributes) + ")");
+ 
+   case ParseLimits::Exceeded::merged_attributes:
+-    throw std::runtime_error(
++    FINE_THROW_VOID(runtime_error, 
+         "failed to parse html, repeated <html> or <body> tags give an element "
+         "more attributes than :max_attributes (" +
+         std::to_string(*max_attributes) + ")");
+ 
+   case ParseLimits::Exceeded::timeout:
+-    throw std::runtime_error("failed to parse html, parsing took longer than "
++    FINE_THROW_VOID(runtime_error, "failed to parse html, parsing took longer than "
+                              ":timeout (" +
+                              std::to_string(*timeout) + " ms)");
+   }
+@@ -339,14 +339,14 @@
+                          std::optional<uint64_t> timeout) {
+   auto document = lxb_html_document_create();
+   if (document == NULL) {
+-    throw std::runtime_error("failed to create document");
++    FINE_THROW(runtime_error, "failed to create document");
+   }
+   auto document_guard =
+       ScopeGuard([&]() { lxb_html_document_destroy(document); });
+ 
+   auto status = lxb_html_document_parse_chunk_begin(document);
+   if (status != LXB_STATUS_OK) {
+-    throw std::runtime_error("failed to parse html document");
++    FINE_THROW(runtime_error, "failed to parse html document");
+   }
+ 
+   auto limits = std::optional<ParseLimits>();
+@@ -363,10 +363,13 @@
+   if (limits) {
+     throw_limit_exceeded(limits->exceeded, max_depth, max_memory,
+                          max_attributes, timeout);
++    if (FINE_FAILED()) {
++      return ExLazyHTML();
++    }
+   }
+ 
+   if (status != LXB_STATUS_OK) {
+-    throw std::runtime_error("failed to parse html document");
++    FINE_THROW(runtime_error, "failed to parse html document");
+   }
+ 
+   limits.reset();
+@@ -392,7 +395,7 @@
+                          std::optional<uint64_t> timeout) {
+   auto document = lxb_html_document_create();
+   if (document == NULL) {
+-    throw std::runtime_error("failed to create document");
++    FINE_THROW(runtime_error, "failed to create document");
+   }
+   auto document_guard =
+       ScopeGuard([&]() { lxb_html_document_destroy(document); });
+@@ -403,7 +406,7 @@
+ 
+   auto status = lxb_html_document_parse_fragment_chunk_begin(document, context);
+   if (status != LXB_STATUS_OK) {
+-    throw std::runtime_error("failed to parse html fragment");
++    FINE_THROW(runtime_error, "failed to parse html fragment");
+   }
+ 
+   auto limits = std::optional<ParseLimits>();
+@@ -428,10 +431,13 @@
+   if (limits) {
+     throw_limit_exceeded(limits->exceeded, max_depth, max_memory,
+                          max_attributes, timeout);
++    if (FINE_FAILED()) {
++      return ExLazyHTML();
++    }
+   }
+ 
+   if (parse_root == NULL) {
+-    throw std::runtime_error("failed to parse html fragment");
++    FINE_THROW(runtime_error, "failed to parse html fragment");
+   }
+ 
+   limits.reset();
+@@ -589,7 +595,7 @@
+       size_t name_length;
+       auto name = lxb_dom_element_qualified_name(element, &name_length);
+       if (name == NULL) {
+-        throw std::runtime_error("failed to read tag name");
++        FINE_THROW_VOID(runtime_error, "failed to read tag name");
+       }
+       html.append("<");
+       html.append(reinterpret_cast<const char *>(name), name_length);
+@@ -741,7 +747,7 @@
+       size_t name_length;
+       auto name = lxb_dom_element_qualified_name(element, &name_length);
+       if (name == NULL) {
+-        throw std::runtime_error("failed to read tag name");
++        FINE_THROW_VOID(runtime_error, "failed to read tag name");
+       }
+       auto name_term = make_new_binary(env, name_length, name);
+       auto attrs_term = attributes_to_term(env, element, sort_attributes);
+@@ -855,6 +861,9 @@
+ 
+     auto decoded = fine::decode<std::variant<ExText, ExElement, ExComment>>(
+         env, current_item);
++    if (FINE_FAILED()) {
++      return;
++    }
+ 
+     lxb_dom_node_t *node = nullptr;
+ 
+@@ -862,7 +871,7 @@
+       auto text = lxb_dom_document_create_text_node(
+           &document->dom_document, text_ptr->data, text_ptr->size);
+       if (text == NULL) {
+-        throw std::runtime_error("failed to create text node");
++        FINE_THROW_VOID(runtime_error, "failed to create text node");
+       }
+       node = lxb_dom_interface_node(text);
+     } else if (auto element_ptr = std::get_if<ExElement>(&decoded)) {
+@@ -885,7 +894,7 @@
+         auto attr = lxb_dom_element_set_attribute(element, key.data, key.size,
+                                                   value.data, value.size);
+         if (attr == NULL) {
+-          throw std::runtime_error("failed to set element attribute");
++          FINE_THROW_VOID(runtime_error, "failed to set element attribute");
+         }
+       }
+ 
+@@ -907,14 +916,14 @@
+       auto &[atom, content] = std::get<ExComment>(decoded);
+ 
+       if (!(atom == atoms::comment)) {
+-        throw std::invalid_argument("tuple contains unexpected atom: :" +
++        FINE_THROW_VOID(invalid_argument, "tuple contains unexpected atom: :" +
+                                     atom.to_string());
+       }
+ 
+       auto comment = lxb_dom_document_create_comment(
+           &document->dom_document, content.data, content.size);
+       if (comment == NULL) {
+-        throw std::runtime_error("failed to create comment node");
++        FINE_THROW_VOID(runtime_error, "failed to create comment node");
+       }
+       node = lxb_dom_interface_node(comment);
+     }
+@@ -926,7 +935,7 @@
+ ExLazyHTML from_tree(ErlNifEnv *env, std::vector<fine::Term> tree) {
+   auto document = lxb_html_document_create();
+   if (document == NULL) {
+-    throw std::runtime_error("failed to create document");
++    FINE_THROW(runtime_error, "failed to create document");
+   }
+   auto document_guard =
+       ScopeGuard([&]() { lxb_html_document_destroy(document); });
+@@ -935,6 +944,9 @@
+   auto nodes = std::vector<lxb_dom_node_t *>();
+ 
+   insert_children_from_tree(env, document, root, tree, std::nullopt);
++  if (FINE_FAILED()) {
++    return ExLazyHTML();
++  }
+ 
+   for (auto child = lxb_dom_node_first_child(root); child != NULL;
+        child = lxb_dom_node_next(child)) {
+@@ -960,13 +972,13 @@
+   // it resets the status to OK. If no selectors remain, it returns a null list.
+   if (parser->status == LXB_STATUS_ERROR_UNEXPECTED_DATA ||
+       (parser->status == LXB_STATUS_OK && css_selector_list == nullptr)) {
+-    throw std::invalid_argument(
++    FINE_THROW(invalid_argument,
+         "got invalid css selector: " +
+         std::string(reinterpret_cast<char *>(css_selector.data),
+                     css_selector.size));
+   }
+   if (parser->status != LXB_STATUS_OK) {
+-    throw std::runtime_error("failed to parse css selector");
++    FINE_THROW(runtime_error, "failed to parse css selector");
+   }
+ 
+   return css_selector_list;
+@@ -977,19 +989,22 @@
+   auto parser = lxb_css_parser_create();
+   auto status = lxb_css_parser_init(parser, NULL);
+   if (status != LXB_STATUS_OK) {
+-    throw std::runtime_error("failed to create css parser");
++    FINE_THROW(runtime_error, "failed to create css parser");
+   }
+   auto parser_guard =
+       ScopeGuard([&]() { lxb_css_parser_destroy(parser, true); });
+ 
+   auto css_selector_list = parse_css_selector(parser, css_selector);
++  if (FINE_FAILED()) {
++    return ExLazyHTML();
++  }
+   auto css_selector_list_guard = ScopeGuard(
+       [&]() { lxb_css_selector_list_destroy_memory(css_selector_list); });
+ 
+   auto selectors = lxb_selectors_create();
+   status = lxb_selectors_init(selectors);
+   if (status != LXB_STATUS_OK) {
+-    throw std::runtime_error("failed to create selectors");
++    FINE_THROW(runtime_error, "failed to create selectors");
+   }
+   auto selectors_guard =
+       ScopeGuard([&]() { lxb_selectors_destroy(selectors, true); });
+@@ -1024,7 +1039,7 @@
+         },
+         &ctx);
+     if (status != LXB_STATUS_OK) {
+-      throw std::runtime_error("failed to run find");
++      FINE_THROW(runtime_error, "failed to run find");
+     }
+   }
+ 
+@@ -1039,19 +1054,22 @@
+   auto parser = lxb_css_parser_create();
+   auto status = lxb_css_parser_init(parser, NULL);
+   if (status != LXB_STATUS_OK) {
+-    throw std::runtime_error("failed to create css parser");
++    FINE_THROW(runtime_error, "failed to create css parser");
+   }
+   auto parser_guard =
+       ScopeGuard([&]() { lxb_css_parser_destroy(parser, true); });
+ 
+   auto css_selector_list = parse_css_selector(parser, css_selector);
++  if (FINE_FAILED()) {
++    return ExLazyHTML();
++  }
+   auto css_selector_list_guard = ScopeGuard(
+       [&]() { lxb_css_selector_list_destroy_memory(css_selector_list); });
+ 
+   auto selectors = lxb_selectors_create();
+   status = lxb_selectors_init(selectors);
+   if (status != LXB_STATUS_OK) {
+-    throw std::runtime_error("failed to create selectors");
++    FINE_THROW(runtime_error, "failed to create selectors");
+   }
+   auto selectors_guard =
+       ScopeGuard([&]() { lxb_selectors_destroy(selectors, true); });
+@@ -1074,7 +1092,7 @@
+         },
+         &nodes);
+     if (status != LXB_STATUS_OK) {
+-      throw std::runtime_error("failed to run match");
++      FINE_THROW(runtime_error, "failed to run match");
+     }
+   }
+ 
+@@ -1221,7 +1239,7 @@
+   char buffer[6];
+   auto result = std::to_chars(buffer, buffer + sizeof(buffer), codepoint, 16);
+   if (result.ec != std::errc()) {
+-    throw std::runtime_error("failed to escape tag name");
++    FINE_THROW_VOID(runtime_error, "failed to escape tag name");
+   }
+ 
+   identifier.push_back('\\');
+@@ -1238,7 +1256,7 @@
+   while (current < end) {
+     auto codepoint = lxb_encoding_decode_valid_utf_8_single(&current, end);
+     if (codepoint == LXB_ENCODING_DECODE_ERROR) {
+-      throw std::runtime_error("tag name is not valid UTF-8");
++      FINE_THROW_VOID(runtime_error, "tag name is not valid UTF-8");
+     }
+ 
+     bool leading_digit = index == 0 && is_ascii_digit(codepoint);
+@@ -1253,6 +1271,9 @@
+     if (leading_digit || digit_after_leading_hyphen || control ||
+         codepoint >= 0x80) {
+       append_css_codepoint_escape(identifier, codepoint);
++      if (FINE_FAILED()) {
++        return;
++      }
+     } else if (is_ascii_letter(codepoint) || is_ascii_digit(codepoint) ||
+                codepoint == '-' || codepoint == '_') {
+       if (index == 0 && codepoint == '-' && length == 1) {
+@@ -1288,7 +1309,7 @@
+       size_t name_length;
+       auto name = lxb_dom_element_qualified_name(element, &name_length);
+       if (name == NULL) {
+-        throw std::runtime_error("failed to read tag name");
++        FINE_THROW(runtime_error, "failed to read tag name");
+       }
+ 
+       int64_t position = 1;
+@@ -1303,6 +1324,9 @@
+ 
+       auto segment = std::string();
+       append_css_identifier(segment, name, name_length);
++      if (FINE_FAILED()) {
++        return {};
++      }
+       segment.append(":nth-child(");
+       segment.append(std::to_string(position));
+       segment.push_back(')');
+@@ -1460,7 +1484,7 @@
+       size_t name_length;
+       auto name = lxb_dom_element_qualified_name(element, &name_length);
+       if (name == NULL) {
+-        throw std::runtime_error("failed to read tag name");
++        FINE_THROW(runtime_error, "failed to read tag name");
+       }
+       auto name_term = make_new_binary(env, name_length, name);
+       values.push_back(name_term);

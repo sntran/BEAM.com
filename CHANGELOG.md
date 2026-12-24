@@ -5,6 +5,492 @@ notes of its release.
 
 ## Unreleased
 
+- A program with `--allow-net=HOST` starts each time on Windows. Its
+  resolver needs one port for UDP and TCP. Windows keeps blocks of ports
+  for itself, and in such a block the program stopped at the start with
+  "the socket of the resolver: Protocol not available".
+- `beam.com DIR` builds again after a failed download of a precompiled
+  NIF of `elixir_make` (for example adbc). Before, the build with no NIF
+  stayed in the cache, and each next run failed until a file of the
+  project changed.
+- A precompiled NIF library of Linux in C++ takes its locks. A library
+  that GCC built for a glibc before 2.34, such as the libvips of vix, got
+  no address for `__pthread_key_create` and thus used `std::mutex` with no
+  lock. Two threads could then damage the memory of the program: on
+  Windows under load, 1 to 3 of 100 runs of a project with vix stopped
+  with SIGSEGV.
+- `beam.com` compiles the C code of NIFs itself, for x86_64 and aarch64,
+  with no compiler on the computer: `port_specs` of `rebar.config` (the
+  plugin `pc`, for example jiffy and b64fast), a `Makefile` of
+  `elixir_make` or of a hook of rebar3 (for example brotli, lz4 and
+  cmark; on Windows, with a small shell in `beam.com`), and the `c_src/*.c` files of a project with no
+  build file. There is no new command: `beam.com DIR`,
+  `beam.com DIR -o FILE` and `beam.com mix compile` do it. A program of
+  `-o` has the libraries of both CPUs and runs on each system. The
+  compiler is TinyCC, and the make is GNU Make: about 2.4 MB in
+  `beam.com`, and not in a program. The compiler takes C, and
+  its code is slower than the code of `gcc -O2` (1.3 to 5.8 times the
+  time) and in most cases faster than the code of `gcc -O0`.
+  `BEAM_COM_CC=0` turns it off. See "C code of a project" in
+  `docs/NIFS.md`.
+- `beam.com` compiles the C++ code of NIFs too (for example snappyer,
+  stringprep and simdjsone), with `port_specs`, a `Makefile` or plain
+  files in `c_src/`. The first C++ code downloads clang with libc++ one
+  time, about 20 MB, into the cache. `beam.com` itself is about 0.5 MB
+  larger, for more functions of the C library.
+  The libraries are for both CPUs and run on each system, also on Apple
+  silicon, and need no `libstdc++`. C code that TinyCC does not know
+  (`__int128`, `complex.h`, `vector_size`, `immintrin.h`) gets clang too.
+  C++ code has no build for the edge.
+  `BEAM_COM_CXX=FILE` gives the file for a computer with no network, and
+  `BEAM_COM_CXX=0` turns the download off. `BEAM_COM_CC=clang` compiles the
+  C code with clang too, for faster code. See "C++ code" in `docs/NIFS.md`.
+- A NIF can call all common functions of the C library. About 370 were
+  missing, for example `htonl()`, `strsep()`, `getline()`, `remainder()` and
+  the functions of `complex.h`, and the NIF did not load. Some functions
+  gave a wrong result or stopped the VM: `strtold()` and `modfl()` on
+  arm64, `lrintl()` on x86_64, `wcstod()` and `swprintf()`.
+- C code of a NIF on x86_64: a call with two `long double` arguments gets
+  the right values, and an `unsigned` result of a function of another
+  compiler is right as an index.
+- `beam.com` on arm64, such as Apple silicon, compiles a `long double`
+  constant of C code right. Before, the value was near 0.
+- A NIF on Windows x86_64 calculates with all 64 bits of a `long double`.
+- C code for the edge can have `\u00e9` in a text.
+- `beam.com` also compiles the C code of NIFs to WebAssembly, for the edge
+  part of a program of `-o` and for `--target wasm32`, with the same
+  sources and Makefiles. The compiler is wcc of xcc: about 1.1 MB in
+  `beam.com`, and not in a program. A library has only the functions that
+  the NIF uses, for example 26 KB for cache_tab. C code that opens a socket or starts a
+  program has no build for the edge, and a warning tells it. See "C code
+  at the edge" in `docs/NIFS.md`.
+- The C code of more packages compiles with no compiler on the computer:
+  a package with `rebar.config.script` (esqlite, cache_tab, jiffy), one
+  whose Makefile uses the build path of Mix (picosat_elixir), and one with
+  a compiler of its own in `mix.exs` that runs make (siphash). esqlite and
+  picosat_elixir have a NIF at the edge too. `beam.com` keeps no build of
+  picosat_elixir, so its version is free, and `beam.com` is about 77 KB smaller.
+- C code that needs a `long` of 64 bits, as Linux and macOS have it, gives
+  the same results at the edge (siphash). A `long` has 32 bits there, so
+  `beam.com` compiles such code with a `long` of 64 bits.
+- A warning names the C code that does not work at the edge as it does on
+  a computer: a function that does not exist there, and a value of 64 bits
+  in a `long` that has 32 bits there.
+- `beam.com mix` on Windows sets `MAKE` for `elixir_make`, as on the other
+  systems. Before, a dep with `elixir_make`, such as exqlite, stopped
+  with `"make" not found in the path`.
+- `erlang:load_nif/2` loads a precompiled NIF library of Linux: the
+  `.so` file that a package on Hex gives for musl or glibc
+  (rustler_precompiled, elixir_make). On x86_64, the same file runs on
+  Linux, macOS, Windows and the BSDs. On aarch64, it runs on Linux and on
+  Windows: on Windows, stubs keep `x18`, the TEB of the thread, at each
+  call between the library and beam.com. The code of aarch64 for Linux
+  uses `x18`, which macOS can change at any time.
+  The precompiled builds of rusty_csv 0.5.0 pass a test of parses,
+  threads, a resource and 50 processes at a time. See "Precompiled NIF
+  libraries of Linux" in `docs/NIFS.md`.
+- On macOS, `erlang:load_nif/2` loads the precompiled NIF library of
+  macOS: the Mach-O dylib that a package on Hex gives for
+  `aarch64-apple-darwin` or `x86_64-apple-darwin`, the file that
+  rustler_precompiled gets there. Shims give the dylib the structures and
+  numbers of macOS, and a panic of Rust stops at the guard of Rustler.
+  See "Precompiled NIF libraries of macOS" in `docs/NIFS.md`.
+- A precompiled NIF of C loads too, from Linux (glibc) and from macOS:
+  shims give it `fcntl()` with its locks, the checked functions of
+  `_FORTIFY_SOURCE`, the guard of the stack protector, the stdio streams
+  and the malloc zones of macOS, and the variadic calls of macOS on
+  Apple silicon. The builds of exqlite 0.44.0 (SQLite) pass a test of
+  statements, a file with two connections and a lock, the WAL mode and
+  50 processes at a time. On Windows on ARM64, `BEAM_COM_NATIVE=0` loads
+  the files of Linux for x86_64.
+- The shims of `open()` of the Rust objects and of the libraries of
+  Linux use the numbers of aarch64 for `O_DIRECTORY` and `O_NOFOLLOW`.
+  Before, `O_NOFOLLOW` of a library for aarch64 had no effect, and
+  `O_DIRECT` became `O_DIRECTORY`.
+- A precompiled NIF library of Linux gets the signals of Linux: the
+  numbers, the flags and the sets in `sigaction()`, `signal()`, `raise()`,
+  `kill()` and `pthread_sigmask()`. Before, `sigaction()` read the
+  `struct sigaction` of the library as the structure of Cosmopolitan, and
+  the numbers of some signals were wrong on macOS and the BSDs. `nftw()`
+  gives the callback the `struct stat` and the types of Linux.
+- `setjmp()` and `longjmp()` of a precompiled NIF library work on
+  aarch64. Before, `longjmp()` went back through the trampoline to a
+  frame that the stack had used again, and the program could crash (a
+  NIF with libpng or libjpeg, for example). The names of glibc
+  (`_setjmp`, `__sigsetjmp`, `__longjmp_chk`) load too, and
+  `sigsetjmp(env, 1)` saves the mask of signals for `siglongjmp()`.
+- A precompiled NIF library of Linux can have the other shared objects
+  that it needs (`DT_NEEDED`) in its folder. The loader finds them through
+  `$ORIGIN` of `DT_RUNPATH` or `DT_RPATH`, and in the folder. It loads
+  each one before the library, once for each path. A name of the C++
+  runtime comes from these libraries first. Their thread-local data, the
+  versions of their names and the unique objects of GCC work as on Linux.
+  A library that is not in the folder stops the load, and the error names
+  it. The initial values of the thread-local data come from a library
+  after its relocations, so a pointer there is correct in each thread.
+- More precompiled NIFs of Rust from Hex load: the std of Rust for glibc
+  names functions of the processes, the network and the files that the
+  program did not have (`readdir64()`, `sendto()`, `flock()`, `waitid()`
+  and about 50 more). A survey of 15 popular packages found them. The
+  builds for glibc of autumn, ex_keccak, ex_secp256k1, resvg, tiktoken
+  and wasmex load now on x86_64 and aarch64, and explorer on aarch64.
+  `libresolv.so.2` is a part of the program, as `libm.so.6` is.
+- A precompiled NIF of C++ for Linux loads with the `libstdc++.so.6` of
+  GCC in its folder: the loader gives libstdc++ the names of glibc that
+  it needs (the locales, gettext, `__float128` and other names). On
+  aarch64, the loader removes the signatures of the return addresses
+  (`-mbranch-protection`), because the unwinder of Cosmopolitan does not
+  authenticate them.
+  `strtold()` of a NIF of Linux for aarch64 gives binary128. The timed
+  waits of pthread with a clock of Linux load, so
+  `std::condition_variable::wait_for()` and `std::timed_mutex` work, and
+  the functions of pthread give the error numbers of Linux. A NIF of C++
+  with 18 parts of libstdc++ passes on x86_64 and aarch64. See
+  "Precompiled NIF libraries of Linux" in `docs/NIFS.md`.
+- beam.com has the `libstdc++.so.6` of GCC 16.2 for x86_64 and aarch64,
+  in `nif/` of its zip (1.9 MB). A precompiled NIF of C++ for Linux whose
+  package does not give libstdc++ loads with it: lazy_html, tokenizers,
+  adbc, vix (libvips) and duckdbex (DuckDB). A program of
+  `beam.com INPUT -o OUTPUT` keeps `nif/` only when one of its shared
+  objects needs libstdc++. The build option `LIBSTDCXX=0` leaves it out.
+  libstdc++ is under the GPL 3.0 with the GCC Runtime Library Exception
+  3.1 (see `NOTICE`). Each release has its source, the Ubuntu source
+  packages `gcc-16` and `gcc-16-cross`, as assets.
+- More precompiled NIFs of Linux load. All 16 packages of the survey
+  (with mdex_native and typst) load on x86_64 and aarch64:
+  - The loader runs the resolvers of `IRELATIVE` relocations (GCC
+    `target_clones`, in libvips).
+  - The initial exec model of thread-local data of x86_64
+    (`R_X86_64_TPOFF64`) loads on each system (explorer, mimalloc). On
+    Windows and macOS, a program cannot set `%fs`, so the loader changes
+    the instructions of the library that use it. See "Thread-local data
+    on Windows and macOS" in `docs/NIFS.md`.
+  - The static TLS area of the libraries is 64 KiB (it was 32 KiB), for
+    DuckDB. Each thread of the VM has 32 KiB more memory.
+  - About 90 more names of glibc: the semaphores of POSIX (the `sem_t`
+    of glibc is smaller than that of Cosmopolitan), `statfs()` with the
+    structure of Linux, `setrlimit()`, `msync()`, `mkostemp()`,
+    `random_r()`, gettext, the device numbers, and names that fail as on
+    a Linux without them (`inotify_*`, the extended attributes,
+    `res_nquery()`).
+- `beam.com DIR` runs a Mix project whose packages give a precompiled
+  NIF: rustler_precompiled (rusty_csv, ex_pdfium) and elixir_make with a
+  precompiler (vix). beam.com gets the file of the computer, checks it
+  with the checksum file of the package, and loads it. Before, the
+  module of such a NIF had no NIF, or its compilation stopped. A project
+  with esqlite, exqlite, bcrypt_elixir, argon2_elixir, picosat_elixir,
+  vix, rusty_csv and ex_pdfium runs with no custom build
+  (`tests/programs/nif_deps_check`) on Linux, Windows, the BSDs and
+  macOS. On an Intel Mac, beam.com gets the builds of Linux for x86_64,
+  as on the BSDs: the builds of vix and ex_pdfium for macOS need
+  frameworks of macOS, which only dyld loads. See "A Mix project with
+  NIF packages" in `docs/NIFS.md`.
+- On Apple silicon, dyld, the dynamic linker of macOS, loads a NIF dylib
+  that needs frameworks of macOS, libc++ or a library of its package:
+  the builds of vix and ex_pdfium for macOS load. A helper dylib in
+  `nif/macos/` of the zip gives such a dylib the `enif_*` functions, and
+  a thread that the dylib starts gets a thread pointer of Cosmopolitan at
+  its first call of beam.com. The build needs `clang` and `ld64.lld` for
+  the helper. See "dyld on Apple silicon" in `docs/NIFS.md`.
+- A Mix project with 17 popular packages that have a precompiled NIF
+  (adbc, autumn, duckdbex, ex_keccak, ex_ratatui, ex_secp256k1, explorer,
+  html5ever, lazy_html, mdex, mjml, resvg, tiktoken, tokenizers, typst,
+  vix and wasmex) runs 17 of 17 on Linux, Windows and macOS on x86_64 and arm64,
+  and on FreeBSD, NetBSD and OpenBSD on x86_64, with `beam.com DIR` and as
+  a program of `-o` (`tests/programs/nif_top_check`). CI runs it on each
+  system. For it:
+  - `strerror_r()` and `__xpg_strerror_r()` of a NIF library of Linux
+    have the results of glibc and musl, and `strerror()` takes the error
+    numbers of Linux. Before, Rust std panicked at the text of an error
+    (`strerror_r failure`), and the VM stopped.
+  - On Linux, a NIF library of Linux gets `epoll`, `eventfd` and
+    `membarrier` of the kernel: the runtime of Tokio (wasmex) starts,
+    and wasmtime runs code on aarch64.
+  - The builder of a plain Mix project copies the priv directory of a
+    package before its code compiles, keeps the module `Rustler` of
+    beam.com when the package `rustler` is a dependency (tiktoken), and
+    reads `extra_applications: [inets: :optional]` of Elixir 1.15.
+  - On Apple silicon, dyld loads a dylib that the loader of beam.com
+    refuses, for example a build of Rust that needs `NDR_record` or
+    `_NSGetArgc` of libSystem (autumn, ex_keccak, ex_secp256k1, mdex,
+    resvg and wasmex).
+  - The check counts a package whose NIF does not load as a failure,
+    not as a package that the project does not have.
+- Off Linux, a NIF library of Linux that makes the system calls of Linux
+  itself (the `syscall` or `svc #0` instruction, as the backend
+  `linux_raw` of rustix does) no longer runs other system calls of the
+  host. The loader changes each such instruction to a trap and runs the
+  call with the numbers and the structures of Linux: the calls of files,
+  folders, pipes, file locks, sockets, memory and epoll, `getrandom`,
+  `clock_gettime` and others. On aarch64 (Windows on ARM64), each call
+  goes through a stub of its own, with no signal.
+  Each other call gives `-ENOSYS`. 13 of 68 popular packages make such
+  calls. See "Raw system calls of Linux" in `docs/NIFS.md`.
+- On Windows, `access()`, `faccessat()` and `eaccess()` of a NIF library
+  of Linux work: Cosmopolitan has other values of `R_OK`, `W_OK` and
+  `X_OK` there (the generic rights of Windows), and refused the values of
+  Linux with `EINVAL`.
+- Off Linux, a NIF library of Linux has `epoll` and `eventfd`, through
+  glibc and with raw system calls: the loader has its own on `poll()`. The
+  I/O driver of Tokio (mio) and async-io work with it. See "epoll and
+  eventfd" in `docs/NIFS.md`.
+- Off Linux, a NIF library of Linux can make its own network connections:
+  the loader changes the numbers of the address families, the options,
+  the flags and the errors of sockets, and `getaddrinfo()`. On Windows and
+  NetBSD, the library also gets the root certificates of the system
+  (`SSL_CERT_FILE`). The HTTPS client of explorer reads files of S3. See
+  "The network functions" in `docs/NIFS.md`.
+- A NIF library of Linux can set a terminal: `tcgetattr()`,
+  `tcsetattr()` and the requests of `ioctl()`, with the structures and the
+  numbers of Linux. ex_ratatui draws a text interface and reads the keys
+  on Linux, Intel Macs, OpenBSD and Windows. See "The terminal" in
+  `docs/NIFS.md`.
+- beam.com has `Rustler.Compiler.compile_crate/3`, for a package that
+  calls it itself and not through `use Rustler` (ex_ratatui). It gives the
+  precompiled NIF. Before, the compile of the package stopped.
+- The linked NIF of esqlite is of the version 0.10.1 (before: 0.8.9), and
+  projects with esqlite 0.8.8 to 0.10.1 work with it. `load_nif/2` leaves
+  out the two functions of 0.10 for an older version.
+- A program that calls `System.stop/0` or `init:stop/0` in the start of
+  its application ends. Before, a program of a Mix release could then wait
+  for ever, because `init` needed a module after the end of the code
+  server (O32 in `docs/UPSTREAM.md`).
+- A project that Mix itself builds (`config/runtime.exs`, or
+  `beam.com mix`) can have tiktoken, which needs the package `rustler`,
+  and esqlite. Before, the build stopped: rustler looked for cargo, and
+  rebar3 for a compiler of C.
+- wasmex runs on each system. For it, the loader gives a NIF library of
+  Linux on Windows:
+  - Memory that is reserved and not in use until `mprotect()`, and
+    `munmap()` of a part of a mapping.
+  - The address of the fault in the handler of a `SIGSEGV`, and on arm64
+    a return from the handler of a crash signal.
+  - On arm64, the instructions `mrs xN, ctr_el0` and `ic ivau`, which
+    Windows does not permit in a program.
+  - `membarrier()`, and `socketpair()` with `SOCK_NONBLOCK`.
+
+  On OpenBSD, the stacks that a library makes itself are memory of
+  `MAP_STACK`: without it, the kernel ends the program. See "Libraries
+  that write code" in `docs/NIFS.md`.
+- On FreeBSD and macOS, a handler of `SIGSEGV` of a NIF library of Linux
+  also gets the `SIGBUS` of an access to a page that does not permit it.
+  Before, a load of a WebAssembly module outside its memory (wasmex) ended
+  the VM on FreeBSD.
+- On NetBSD, `beam.com mix` runs rebar3, make and the file watcher with
+  no scripts of the user: beam.com writes small scripts into its cache,
+  which start it with the APE loader. Before, a project with a package of
+  rebar3 needed a script `escript` in `PATH`.
+- On FreeBSD with ZFS, `file:list_dir/1` of a directory with large
+  offsets, such as `/etc/ssl/certs`, no longer stops the VM. See C80 in
+  `docs/UPSTREAM.md`.
+- FreeBSD on arm64 runs the arm64 half of beam.com with its Linux layer
+  (`kldload linux64` and `sysctl kern.elf64.fallback_brand=3`). CI runs
+  some checks in a VM of FreeBSD 15.1 for aarch64
+  (`tests/freebsd_linux.sh`). See `docs/PLATFORMS.md`.
+- The reader of an `app.com` for the hosts of the edge is `app.com.js`
+  (before: `app-com.js`). The npm package exports it as
+  `beam.com/app.com`, and `beam.com/app-com` stays for the code of
+  0.1.0-rc.8 and before. The name is in the identity of the runtime
+  (`sha256sum app.com.js beam.mjs beam.wasm worker.js`), so an `app.com`
+  of an older beam.com needs a new build for this runtime.
+- A project with lazy_html (the HTML parser of LiveViewTest) uses its
+  precompiled NIF library of C++ natively, with the libstdc++ of beam.com,
+  or dyld on Apple silicon. The edge part of a program with lazy_html
+  0.1.16 or 0.1.17 gets the NIF library in WebAssembly of beam.com
+  (before: only 0.1.16). beam.com has no AOT files of lazy_html, and is
+  0.7 MB smaller. See "C++ (lazy_html)" in `docs/NIFS.md`.
+- On Workers, with Ecto SQLite on D1 or on the storage of a Durable
+  Object, a text parameter that is not UTF-8 no longer stops the
+  connection of the database. The same bytes come back, as in the native
+  SQLite. SQL that is not UTF-8 gives an error.
+- The edge part of a program, and a file of `--target wasm32`, leave out
+  the native files of each priv directory: the AOT files, the native NIF
+  objects, the `.so`, `.dylib` and `.dll` files, and the builds of the
+  platforms of a precompiled NIF. The edge runs no code of a CPU, and
+  these files made the release in its memory larger. See "At the edge"
+  in `docs/NIFS.md`.
+- A program of `beam.com DIR -o FILE` runs on each system, wherever it
+  is made. It has three builds of each precompiled NIF: Linux on x86_64
+  (for each system on x86_64), Linux on aarch64 (Linux and Windows) and
+  macOS on Apple silicon. Each one is in a folder `beam_com-PLATFORM`
+  beside the NIF, and the loader takes the build of its platform. The
+  builds of vix, rusty_csv and ex_pdfium add about 13 MB for each
+  platform. `beam.com DIR` gets only the build of the computer. See "One
+  program for each platform" in `docs/NIFS.md`.
+- On FreeBSD, OpenBSD and NetBSD, rustler_precompiled and elixir_make get
+  the shared object of Linux for x86_64: beam.com sets `TARGET_ARCH`,
+  `TARGET_OS=linux` and `TARGET_ABI=gnu` when none of them has a value.
+  Before, you set them yourself.
+- A precompiled NIF library of Linux can load another library of Linux
+  with `dlopen()` and its path, and get its names with `dlsym()`
+  (`libpdfium.so` of ex_pdfium). `dladdr()` finds the libraries of the
+  loader. Each function of the `pthread_attr_t` of glibc has a shim,
+  also in the Rust objects: before, a function with no shim changed the
+  attributes, and glib (vix) stopped the program. `recvmmsg()` and
+  `sendmmsg()` fail with `ENOSYS`.
+- On Windows on ARM64, no instruction of beam.com runs with a value of a
+  library in `x18`, so a signal always finds the TEB there. The
+  personality routine of a library (in a slot or not), the callback of
+  `_Unwind_Backtrace()`, the cleanup of an exception, and the handlers of
+  `sigaction()` and `nftw()` get `x18` back too.
+- beam.com uses Erlang/OTP 29.2 (ERTS 17.1.3), the newest release of
+  OTP. Before, the default was OTP 29.1.2. The default Elixir stays
+  1.20.5.
+- A custom build can use the newest releases: Erlang/OTP 29.2 (the
+  default) and 29.1.3, and Elixir 1.21.0-rc.0, a release candidate. Each
+  earlier version stays a choice: OTP 29.1.2, 29.1.1 and 29.0.6, and
+  Elixir 1.20.5 and 1.20.4. The patch
+  `patches/elixir/0001-mix-lock-port-file.patch` applies only to Elixir
+  1.20 and earlier, because Elixir 1.21 has the same fix. A patch can now
+  name the last version that needs it (`Until:` in `patches/README.md`).
+  `beam.com --version` and `--help` find the version of Elixir also when
+  it has a suffix: before, the directory `elixir-1.21.0-rc.0` gave no
+  Elixir line.
+- The module `socket` works (issue 246). Before, the build had no socket
+  NIF, and `socket:open(inet, stream, tcp)` gave `{error, {invalid,
+  {protocol, tcp}}}`. Thus `gen_tcp` and `gen_udp` with
+  `{inet_backend, socket}` failed too. The NIF has only the options and
+  control messages whose names Cosmopolitan defines. On Windows,
+  `socket:recvmsg/2` gives no control message (C79 of
+  `docs/UPSTREAM.md`). `--allow-net` also checks the calls of the NIF.
+  On Linux, `socket:sendmsg/2` and `socket:recvmsg/2` need `--allow-run`
+  in the sandbox (`docs/SANDBOX.md`).
+  `gen_tcp` and `gen_udp` still use `inet_drv` by default.
+- A custom build can choose the version of OpenSSL of the `crypto` NIF:
+  4.0.4 (the default) or 3.5.10, the long-term support release of OpenSSL
+  (until April 2030). The form of mkfifo.com/beam.com has the list
+  "OpenSSL", a query has the field `openssl_version`, and an issue has
+  the list "OpenSSL version". A build with the default version keeps its
+  key, so the files of the URLs stay. `custom-build-versions.yml` builds
+  and tests a build with 3.5.10.
+- The build uses OpenSSL 4.0.4, with the security fixes of 1 December
+  2026. Most of them are in `libssl` (ECH, QUIC, DANE), which BEAM.com
+  does not use: the `ssl` application of OTP has its own TLS, and the
+  `crypto` NIF uses `libcrypto` only. The fixes in `libcrypto` are in
+  the re-encoding of DER items from buffers above 4 GiB (CVE-2026-120667),
+  AES-SIV and AES-GCM-SIV, `CMS_encrypt()` and
+  `PEM_X509_INFO_read_bio_ex()`. None of the fixes is about RSA.
+- A node keeps more than 1,024 files and sockets open (issue 240). The
+  limit is the limit of open files (`ulimit -n`), as in plain OTP.
+  Before, the limit of the poll set was 1,024, and a socket above fd 1023
+  got no events, with no error for the caller. Windows keeps the limit of
+  1,024 (C78 of `docs/UPSTREAM.md`).
+
+  The build uses cosmocc 4.0.2-patched.9 of sntran/cosmopolitan. Its
+  `select()` takes more than 1,024 fds on each system except Windows.
+  It also has the fixes of `slackmap()` of 4.0.2-patched.8 (C45). The
+  workaround of BEAM.com for C45 stays.
+- The NIF files of tailwind.com (`nifs+=tailwind`) are those of
+  tailwind.com 0.6.2. Under Rosetta 2 (an x86_64 Linux container on
+  Apple silicon), a build of CSS with a large plugin, such as daisyUI,
+  stopped the VM at random with SIGSEGV: QuickJS lost bit 47 of a
+  pointer after a `realloc()` above 2^47. 0.6.2 keeps the memory of
+  QuickJS below 2^47. It also has the two fixes of the optimizer of
+  0.6.1. A project must name the new tag,
+  `{:tailwind, github: "sntran/tailwind.com", tag: "v0.6.2"}`: with
+  another tag, `beam.com` writes no NIF files for the dep, and
+  tailwind.com runs its own program.
+- The files of the build URLs of mkfifo.com/beam.com come only from a
+  commit of `main` that passed all its tests: the tag `edge`, as the file
+  `edge` does. Before, the new builds of the URLs started at the push of
+  a merge, so a URL could give the file of a commit whose tests failed
+  later. Now `custom-build-caches.yml` starts after each build of `main`
+  that passed, and it builds the commit of `edge`. A build of a URL, of
+  the form or of a rebuild starts on the tag `edge`, and
+  `custom-build.yml` refuses a dispatch on a branch other than `main`.
+- `beam.com --version` names the commit of the source of the file, with
+  its date (the line `Commit`). A pin can name this commit, and a person
+  can see which build a URL gave.
+- A custom build with `vix` and `ex_pdfium` saves an AVIF of an image
+  with alpha (issue 234). Before, on x86_64, the save stopped the VM
+  with SIGSEGV at 0x70. The object of the NIF of ex_pdfium kept the
+  COMDAT groups of its C++ code. The link then gave a vtable of libheif
+  the address 0. Now `scripts/rust_link.sh` makes an object with no
+  group, and `vix_check` saves an AVIF with alpha (C77 of
+  `docs/UPSTREAM.md`). The build URLs get new files with the fix.
+- CI checks a new NIF part before the merge. Each run of `build.yml` now
+  builds the parts that the store does not have, from its commit (the
+  new workflow `custom-build-parts.yml`), with no write to the store.
+  The test jobs then load their native NIF objects on each system, and
+  `vix_check` runs with the static NIFs of vix, ex_pdfium and rusty_csv.
+  Before, a pull request that changed a part had no such check, and the
+  build of `main` found the faults after the merge. Each publish of
+  `edge` now also cuts the program of parts again: before, a publish
+  with a new part kept the program of an earlier `edge`.
+- On macOS, an idle VM does not stop after 71.6 minutes (issue 232).
+  Before, each thread of the VM that waited with no deadline, such as a
+  dirty scheduler, got `ETIMEDOUT` after 2^32 microseconds. ERTS then
+  printed `Fatal error in wait__(): Connection timed out (60)` and
+  called `abort()`. A wait with a deadline after 71.6 minutes also
+  ended too soon (C75 of `docs/UPSTREAM.md`).
+- A crash report ends, also on a computer with `addr2line`. Before, on
+  macOS arm64, one `abort()` of the VM did not end when `addr2line` was
+  on the `PATH` or in `ADDR2LINE`: the report waited for good for its
+  `addr2line`. Each other thread that crashed at the same time used a
+  whole processor. Now each wait of the report has a limit, and the
+  process ends with the status 134 (C76 of `docs/UPSTREAM.md`).
+
+  The build uses cosmocc 4.0.2-patched.7 of sntran/cosmopolitan, with
+  the fixes of C75 and C76.
+- The NIFs of `beam.com` are newer:
+  - SQLite 3.54.1 and exqlite 0.43.0.
+  - bcrypt_elixir 4.0.0 and argon2_elixir 5.0.0. Their NIF code is the
+    code of bcrypt_elixir 3.3.2 and argon2_elixir 4.1.3, so `beam.com`
+    also accepts these versions: `phx.gen.auth` of Phoenix 1.8 asks for
+    `{:bcrypt_elixir, "~> 3.0"}` and `{:argon2_elixir, "~> 4.0"}`.
+    "Linked NIFs" of `beam.com --version` names both versions.
+  - For custom builds: vix 0.44.0, with expat 2.10.0, glib 2.90.1 and
+    libpng 1.6.59 (the versions of its sharp-libvips) and resvg 0.50.0
+    for SVG, rusty_csv 0.5.0, and ex_pdfium 0.7.0 with PDFium
+    `chromium/8125`.
+  - lazy_html 0.1.16 with fine 0.2.0 (the NIF library in WebAssembly of
+    LiveViewTest). lazy_html 0.1.14 to 0.1.16 add the options
+    `:max_depth`, `:max_memory`, `:max_attributes` and `:timeout`, fix a
+    crash with an invalid CSS selector, and make `to_tree/2` copy the
+    text, so its result does not keep the whole document. A project with
+    `{:lazy_html, "0.1.13"}` must use `{:lazy_html, "0.1.16"}`.
+- The examples and the Phoenix checks use the packages with the fixes of
+  these advisories:
+  - Ecto 3.14.3: CVE-2026-118391 (GHSA-cxjx-vmm2-qr8r), the query
+    cache grows with no limit.
+  - DBConnection 2.10.3: CVE-2026-133555 (GHSA-gmmq-fw75-wq46), the
+    option `:log` of a forged `DBConnection.Stream` runs code.
+  - Phoenix 1.8.17: CVE-2026-129344, a channel message that cannot be
+    serialized stops a shared topic, and CVE-2026-128361, a presence
+    key crashes the Presence tracker.
+  - LiveView 1.2.14: CVE-2026-126334, a LiveView joined with no `url`
+    skips the `on_mount` hooks of its `live_session`.
+
+  The Phoenix demo uses the `main` commits of Phoenix and LiveView of
+  2026-11-30, which have these fixes. The Phoenix checks of
+  `tests/run.sh` and `tests/run.ps1` install `phx_new` 1.8.17. ecto_sql
+  stays at 3.14, because ecto_sql 3.15.0 refuses the option `collate:`
+  of the migration of `phx.gen.auth` for SQLite. For such an app, pin
+  `{:ecto_sql, "~> 3.14.0"}`. The examples use wrangler 4.169.1.
+- `--env NAME=VALUE` and `--env-file[=FILE]` give the program its
+  variables at the build, as with Deno. The program gets each one that
+  its environment does not have: natively (before `config/runtime.exs`),
+  on Workers, on Deno and in a web page. A file is a `.env` file of
+  Deno, with no replacement of `$NAME`. `pages-app.yml` has the input
+  `env`. See "The variables of the program" in `docs/PROGRAMS.md`.
+- `beam.com` has no option `--page`. Use `beam.com INPUT -o DIR --target
+  wasm32`, and publish `DIR/page`. The page gets the release
+  (`release.bin`) with one request, so each static host can serve the
+  site. The site of `--page` held the native `app.com`, and the page read
+  it with range requests. A host with no range requests sent all of the
+  file: 35 MB for one Phoenix app. `pages-app.yml` publishes `DIR/page`
+  now, with the same inputs. `DIR/page` also has `.nojekyll`.
+- A program of one file or with `--main` stops when the reader of its
+  standard output goes away, for example `program | head -1`: the status
+  is 141, as for a C program that SIGPIPE stops, with no message. Before,
+  its next write waited forever. OTP stops `user` after the write error,
+  and the application master of the program sent each request to the
+  stopped `user`.
+- Build URLs get the new source sooner. After a push that changes the
+  source, each URL is built again, the URL with the oldest file first,
+  at most 20 each day. These builds no longer take the 10 builds of
+  requests of each day. Before, at most 5 URLs a day were built again,
+  in the order of their names, so some URLs kept an old file for days.
 - On macOS arm64, crypto does not run the SIGILL probes of OpenSSL at
   its first load. It reads the features of the CPU from sysctl, as the
   usual OpenSSL on macOS. On an Apple M5 Pro with macOS 27.2.1, the
@@ -18,7 +504,8 @@ notes of its release.
   (`enable-ec_nistp_64_gcc_128`). On aarch64, SM4-XTS stays C code and
   ChaCha20 uses no SVE code, because that assembly code writes x18 (SSL1
   of `docs/UPSTREAM.md`).
-  The build uses cosmocc 4.0.2-patched.6 of sntran/cosmopolitan:
+  cosmocc 4.0.2-patched.6 of sntran/cosmopolitan has the fixes of the
+  libc for this code:
   - On aarch64, a `siglongjmp()` after the probe of a CPU feature
     changed a register of the caller (C72).
   - On aarch64, a signal handler gets the thread pointer when the

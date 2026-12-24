@@ -224,6 +224,28 @@ int __wrap_mkdir(const char *path, mode_t mode)
     return rc;
 }
 
+/* readdir() of a directory with large offsets (UPSTREAM.md C80). The
+ * emulator is linked with -Wl,--wrap=lseek (DIR_WRAPS of steps.sh). On
+ * FreeBSD and NetBSD, readdir() of Cosmopolitan asks for the offset of the
+ * directory before it reads each buffer, and stops the program when the
+ * offset is above INT_MAX, as the offsets of ZFS can be. readdir() uses
+ * this offset only for telldir() and seekdir(), which the emulator does
+ * not call. So a directory gives INT_MAX at most. The offset of a file
+ * does not change. */
+int64_t __real_lseek(int fd, int64_t offset, int whence);
+int64_t __wrap_lseek(int fd, int64_t offset, int whence);
+
+int64_t __wrap_lseek(int fd, int64_t offset, int whence)
+{
+    int64_t rc = __real_lseek(fd, offset, whence);
+    struct stat st;
+
+    if ((rc > INT_MAX || rc < -1) && !offset && whence == SEEK_CUR &&
+        (IsFreebsd() || IsNetbsd()) && !fstat(fd, &st) && S_ISDIR(st.st_mode))
+        rc = INT_MAX;
+    return rc;
+}
+
 /* chown() with no change (UPSTREAM.md C28). The emulator is linked with
  * -Wl,--wrap=chown (build.sh). prim_file:write_file_info/3 (for example
  * file:change_mode/2, file:change_time/2 and File.touch/1 of Elixir)
@@ -282,6 +304,9 @@ extern int epmd_main(int argc, char **argv);
 extern int beam_com_inotifywait_main(int argc, char **argv);
 extern int beam_com_mac_listener_main(int argc, char **argv);
 extern int beam_com_ssh_agent_main(int argc, char **argv);
+extern const char *const beam_com_cc_names[];
+extern const char *const beam_com_sh_names[];
+extern int beam_com_cc_main(const char *name, int argc, char **argv);
 extern int beam_com_sha1dc_main(int argc, char **argv);
 
 struct arglist {
@@ -1453,11 +1478,34 @@ static void make_dirs(char *path)
     mkdir(path, 0755);
 }
 
+/* The APE loader on NetBSD: 1 and its path in buf, the first one of the
+ * files where execve() of Cosmopolitan looks for it (docs/PLATFORMS.md). */
+static int netbsd_loader(char *buf, size_t size)
+{
+    static const char *const files[][2] = {{NULL, "/usr/bin/ape"}, {"HOME", "/.ape-1.10"},
+                                           {"TMPDIR", "/.ape-1.10"}};
+    size_t i;
+
+    if (!IsNetbsd())
+        return 0;
+    for (i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        const char *dir = files[i][0] ? getenv(files[i][0]) : "";
+
+        if (dir && snprintf(buf, size, "%s%s", dir, files[i][1]) < (int)size && *buf == '/' &&
+            access(buf, X_OK) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 /*
  * A program of this file in the cache of BEAM.com (BEAM_COM_CACHE, else
  * the user cache, as beam_com_script), in its directory bin:
  *
- *   - Linux and the BSDs: a link NAME to this file.
+ *   - Linux, FreeBSD and OpenBSD: a link NAME to this file.
+ *   - NetBSD: a script as below, with the APE loader that execve() of
+ *     Cosmopolitan uses (netbsd_loader()). The kernel cannot start an APE
+ *     file, and sh of NetBSD stops at its first NUL byte.
  *   - Linux, when an APE loader runs this file (see ape_loader()): a
  *     script NAME that runs this file with that loader and
  *     BEAM_COM_PROGRAM=NAME. Programs such as file_system run it with
@@ -1499,7 +1547,9 @@ static char *cache_program_in(const char *sub, const char *name)
         script = join("#!/bin/sh\nBEAM_COM_PROGRAM=", name, "");
         script = join(script, " exec '", exe);
         script = join(script, "' \"$@\"\n", "");
-    } else if (ape_loader(loader, sizeof(loader)) && *loader && !strchr(loader, '\'')) {
+    } else if (((ape_loader(loader, sizeof(loader)) && *loader) ||
+                netbsd_loader(loader, sizeof(loader))) &&
+               !strchr(loader, '\'')) {
         script = join("#!/bin/sh\nBEAM_COM_PROGRAM=", name, "");
         script = join(script, " exec '", loader);
         script = join(script, "' - '", exe);
@@ -1540,6 +1590,138 @@ static char *cache_program(const char *name)
     return cache_program_in("", name);
 }
 
+static char *cache_dir(void);
+
+/* A hard link TO of the file FROM, or a copy (another disk). An existing
+ * TO stays. */
+static int link_or_copy(const char *from, const char *to)
+{
+    char *tmp, name[32], buffer[65536];
+    ssize_t n = -1;
+    int in, out, ok;
+
+    if (file_exists(to) || link(from, to) == 0 || errno == EEXIST)
+        return 1;
+    if ((in = open(from, O_RDONLY)) < 0)
+        return 0;
+    snprintf(name, sizeof(name), ".%d.tmp", (int)getpid());
+    tmp = join(to, name, "");
+    if ((out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0755)) >= 0) {
+        while ((n = read(in, buffer, sizeof(buffer))) > 0)
+            if (write(out, buffer, n) != n) {
+                n = -1;
+                break;
+            }
+        if (close(out) != 0)
+            n = -1;
+    }
+    close(in);
+    ok = n == 0 && rename(tmp, to) == 0;
+    if (!ok)
+        unlink(tmp);
+    return ok || file_exists(to);
+}
+
+/* The directory of cc_links() on Windows: hard links with no suffix, which
+ * make and beam_com_sh.c start. The name of the directory has the size and
+ * the time of this file, so a new beam.com does not replace a program that
+ * runs. */
+static char *windows_cc_links(void)
+{
+    char *dir, *base, name[64];
+    const char *const *lists[] = {beam_com_cc_names, beam_com_sh_names};
+    const char *exe = GetProgramExecutableName(), *cache = cache_dir();
+    struct stat st;
+    size_t i, k;
+
+    if (!cache || stat(exe, &st) != 0)
+        return NULL;
+    snprintf(name, sizeof(name), "/cc-%llx-%llx", (unsigned long long)st.st_size,
+             (unsigned long long)st.st_mtim.tv_sec);
+    dir = join(cache, "/bin", name);
+    /* The last name is there: a directory of an earlier start. */
+    if (file_exists(join(dir, "/true", "")))
+        return dir;
+    make_dirs(dir);
+    base = join(dir, "/beam.com", "");
+    /* make.exe: os:find_executable/1 finds only a name with a suffix. */
+    if (!link_or_copy(exe, base) || !link_or_copy(base, join(dir, "/make.exe", "")))
+        return NULL;
+    for (i = 0; i < 2; i++)
+        for (k = 0; lists[i][k]; k++)
+            if (!link_or_copy(base, join(dir, "/", lists[i][k])))
+                return NULL;
+    return dir;
+}
+
+/*
+ * elixir_make runs make (the MAKE variable, else make) in a package that
+ * has C code, a NIF. The NIFs of some packages are linked into this file
+ * (exqlite, bcrypt_elixir and argon2_elixir, see build.sh), so these
+ * packages need no make and no C compiler. For the tools of Elixir, MAKE
+ * names the program make in the cache of BEAM.com (cache_program()): this
+ * file, which then runs src/beam_com/beam_com_make.erl. It does
+ * nothing for these packages, and compiles the C code of the other ones
+ * (beam_com_cc_make.erl).
+ *
+ * exqlite first downloads a compiled NIF (with cc_precompiler), unless
+ * EXQLITE_USE_SYSTEM is set: then it runs make. The SQLite of this file
+ * is the "system" SQLite of exqlite, so the variable is set too.
+ *
+ * On Windows, it is the make of cc_links(): with no BEAM_COM_CC_ARCH, that
+ * name runs beam_com_make.erl too. Not when MAKE is set.
+ */
+static void make_link(void)
+{
+    char *link;
+
+    if (getenv("MAKE"))
+        return;
+    if (beam_com_is_windows())
+        link = (link = windows_cc_links()) ? join(link, "/make.exe", "") : NULL;
+    else
+        link = cache_program("make");
+    if (!link)
+        return;
+    setenv("MAKE", link, 1);
+    if (!getenv("EXQLITE_USE_SYSTEM"))
+        setenv("EXQLITE_USE_SYSTEM", "1", 1);
+}
+
+/*
+ * cc_links: the directory for the start of PATH of a build with a Makefile
+ * (c_src/cosmo/beam_com_cc.c), in the cache of BEAM.com, with the names of
+ * the tools: bin/cc. On Windows, it also has sh, mkdir, cp and others
+ * (c_src/cosmo/beam_com_sh.c), and BEAM_COM_CC_SH=1 gives them on another
+ * system, for the tests (bin/cc-sh). Prints the path of the directory.
+ */
+static int cc_links(void)
+{
+    const char *all = getenv("BEAM_COM_CC_SH");
+    const char *sub = all && strcmp(all, "1") == 0 ? "/cc-sh" : "/cc";
+    char *link = NULL;
+    size_t i;
+
+    if (beam_com_is_windows()) {
+        link = windows_cc_links();
+    } else {
+        for (i = 0; beam_com_cc_names[i]; i++)
+            if (!(link = cache_program_in(sub, beam_com_cc_names[i])))
+                break;
+        for (i = 0; link && strcmp(sub, "/cc") != 0 && beam_com_sh_names[i]; i++)
+            if (!(link = cache_program_in(sub, beam_com_sh_names[i])))
+                break;
+        if (link)
+            *strrchr(link, '/') = '\0';
+    }
+    if (!link) {
+        fprintf(stderr, "beam.com: no directory for the tools of make: %s\n", strerror(errno));
+        return 1;
+    }
+    puts(link);
+    return fflush(stdout) == 0 ? 0 : 1;
+}
+
 /*
  * file_system (and so phoenix_live_reload) watches files with inotifywait
  * of inotify-tools (FILESYSTEM_FSINOTIFY_EXECUTABLE_FILE, else PATH), and
@@ -1559,33 +1741,6 @@ static void watch_link(void)
 
     if (!getenv(var) && (link = cache_program(IsXnu() ? "mac_listener" : "inotifywait")))
         setenv(var, link, 1);
-}
-
-/*
- * elixir_make runs make (the MAKE variable, else make) in a package that
- * has C code, a NIF. The NIFs of some packages are linked into this file
- * (exqlite, bcrypt_elixir and argon2_elixir, see build.sh), so these
- * packages need no make and no C compiler. For the tools of Elixir, MAKE
- * names the program make in the cache of BEAM.com (cache_program()): this
- * file, which then runs src/beam_com/beam_com_make.erl. It does
- * nothing for these packages, and runs the make of PATH for the other
- * ones.
- *
- * exqlite first downloads a compiled NIF (with cc_precompiler), unless
- * EXQLITE_USE_SYSTEM is set: then it runs make. The SQLite of this file
- * is the "system" SQLite of exqlite, so the variable is set too.
- *
- * Not when MAKE is set, and not on Windows.
- */
-static void make_link(void)
-{
-    char *link;
-
-    if (getenv("MAKE") || !(link = cache_program("make")))
-        return;
-    setenv("MAKE", link, 1);
-    if (!getenv("EXQLITE_USE_SYSTEM"))
-        setenv("EXQLITE_USE_SYSTEM", "1", 1);
 }
 
 /*
@@ -2151,6 +2306,15 @@ static char *windows_write_cacerts(void)
     return path;
 }
 
+/* The file of windows_write_cacerts(), or NULL: SSL_CERT_FILE of the NIF
+ * libraries of Linux (bcn_glibc_getenv() of beam_com_nif_glibc.c). */
+const char *beam_com_windows_cacerts(void);
+
+const char *beam_com_windows_cacerts(void)
+{
+    return windows_tmp_files[1];
+}
+
 static int has_arg(const struct arglist *l, const char *arg)
 {
     int i;
@@ -2247,6 +2411,56 @@ NtStatus __wrap_NtSetTimerResolution(uint32_t want, bool32 set, uint32_t *now)
     if (now)
         NtQueryTimerResolution(&coarse, &fine, now);
     return 0;
+}
+
+/*
+ * The FPU of a thread on Windows (C85 of docs/UPSTREAM.md). Windows starts
+ * each thread with a precision of 53 bits for the x87 registers. The code
+ * of a NIF and the libc need 64 bits for a long double: truncl(-2.5L) was
+ * not -2. The libc sets the precision only in the main thread. The wrap of
+ * pthread_create() (THREAD_WRAPS of scripts/steps.sh) sets it in each
+ * thread: the threads of ERTS, which call the NIFs, and the ones that a
+ * NIF starts.
+ */
+int __real_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*run)(void *),
+                          void *arg);
+int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*run)(void *),
+                          void *arg);
+
+#ifdef __x86_64__
+struct fpu_thread {
+    void *(*run)(void *);
+    void *arg;
+};
+
+static void *fpu_thread_run(void *p)
+{
+    struct fpu_thread t = *(struct fpu_thread *)p;
+    unsigned short control = 0x37f; /* 64 bits, no traps, to the nearest: as on Linux */
+
+    free(p);
+    __asm__ volatile("fldcw\t%0" : : "m"(control));
+    return t.run(t.arg);
+}
+#endif
+
+int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*run)(void *),
+                          void *arg)
+{
+#ifdef __x86_64__
+    if (beam_com_is_windows()) {
+        struct fpu_thread *t = malloc(sizeof(*t));
+        int r;
+        if (!t)
+            return EAGAIN;
+        t->run = run;
+        t->arg = arg;
+        if ((r = __real_pthread_create(thread, attr, fpu_thread_run, t)))
+            free(t);
+        return r;
+    }
+#endif
+    return __real_pthread_create(thread, attr, run, arg);
 }
 
 static void windows_timer_setup(void)
@@ -2870,6 +3084,13 @@ void beam_com_main(int *argcp, char ***argvp)
      * "git_sha1dc", and "git_sha1dc" starts with no other helper name. */
     if (starts_with(name, "git_sha1dc"))
         exit(beam_com_sha1dc_main(argc, argv));
+
+    /* The tools of a build with a Makefile (c_src/cosmo/beam_com_cc.c), and
+     * the directory with their names, for beam_com_cc_make.erl. */
+    if ((i = beam_com_cc_main(name, argc, argv)) != -1)
+        exit(i);
+    if (strcmp(name, "cc_links") == 0)
+        exit(cc_links());
 
     /* make: the program that make_link() makes, for elixir_make. It runs
      * beam_com_make (the commands of beam.com, below). */

@@ -14,7 +14,7 @@ crate-type = ["staticlib"]
 [dependencies]
 # SVGZ, text with the fonts of the system, and embedded raster images. No
 # memmap-fonts: fontdb reads each font file into memory.
-resvg = { version = "=0.48.1", default-features = false, features = ["svgz", "text", "system-fonts", "raster-images"] }
+resvg = { version = "=0.50.0", default-features = false, features = ["svgz", "text", "system-fonts", "raster-images"] }
 
 [profile.release]
 opt-level = "s"

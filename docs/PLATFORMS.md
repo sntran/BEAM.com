@@ -14,6 +14,7 @@ each row, except WSL2 (see below) and OpenBSD 7.9.
 | macOS 27 arm64 | `sh ./beam.com` (remove an older `~/.ape-1.10` and `$TMPDIR/.ape-1.10` once, C57 of [`UPSTREAM.md`](UPSTREAM.md)) | ✅ | ✅ | ✅ | ✅ |
 | macOS x86_64 | `sh ./beam.com` | ✅ | ✅ | ✅ | ✅ |
 | FreeBSD | `sh ./beam.com` | ✅ | ✅ | ✅ | ✅ |
+| FreeBSD arm64 (Linux layer) | `sh ./beam.com`, after `kldload linux64` and `sysctl kern.elf64.fallback_brand=3` (see below) | ✅ | ✅ | not tested | ✅ |
 | NetBSD | `ape-x86_64.elf ./beam.com` (its `sh` cannot read APE files) | ✅ | ✅ | ✅ | ✅ |
 | OpenBSD 7.3 | `ape-x86_64.elf ./beam.com` | ✅ | ✅ | ✅ | ✅ |
 | OpenBSD 7.9 | Not supported by Cosmopolitan (7.3 or earlier only) | ❌ | ❌ | ❌ | ❌ |
@@ -25,6 +26,17 @@ On NetBSD and OpenBSD, also install it where Cosmopolitan's `execve()`
 looks for it (`/usr/bin/ape` or `~/.ape-1.10`): BEAM.com starts its
 helper programs by executing itself, and without a loader Cosmopolitan
 falls back to `sh`.
+
+Cosmopolitan has no FreeBSD on arm64. The Linux layer of FreeBSD
+(`linux64`, FreeBSD 12.0 and later) runs the arm64 half of beam.com as a
+program of Linux. `kern.elf64.fallback_brand=3` makes
+FreeBSD run the APE loader of beam.com (`~/.ape-1.10`), an ELF file with
+no brand, as a program of Linux. The job `test-freebsd-arm64` of
+`build.yml` runs `tests/freebsd_linux.sh` in a VM of FreeBSD 15.1 for
+aarch64: the version, an Erlang script with crypto, the timers, Elixir,
+a port program, and a program of `-o`. NetBSD has the Linux layer for
+aarch64 as a module (not in the GENERIC kernel), with no test in CI.
+OpenBSD has no Linux layer since 6.0.
 
 On WSL2, the binfmt_misc entry `WSLInterop` gives each file that starts
 with `MZ` (an APE file too) to Windows. BEAM.com does not let the kernel
@@ -82,14 +94,15 @@ started 3 times faster (see "Windows on ARM64" in
   native half shows a fault.
 - `erlang:system_info(system_architecture)` starts with `aarch64` in
   the native half and with `x86_64` under the emulation.
-- The native half loads the `aarch64` file of a native NIF object and
-  of an AOT file of WebAssembly ([`NIFS.md`](NIFS.md)).
+- The native half loads the `aarch64` file of a native NIF object, of a
+  precompiled NIF library of Linux, and of an AOT file of WebAssembly
+  ([`NIFS.md`](NIFS.md)).
 - A Phoenix build uses the x64 programs of `tailwind` and `esbuild` for
   Windows. They run under the emulation.
 - In the aarch64 code of a native NIF object, `IsWindows()` of
   `libc/dce.h` is always false with the headers of the official cosmocc
   4.0.2. An object that asks for the system must use the cosmocc of the
-  build (4.0.2-patched.6 of sntran/cosmopolitan), or read `__hostos`.
+  build (4.0.2-patched.9 of sntran/cosmopolitan), or read `__hostos`.
 - Windows 10 on ARM64 has no x64 emulation, and it runs no APE file.
 
 ## In a sandbox that terminates TLS (OpenShell)
@@ -110,11 +123,17 @@ give the rule the file of your app, build a native file with `--target`
 
 ## Known limits
 
-- No `socket` NIF, no NIFs or drivers in shared objects
-  (Cosmopolitan cannot make them). The native NIFs are the static NIFs
-  in `beam.com` (`crypto`, `asn1`, `wasm`, `esqlite`, and the Elixir
-  packages `exqlite`, `bcrypt_elixir` and `argon2_elixir`). Other NIF
-  libraries work as WebAssembly files ([`NIFS.md`](NIFS.md)).
+- The `socket` NIF has only the options and control messages whose
+  names Cosmopolitan defines. On Windows, `socket:recvmsg/2` gives no
+  control message, and `socket:sendmsg/2` with one fails (C79 of
+  [`UPSTREAM.md`](UPSTREAM.md)). `gen_tcp` and `gen_udp` use
+  `inet_drv` by default, as in plain OTP.
+- Cosmopolitan makes no shared objects, so a driver of a package does not
+  load. NIF libraries work in these forms ([`NIFS.md`](NIFS.md)): the
+  static NIFs in `beam.com` (`crypto`, `asn1`, `wasm`, `esqlite`, and the
+  Elixir packages `exqlite`, `bcrypt_elixir` and `argon2_elixir`), the
+  precompiled NIF libraries of Linux and macOS of a package, native NIF
+  objects, and WebAssembly files.
 - WebAssembly: the interpreter, and AOT files of WAMR (no JIT), WASI
   preview 1 only, no SIMD, no threads, and no component model yet.
 - Distributed Erlang is tested on Linux, macOS and the BSDs, not on
@@ -141,7 +160,7 @@ give the rule the file of your app, build a native file with `--target`
 - A release that you add with `zip` brings the applications that it
   needs, when they are not in the zip of `beam.com` (pure Erlang ones
   only).
-- A release must be for the same OTP as `beam.com` (29.1.2). BEAM.com
+- A release must be for the same OTP as `beam.com` (29.2). BEAM.com
   writes a warning when `start_erl.data` names another ERTS version.
 - `beam.com INPUT -o OUTPUT` takes only Hex packages (no git
   dependencies). For Elixir: no umbrella projects, no

@@ -84,9 +84,9 @@ self.addEventListener('message', async (e) => {
   try {
     base = e.data.base;
     const { start } = await import('./browser.js');
+    // release.bin: the VM has all the files of the release, also those
+    // that the studio serves at /__studio/static.
     beam = await start({
-      // The studio serves its files at /__studio/static: they stay in the VM.
-      app: './app.com', statics: false,
       env: {
         PORT: '4000', HOME: '/tmp', STUDIO_ROOT: '/tmp/studio', STUDIO_BASE_PATH: base,
       },

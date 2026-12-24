@@ -6,7 +6,7 @@ systems.
 
 ## What BEAM.com has now
 
-- ERTS of Erlang/OTP 29.1.2 as one Actually Portable Executable, with
+- ERTS of Erlang/OTP 29.2 as one Actually Portable Executable, with
   the JIT (BeamAsm) for x86_64 and aarch64 in one file, and no page that
   is writable and executable. See [`JIT.md`](JIT.md).
 - `beam.com INPUT` and `beam.com INPUT -o OUTPUT`: run and build `.erl`
@@ -20,7 +20,7 @@ systems.
   See [`ELIXIR.md`](ELIXIR.md).
 - Port programs on each system, also on Windows (`posix_spawn()`, C16
   of [`UPSTREAM.md`](UPSTREAM.md)).
-- Static NIFs: `crypto` and `asn1` (OpenSSL 4.0.3), SQLite 3.53.4
+- Static NIFs: `crypto` and `asn1` (OpenSSL 4.0.4), SQLite 3.54.1
   (esqlite and exqlite), WebAssembly (WAMR 2.4.5), bcrypt_elixir and
   argon2_elixir. See [`LIBRARIES.md`](LIBRARIES.md).
 - A sandbox with the permission flags of Deno (Linux, OpenBSD, macOS arm64 and Windows). See
@@ -97,7 +97,7 @@ systems.
 ## Watch list (checked 2026-10-08)
 
 All the parts of the build are at their latest stable release (cosmocc
-4.0.2, Erlang/OTP 29.1.2, Elixir 1.20.5, OpenSSL 4.0.3, SQLite 3.53.4,
+4.0.2, Erlang/OTP 29.2, Elixir 1.20.5, OpenSSL 4.0.3, SQLite 3.53.4,
 WAMR 2.4.5, emsdk 6.0.10).
 
 - **Cosmopolitan master** has fixes that are not in a release yet: in
@@ -106,15 +106,17 @@ WAMR 2.4.5, emsdk 6.0.10).
   Take the next cosmocc release when it comes, run the stress tests
   again (C25 in [`UPSTREAM.md`](UPSTREAM.md)), and remove the wrap of
   `memchr()`. C25 and C26 are candidates to send upstream.
-- **OpenSSL 4.1** comes in October 2026. It is a feature release with
-  short support, not a long-term support release. Stay on the 4.0
-  releases and take their security fixes.
+- **OpenSSL:** the default is 4.0, which has support until 2027-05-14. A
+  custom build can choose 3.5, the long-term support release (until
+  2030-04-08). 4.1 is a feature release with short support. The next
+  long-term support release comes in April 2027: move the default to it,
+  or to 3.5, before May 2027.
 - **OpenBSD 7.4 and later** accept system calls only from the places
   that the kernel records (`pinsyscalls`). This needs a change in
   Cosmopolitan itself (C14). CI stays on OpenBSD 7.3 until then.
 - **The TLS of OTP 29** uses the hybrid post-quantum group
   `x25519mlkem768` by default. Next: a check that a TLS 1.3 connection
-  uses it with the static OpenSSL 4.0.3.
+  uses it with the static OpenSSL 4.0.4.
 - **Elixir 1.20** can evaluate module bodies in place of a compile
   (`module_definition: :interpreted`). A probe: read `mix.exs` that way,
   for a faster build of a Mix project.
@@ -134,7 +136,12 @@ WAMR 2.4.5, emsdk 6.0.10).
   applies them before ERTS starts its threads.
 - Native NIF libraries for each platform (`cosmo_dlopen`): they break
   "build once", and the calling conventions and exported symbols make
-  them fragile.
+  them fragile. Two exceptions: the precompiled NIF library of Linux for
+  x86_64 runs on each x86_64 system of `beam.com` (for aarch64: on Linux
+  and Windows), and `beam.com` loads
+  the precompiled NIF library of macOS itself, with no `dlopen()`
+  (`docs/NIFS.md`, "Precompiled NIF libraries of Linux" and "Precompiled
+  NIF libraries of macOS").
 - cosmocc in `beam.com`, for the NIFs of users: it is about 120 MB. A
   "NIF SDK" to download (cosmocc and the objects of ERTS) is possible
   later.

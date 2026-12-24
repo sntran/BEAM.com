@@ -6,7 +6,7 @@ also an Elixir installation in one file: `mix`, `iex`, `elixir`,
 
 ## Elixir programs
 
-Elixir is compiled with the Erlang/OTP 29.1.2 of `beam.com`, and its beam
+Elixir is compiled with the Erlang/OTP 29.2 of `beam.com`, and its beam
 files have no debug information: 2.8 MB in the zip, with the docs for
 `h/1` in `iex`. So `beam.com INPUT -o OUTPUT` compiles Elixir code
 without an Elixir installation:
@@ -88,10 +88,10 @@ The name can also be without `.com` (`mix`), or with `.exe` on Windows
   fetches from hex.pm. For Erlang packages, `mix local.rebar` installs
   rebar3, which Mix runs as an escript. When no `escript` is in `PATH`,
   the tools put the program `escript` of the cache of beam.com
-  (`~/.cache/beam.com/bin/path`) at the start of `PATH`. On NetBSD, where
-  `sh` stops at the first NUL byte of an APE file, put a small script
-  `escript` in `PATH`:
-  `exec /path/to/ape-x86_64.elf /path/to/beam.com escript "$@"`.
+  (`~/.cache/beam.com/bin/path`) at the start of `PATH`. On NetBSD, `sh`
+  stops at the first NUL byte of an APE file. There, this program is a
+  script that starts `beam.com` with the APE loader (`/usr/bin/ape` or
+  `~/.ape-1.10`, see [`PLATFORMS.md`](PLATFORMS.md)).
   `beam.com INPUT -o OUTPUT` does not need Hex or rebar3.
 - A custom build can have Hex and rebar3 in the file, so `mix deps.get`
   needs no `mix local.hex` or `mix local.rebar`. Open an issue with the
@@ -151,8 +151,8 @@ iex.com -S mix phx.server        # http://localhost:4000
 - `beam.com` has the OTP applications that a new Phoenix app needs
   beyond Elixir: `xmerl` (for `swoosh`) and `runtime_tools`. It also
   has `tools`, for `mix test --cover`.
-- The NIFs of `exqlite` 0.41.0 (for `ecto_sqlite3`), `bcrypt_elixir`
-  3.3.2 (for `phx.gen.auth`) and `argon2_elixir` 4.1.3 (for
+- The NIFs of `exqlite` 0.43.0 (for `ecto_sqlite3`), `bcrypt_elixir`
+  4.0.0 (for `phx.gen.auth`) and `argon2_elixir` 5.0.0 (for
   `phx.gen.auth --hashing-lib argon2`) are linked into `beam.com`, as
   static NIFs (see "SQLite" in [`LIBRARIES.md`](LIBRARIES.md)). The packages from hex.pm work unchanged: ERTS finds a
   static NIF by the name of its module, before it opens the file in
@@ -171,7 +171,10 @@ iex.com -S mix phx.server        # http://localhost:4000
   uses its NIF. A package with native NIF objects in the zip of
   `beam.com` ("NIF files", docs/NIFS.md) gets them in its priv directory. With another version, `mix compile` stops with an error
   that tells what to put in the deps of `mix.exs` (for example
-  `{:exqlite, "0.41.0"}`).
+  `{:exqlite, "0.43.0"}`). `bcrypt_elixir` 3.3.2 and `argon2_elixir`
+  4.1.3 have the same NIF code as 4.0.0 and 5.0.0, so `beam.com` also
+  accepts them: `phx.gen.auth` of Phoenix 1.8 asks for
+  `{:bcrypt_elixir, "~> 3.0"}` and `{:argon2_elixir, "~> 4.0"}`.
 - The esbuild and tailwind watchers download their programs and run
   them as ports, as they do with Elixir. CI does not test the watchers
   on Windows.
@@ -182,22 +185,20 @@ iex.com -S mix phx.server        # http://localhost:4000
   `file_system` does not compile its own watcher (which needs the
   command line tools of Xcode).
 - PostgreSQL (`--database postgres`, the default) uses Postgrex, which
-  is Elixir only. Other databases with a NIF, and other packages with C
-  code, need `make` and a C compiler, and a NIF that `beam.com` can load:
-  a static NIF of a custom build, or a NIF library in WebAssembly
-  (`priv/NAME.wasm`, see [`NIFS.md`](NIFS.md)).
-- CI does not test these packages on Windows (`elixir_make` needs
-  `make` and a C compiler there), or on NetBSD (its kernel does not start an APE file by a link; set
-  `MAKE` to a script that starts `beam.com` with the APE loader and
-  `BEAM_COM_PROGRAM=make`).
+  is Elixir only. `beam.com` compiles the C code of a package itself, with
+  `port_specs` (jiffy) or a `Makefile` (brotli) ("C code of a project" in
+  [`NIFS.md`](NIFS.md)). A package with C++ code needs a precompiled NIF,
+  or `make` and a compiler.
+- These packages also compile on Windows: `beam.com` gives `elixir_make`
+  its own `make`. CI does not test a database there.
 
 CI runs these steps on Linux: `phx.new --database sqlite3`,
 `phx.gen.auth`, `deps.get`, `ecto.migrate`, an account with a password
 (bcrypt) through `mix run`, and `iex.com -S mix phx.server`, which must
 serve the start page and make a new account (a POST of the registration
 form). With the network, the check of the tools also compiles `exqlite`,
-`bcrypt_elixir` and `argon2_elixir` in a small project (on all the
-platforms but NetBSD and Windows), checks that no NIF file was built or downloaded, and uses
+`bcrypt_elixir` and `argon2_elixir` in a small project (on each platform
+but Windows), checks that no NIF file was built or downloaded, and uses
 esqlite and exqlite in one VM.
 
 ## Phoenix in one file

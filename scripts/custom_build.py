@@ -25,7 +25,9 @@ Usage:
   custom_build.py current    Status 0 when the release has the file of a
                              build of a URL, and its NAME.json names KEY.
   custom_build.py today      The number of new builds of the release of today
-                             (UTC): no .sha256, .json or .new file.
+                             (UTC): no .sha256, .json or .new file. The
+                             builds of people and the new builds of the URLs
+                             together (built_today()).
   custom_build.py put FILE   Puts FILE in the release of kept files of the
     month, as beam-SHA256.com (keep()). Then it puts FILE in the release,
     as asset_name(), with NAME.sha256 before it (the line of sha256sum),
@@ -68,14 +70,24 @@ import urllib.parse
 import urllib.request
 
 # The limits of the builds of beam.com: one build at a time, at most
-# QUEUE runs that wait, and at most DAILY new builds each day (UTC).
+# QUEUE runs that wait, and at most DAILY new builds of people each day
+# (UTC). A new query is a new build, so DAILY is the limit of all the
+# requests together.
 QUEUE = 3
 DAILY = 10
 WAIT_SECONDS = 180 * 60
-# A new build of the URLs after a change of the source starts only while
-# the release has fewer than REBUILD_DAILY new builds of today. Thus the
-# requests of people always have DAILY - REBUILD_DAILY new builds or more.
-REBUILD_DAILY = 5
+# The new builds of the URLs after a change of the source (rebuild_urls())
+# have a limit of their own: at most REBUILD_DAILY each day. They do not
+# count in DAILY, so the requests of people always have DAILY new builds.
+# With 31 * (DAILY + REBUILD_DAILY) new files in a month, the release of
+# kept files of the month stays below the 1,000 files of a release.
+REBUILD_DAILY = 20
+# The ref of each new build of a URL: the tag edge, which
+# scripts/publish_edge.sh moves to each commit of main that passed all its
+# tests. Thus the workflow and the source of a build come from a tested
+# commit. The FIFO beam.com dispatches its builds on the same ref
+# (BEAM_FIFO_GITHUB_REF of scripts/beam-fifo.py).
+TESTED_REF = "edge"
 # The wait of rebuild_urls() for one build: the queue and the timeout of
 # the job build of custom-build.yml. NEW_RUN_SECONDS is the wait for the
 # run of a dispatch to show in the list of the runs.
@@ -91,7 +103,7 @@ RELEASE = "custom-builds"
 # prerelease of its month (UTC), kept-YYYYMM, as beam-SHA256.com. No job
 # deletes them, so a lock that names the bytes always finds them. One
 # release for each month: GitHub permits 1,000 files in one release, and
-# a month has at most 31 * DAILY new builds.
+# a month has at most 31 * (DAILY + REBUILD_DAILY) new builds.
 KEPT = "kept-"
 
 NIFS = ("picosat_elixir", "vix", "rusty_csv", "ex_pdfium")
@@ -110,22 +122,34 @@ VIX_PARTS = {"vix-icc": "icc", "vix-gif": "gif", "vix-avif": "avif", "vix-svg": 
 # commit of each tag (a tag can move). The patches of patches/otp and
 # patches/elixir apply to each. The workflow custom-build-versions.yml
 # builds and tests each pair. The default versions are the versions of
-# scripts/steps.sh (defaults()), and they must be in these tables.
+# scripts/steps.sh (defaults()), and they must be in these tables. Keep
+# each version that a table had: a build URL or a form can name it.
 OTP_VERSIONS = {
+    "29.2": "4a11817e5a5d17296c59884a4639e6e81ea56da3",
+    "29.1.3": "7b8fb15471dbd48099aef8ab676d0784cf6d9291",
     "29.1.2": "d199a49a01a2079afb6f2c5c9ae047cd4555e68d",
     "29.1.1": "ad05823719d77c8faee87348ea39513d4e2f99c5",
     "29.0.6": "e07fd07837e5aa845657f5fa340637121e451d47",
 }
-# Elixir 1.19 does not support OTP 29.
+# Elixir 1.19 does not support OTP 29. 1.21.0-rc.0 is a release candidate.
 ELIXIR_VERSIONS = {
+    "1.21.0-rc.0": "81a9e093662e21d5b8a7addf4f7a2764a5baaa90",
     "1.20.5": "4a28692668bef879029291b7ff329a84a1f933bb",
     "1.20.4": "759443e724f55bf58e71c0603644e99058918d52",
+}
+# The versions of OpenSSL (libcrypto of the crypto NIF), with the commit of
+# each tag. The patches of patches/openssl apply to each. 3.5 is the
+# long-term support release of OpenSSL (until 2030-04-08). A build with
+# the default version has no OPENSSL_VERSION in its settings, so its KEY
+# stays the same.
+OPENSSL_VERSIONS = {
+    "4.0.4": "17b1bb350226597ba99c8670164dc63576f0d715",
+    "3.5.10": "938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
 }
 # The paths of the repository that do not change the file of a build:
 # the documents, the tests, the workflows, the Mix project of the tests,
 # and the envelopes of the FIFO. A change of another path makes a new
-# KEY. The paths-ignore of custom-build-caches.yml has the same paths,
-# except this file.
+# KEY.
 NOT_SOURCE = (".github", ".formatter.exs", ".gitignore", "docs", "examples", "js", "lib",
               "mix.exs", "mix.lock", "package.json", "priv/seeds", "specs", "tests")
 # This file only makes the settings of a build, and KEY has the settings.
@@ -177,7 +201,7 @@ URL_PREFIX = "beam-u."
 # NAME+=VALUE adds to the defaults and NAME-=VALUE takes from them: in a
 # query, "+" is a space, so apps+= is the field "apps ". omit is the older
 # name of apps-=.
-QUERY_SHORT = ("otp_version", "elixir_version", "apps", "apps ", "apps+", "apps-", "omit",
+QUERY_SHORT = ("otp_version", "elixir_version", "openssl_version", "apps", "apps ", "apps+", "apps-", "omit",
                "hex", "rebar3", "jit", "sqlite", "wasm", "debug_info", "otp_docs", "nifs",
                "nifs ", "nifs+", "nifs-")
 QUERY_FORM = re.compile(r"otp|dnifs|dnif[1-3]|nif[1-9]|k_[a-z0-9_]{1,64}|a_[a-z0-9_]{1,64}")
@@ -222,10 +246,12 @@ def issue(body):
         "wasm": choice("WebAssembly (WAMR)", "Yes") != "No",
         "debug_info": any(c.startswith("Debug information") for c in code),
         "otp_docs": any(c.startswith("Docs of OTP") for c in code),
-        # "29.1.2 (default)": the first word.
+        # "29.2 (default)": the first word.
         "otp_version": choice("Erlang/OTP version", "").split()[:1],
         "elixir_version": [] if choice("Elixir version", "").startswith("None")
                           else choice("Elixir version", "").split()[:1],
+        # "4.0.4 (default)": the first word.
+        "openssl_version": choice("OpenSSL version", "").split()[:1],
         "reply": "",
     }
 
@@ -237,7 +263,7 @@ URL_DEFAULTS = {
     "INPUT_ELIXIR": "1", "INPUT_JIT": "1", "INPUT_SQLITE": "1", "INPUT_WASM": "1",
     "INPUT_DEBUG_INFO": "0", "INPUT_OTP_DOCS": "0",
     "INPUT_NIFS": "", "INPUT_OTP_VERSION": "", "INPUT_ELIXIR_VERSION": "",
-    "INPUT_REPLY": "",
+    "INPUT_OPENSSL_VERSION": "", "INPUT_REPLY": "",
 }
 
 
@@ -299,6 +325,9 @@ def query_inputs(digest, query):
     otp = one("otp_version")
     if otp:
         env["INPUT_OTP_VERSION"] = otp
+    openssl = one("openssl_version")
+    if openssl:
+        env["INPUT_OPENSSL_VERSION"] = openssl
     # As in the form: an empty elixir_version (or "none") is no Elixir.
     elixir = one("elixir_version")
     if elixir is not None:
@@ -412,6 +441,8 @@ def dispatch(env):
     choices["nifs"] = [w for w in words if w != "default" and w not in DEFAULT_NIFS]
     choices["otp_version"] = env.get("INPUT_OTP_VERSION", "").split()
     choices["elixir_version"] = env.get("INPUT_ELIXIR_VERSION", "").split()
+    # Empty (also from a confirm link of before the choice): the default.
+    choices["openssl_version"] = env.get("INPUT_OPENSSL_VERSION", "").split()
     choices["reply"] = reply
     # Without Elixir, the form of mkfifo.com hides Hex and the NIFs (a rule
     # of CSS), but their fields still send their values. So the build
@@ -456,18 +487,22 @@ def needed(names):
 
 def defaults(root=None):
     """The default versions of scripts/steps.sh: {"OTP_VERSION": ...,
-    "OTP_COMMIT": ..., "ELIXIR_VERSION": ..., "ELIXIR_COMMIT": ...}. Each
-    must be in OTP_VERSIONS or ELIXIR_VERSIONS, with the same commit."""
+    "OTP_COMMIT": ..., "ELIXIR_VERSION": ..., "ELIXIR_COMMIT": ...,
+    "OPENSSL_VERSION": ..., "OPENSSL_COMMIT": ...}. Each must be in
+    OTP_VERSIONS, ELIXIR_VERSIONS or OPENSSL_VERSIONS, with the same
+    commit."""
     root = root or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
     with open(os.path.join(root, "scripts", "steps.sh")) as f:
         text = f.read()
     out = {}
-    for name in ("OTP_VERSION", "OTP_COMMIT", "ELIXIR_VERSION", "ELIXIR_COMMIT"):
+    for name in ("OTP_VERSION", "OTP_COMMIT", "ELIXIR_VERSION", "ELIXIR_COMMIT",
+                 "OPENSSL_VERSION", "OPENSSL_COMMIT"):
         found = re.search(rf"^{name}=\${{{name}:-([0-9a-f.]+)}}$", text, flags=re.M)
         if not found:
             fail(f"No default {name} in scripts/steps.sh")
         out[name] = found.group(1)
-    for kind, table in (("OTP", OTP_VERSIONS), ("ELIXIR", ELIXIR_VERSIONS)):
+    for kind, table in (("OTP", OTP_VERSIONS), ("ELIXIR", ELIXIR_VERSIONS),
+                        ("OPENSSL", OPENSSL_VERSIONS)):
         if table.get(out[f"{kind}_VERSION"]) != out[f"{kind}_COMMIT"]:
             fail(f"The default {kind}_VERSION of scripts/steps.sh is not in the table, "
                  "or has another commit")
@@ -533,6 +568,8 @@ def settings(choices, default=None):
     otp = version(choices.get("otp_version", []), OTP_VERSIONS, default["OTP_VERSION"], "OTP")
     elixir = version(choices.get("elixir_version", []), ELIXIR_VERSIONS,
                      default["ELIXIR_VERSION"], "Elixir")
+    openssl = version(choices.get("openssl_version", []), OPENSSL_VERSIONS,
+                      default["OPENSSL_VERSION"], "OpenSSL")
     # Without Elixir, the version of Elixir changes nothing (the form has
     # no script that turns off its list). The default keeps one KEY.
     if not choices["elixir"]:
@@ -553,6 +590,11 @@ def settings(choices, default=None):
         "WASM": one(choices["wasm"]),
         "EXTRA_NIFS": " ".join(nifs),
     }
+    # Only with another version than the default: the KEY of a build with
+    # the default OpenSSL stays the same.
+    if openssl != default["OPENSSL_VERSION"]:
+        env["OPENSSL_VERSION"] = openssl
+        env["OPENSSL_COMMIT"] = OPENSSL_VERSIONS[openssl]
     # Only with a part: the KEY of a build with no part stays the same.
     if parts:
         env["VIX_PARTS"] = " ".join(parts)
@@ -681,12 +723,29 @@ def exists():
     return any(a["name"] == asset_name() for a in assets())
 
 
-def today(now=None):
-    """The files that the release got today (UTC): the new builds."""
+def built_today(now=None, read=None):
+    """The new builds that the release got today (UTC), as (PEOPLE,
+    REBUILDS): the files with no .sha256, .json or .new name. A new build
+    of a URL of rebuild_urls() has "rebuild": true in its NAME.json (put()
+    of a run with the input rebuild). Each other file is a build of
+    people."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     day = now.strftime("%Y-%m-%d")
-    return sum(1 for a in assets()
-               if a["created_at"].startswith(day) and not a["name"].endswith(SIDE_FILES))
+    by_name = {a["name"]: a for a in assets()}
+    people = rebuilds = 0
+    for name, a in by_name.items():
+        if not a["created_at"].startswith(day) or name.endswith(SIDE_FILES):
+            continue
+        if facts(by_name.get(name + ".json"), read).get("rebuild") is True:
+            rebuilds += 1
+        else:
+            people += 1
+    return people, rebuilds
+
+
+def today(now=None, read=None):
+    """The number of the new builds of today: built_today() together."""
+    return sum(built_today(now, read))
 
 
 def cleanup(now=None, days=30):
@@ -735,7 +794,8 @@ def put(file):
     store(name + ".sha256", f"{digest}  {name}\n".encode(), "text/plain")
     store(name, data, "application/octet-stream")
     info = {"key": os.environ.get("KEY", ""), "commit": os.environ.get("GITHUB_SHA", ""),
-            "query": os.environ.get("INPUT_QUERY", ""), "sha256": digest, "kept": kept}
+            "query": os.environ.get("INPUT_QUERY", ""), "sha256": digest, "kept": kept,
+            "rebuild": os.environ.get("INPUT_REBUILD") == "1"}
     store(name + ".json", json.dumps(info, sort_keys=True).encode() + b"\n",
           "application/json")
     output = os.environ.get("GITHUB_OUTPUT")
@@ -843,7 +903,12 @@ def stale_urls(found, source_text, read=None):
     (the files of the release) whose NAME.json does not name the KEY of a
     build of the source SOURCE_TEXT. A file of a URL q.HASH with no query
     in NAME.json (a build before NAME.json) stays as it is, until the
-    cleanup of 30 days."""
+    cleanup of 30 days.
+
+    The oldest file comes first, then the name. rebuild_urls() makes at
+    most REBUILD_DAILY new builds each day, so with the order of the names
+    the URLs at the end of that order did not get a new build while each
+    day had a change of the source."""
     by_name = {a["name"]: a for a in found}
     out = []
     for name in sorted(by_name):
@@ -861,8 +926,8 @@ def stale_urls(found, source_text, read=None):
             print(f"{name}: no new build ({str(error)[:200]})")
             continue
         if known.get("key") != new:
-            out.append((url, query))
-    return out
+            out.append((by_name[name].get("created_at", ""), name, url, query))
+    return [(url, query) for _, _, url, query in sorted(out)]
 
 
 def run_of(runs, title, since):
@@ -878,19 +943,20 @@ def rebuild_urls(commit, sleep=time.sleep, clock=time.monotonic, now=None):
     the file of the URL is not of its source, and its new file replaces
     the old one (put()). Thus a request of the URL gets the old file until
     the new one is there, and never waits. The loop stops at
-    REBUILD_DAILY new builds of today: the next run of the workflow (each
-    day) does the rest."""
+    REBUILD_DAILY new builds of the URLs of today (built_today()): the
+    next run of the workflow (each day) does the rest. The builds of people
+    do not count in that limit."""
     repo = os.environ["GITHUB_REPOSITORY"]
     now = now or (lambda: datetime.datetime.now(datetime.timezone.utc))
     runs = (f"/repos/{repo}/actions/workflows/custom-build.yml/runs"
             "?event=workflow_dispatch&per_page=100")
     for url, query in stale_urls(assets(), source(commit)):
-        if today() >= REBUILD_DAILY:
-            print(f"{REBUILD_DAILY} new builds today: the other URLs wait for the next run")
+        if built_today()[1] >= REBUILD_DAILY:
+            print(f"{REBUILD_DAILY} new builds of the URLs today: the other URLs wait for the next run")
             return
         # One minute before now: the clock of GitHub can be a bit late.
         since = (now() - datetime.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        body = {"ref": "main", "inputs": {"url": url, "query": query, "rebuild": "1"}}
+        body = {"ref": TESTED_REF, "inputs": {"url": url, "query": query, "rebuild": "1"}}
         github(f"/repos/{repo}/actions/workflows/custom-build.yml/dispatches", "POST",
                json.dumps(body).encode(), "application/json")
         print(f"started a new build of {url}")
@@ -917,7 +983,9 @@ def queue(sleep=time.sleep, clock=time.monotonic):
     """Waits until each older run of beam.com ends: a FIFO of the
     run numbers, with one build at a time. Gives None at the turn of this
     run, or the reason of a refusal: queue_full (QUEUE runs wait before
-    it, after the build that runs), daily_limit or timeout."""
+    it, after the build that runs), daily_limit or timeout. The limit of
+    a run with the input rebuild (INPUT_REBUILD) is REBUILD_DAILY new
+    builds of the URLs, else DAILY new builds of people (built_today())."""
     repo = os.environ["GITHUB_REPOSITORY"]
     number = int(os.environ["GITHUB_RUN_NUMBER"])
     path = (
@@ -932,7 +1000,10 @@ def queue(sleep=time.sleep, clock=time.monotonic):
             return "queue_full"
         first = False
         if not before:
-            return "daily_limit" if today() >= DAILY else None
+            people, rebuilds = built_today()
+            if os.environ.get("INPUT_REBUILD") == "1":
+                return "daily_limit" if rebuilds >= REBUILD_DAILY else None
+            return "daily_limit" if people >= DAILY else None
         if clock() - start > WAIT_SECONDS:
             return "timeout"
         sleep(60)
@@ -947,7 +1018,7 @@ def notify(status, reason=""):
         return
     run = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     names = ("OTP_VERSION", "OTP_APPS", "OTP_OMIT", "HEX", "REBAR3", "ELIXIR",
-             "ELIXIR_VERSION", "JIT", "SQLITE", "WASM", "NIFS_OMIT", "EXTRA_NIFS", "VIX_PARTS",
+             "ELIXIR_VERSION", "OPENSSL_VERSION", "JIT", "SQLITE", "WASM", "NIFS_OMIT", "EXTRA_NIFS", "VIX_PARTS",
              "FILE_NIFS", "DEBUG_INFO", "OTP_DOCS")
     body = {
         "status": status,
@@ -988,12 +1059,21 @@ def main(argv):
         sys.exit(0 if exists() else 1)
     if command == "versions" and len(argv) == 2:
         default = defaults()
-        pairs = [{"otp": o, "otp_commit": oc, "elixir": e, "elixir_commit": ec}
+        # Each pair of OTP and Elixir with the default OpenSSL, and each
+        # other OpenSSL with the default OTP and Elixir.
+        ssl = {"openssl": default["OPENSSL_VERSION"], "openssl_commit": default["OPENSSL_COMMIT"]}
+        pairs = [dict(ssl, otp=o, otp_commit=oc, elixir=e, elixir_commit=ec)
                  for o, oc in OTP_VERSIONS.items() for e, ec in ELIXIR_VERSIONS.items()
                  if (o, e) != (default["OTP_VERSION"], default["ELIXIR_VERSION"])]
+        pairs += [{"otp": default["OTP_VERSION"], "otp_commit": default["OTP_COMMIT"],
+                   "elixir": default["ELIXIR_VERSION"], "elixir_commit": default["ELIXIR_COMMIT"],
+                   "openssl": v, "openssl_commit": c}
+                  for v, c in OPENSSL_VERSIONS.items() if v != default["OPENSSL_VERSION"]]
         print(json.dumps({"otp": OTP_VERSIONS, "elixir": ELIXIR_VERSIONS,
+                          "openssl": OPENSSL_VERSIONS,
                           "default_otp": default["OTP_VERSION"],
-                          "default_elixir": default["ELIXIR_VERSION"], "pairs": pairs}))
+                          "default_elixir": default["ELIXIR_VERSION"],
+                          "default_openssl": default["OPENSSL_VERSION"], "pairs": pairs}))
         return
     if command == "today" and len(argv) == 2:
         print(today())
@@ -1064,6 +1144,12 @@ def main(argv):
     if argv[1] == "issue":
         env = settings(choices)
     out = dict(env, KEY=key(env, source(commit)))
+    # The OpenSSL of the build, also the default: the keys of the caches of
+    # custom-build.yml use it. After the KEY, which has it only for another
+    # version.
+    default = defaults()
+    out.setdefault("OPENSSL_VERSION", default["OPENSSL_VERSION"])
+    out.setdefault("OPENSSL_COMMIT", default["OPENSSL_COMMIT"])
     if choices["reply"]:
         out["REPLY"] = choices["reply"]
     if "GITHUB_ENV" in os.environ:

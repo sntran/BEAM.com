@@ -44,7 +44,7 @@ int memfd_create(const char *name, unsigned int flags);
  * NAME.com, starts this file again. */
 static const char *const zip_helpers[] = {
     "erl_child_setup", "inet_gethost", "epmd", "inotifywait", "mac_listener",
-    "ssh_agent_bridge", "git_sha1dc", "make", "erl",
+    "ssh_agent_bridge", "git_sha1dc", "make", "erl", "cc_links",
     /* The front end of erl in erts-VSN/bin, which peer starts when it
      * has no exec option: this file in erl mode. */
     "erlexec",

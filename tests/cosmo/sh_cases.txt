@@ -1,0 +1,79 @@
+echo a   b "c  d" 'e $X' f\ g
+X=1; Y="a b"; echo $X $Y "$Y" ${X}z ${NONE:-def} "${Y:-n}" '$X'
+X="a  b"; echo $X; for i in $X c; do echo "[$i]"; done
+A=1 B=2 env | grep '^[AB]=' | sort
+true && echo yes || echo no
+false && echo yes || echo no
+false || true && echo x; echo $?
+false; echo $?
+! false; echo $?
+! true || echo n
+if true; then echo a; fi
+if false; then echo a; else echo b; fi
+if false; then echo a; elif true; then echo b; else echo c; fi
+if false; then echo a; elif false; then echo b; else echo c; fi
+if test 1 -eq 2; then echo a; elif test -d /; then if true; then echo in; fi; else echo c; fi; echo end
+if [ "a" = "b" ] || [ 1 -lt 2 ]; then echo ok; fi
+if false; then exit 3; fi; echo after $?
+for i in 1 2 3; do echo $i; done
+for i in 1 2; do for j in a b; do echo $i$j; done; done
+for i in; do echo $i; done; echo none $?
+for i in 1 2 3; do if [ $i = 2 ]; then echo two; else echo other; fi; done
+i=; while [ "$i" != xxx ]; do i=x$i; echo $i; done
+i=; until [ "$i" = xx ]; do i=x$i; echo $i; done
+if false; then for i in 1 2; do echo $i; done; while true; do echo no; done; fi; echo skip
+echo $(echo hi) "$(echo 'a  b')" `echo c`
+echo "x$(echo a; echo b)y"
+echo $(echo a; echo b)
+X=$(echo "q w"); echo "$X"
+echo "$(echo "$(echo deep)")"
+echo "a)b" $(echo "c)d")
+(cd /; pwd); pwd | wc -l
+(X=2; echo $X); echo "[$X]"
+{ echo a; echo b; }
+echo a > f1; echo b >> f1; cat f1; cat < f1; rm f1
+echo err 2>/dev/null; ls /nonexistent 2>/dev/null; echo $?
+echo out > f2 2>&1; cat f2; rm -f f2 f3
+cat /nonexistent > f3 2>&1; test -s f3 && echo has; rm f3
+echo abc | cat | cat
+echo abc | tr a b | sed 's/c/d/'
+printf 'b\na\n' | sort | head -1
+false | true; echo $?
+true | false; echo $?
+mkdir -p d/e/f; touch d/a.c d/b.c d/e/c.c d/x.h; ls d; echo d/*.c; echo d/*.zz; echo "d/*.c"; echo d/[ab].c d/?.h
+find d -type f \( -name "*.c" -o -name "*.C" -o -name "*.cc" \) | sort
+find d -type d | sort; find d -maxdepth 1 -name '*.h'; find d ! -name '*.c' | sort
+cp d/a.c d/z.c && ls d; cp -r d d2; find d2 | sort; mv d2/a.c d2/q.c; ls d2; rm -rf d2; ls
+echo hello > d/a.c; cp -p d/a.c d/e; cat d/e/a.c; mv d/e/a.c d/n; test -e d/e/a.c || echo gone; cp d/a.c d/b.c d/e; ls d/e
+rm -rf d; test -d d || echo no d
+rm /nonexistent/x; echo $?; rm -f /nonexistent/x; echo $?
+mkdir q q; echo $?; rmdir q; test -d q; echo $?
+basename /a/b.c .c; basename /a/b/; dirname /a/b.c; dirname x; dirname /a
+set -e; false || echo ok; if false; then echo; fi; false; echo not
+set -e; true; ! true; echo here
+exit 7
+echo a; exit 4; echo b
+(exit 3); echo $?
+echo a # comment
+echo a#b '#c' # d
+echo a\
+b
+echo "a\"b \$d" 'a b' a\ b\"
+echo ""; echo '' x "" y
+X=; echo [$X] ["$X"]; test -z "$X" && echo empty; test -n "$X" || echo empty
+test a = a -a b = b && echo and; test a = b -o b = b && echo or; test ! -e /nonexistent && echo not
+export V=5; sh -c 'echo $V'; W=6 sh -c 'echo $W'; echo "[$W]"
+echo "tab	x" a	b
+if ! test -f nofile; then echo nofile; fi
+cd /; pwd; cd /tmp && pwd
+echo one; echo two && echo three
+command -v nosuchprog || echo missing
+nosuchprog; echo $?
+echo $X"$Y"z; A=b; echo a${A}c$A
+echo -n x; echo y
+if true; then (cd / && pwd); fi && echo done
+for f in a b; do echo $f; done && echo ok; false || for f in z; do echo $f; done
+true && { echo x; false; } || echo y
+hash cat && echo found; hash nosuchprog 2>/dev/null || echo none
+command -v cat > /dev/null && echo yes
+X=$(false); echo $?; X=$(true) && echo t

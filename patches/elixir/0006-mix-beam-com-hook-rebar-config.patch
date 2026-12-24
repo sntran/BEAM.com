@@ -1,0 +1,37 @@
+Mix.Tasks.Deps.Compile: a hook of beam.com for the config of rebar3
+
+beam.com has the NIF of some packages in its program, such as esqlite.
+The rebar.config of esqlite has the plugin pc, which compiles the NIF
+with a compiler of C. Mix ("beam.com mix compile", and the Mix build of
+"beam.com DIR -o FILE") stopped at this package on a computer with no
+compiler.
+
+Mix writes the config of each dep of rebar3 into a file. Before that,
+call :beam_com_mix.rebar_config/2 when it is exported: it gives the
+config with no pc for such a package. beam.com loads that module at the
+start of each tool of Elixir. A usual install of Elixir has no such
+module, so nothing changes there.
+
+--- a/lib/mix/lib/mix/tasks/deps.compile.ex
++++ b/lib/mix/lib/mix/tasks/deps.compile.ex
+@@ -296,9 +296,17 @@
+   end
+ 
+   defp rebar_config(dep) do
+-    dep.extra
+-    |> Mix.Rebar.dependency_config()
+-    |> Mix.Rebar.serialize_config()
++    config = Mix.Rebar.dependency_config(dep.extra)
++
++    # A hook of beam.com (one file with OTP and Elixir): a package whose
++    # NIF is in the file needs no compiler of C. A usual install has no
++    # module :beam_com_mix.
++    if function_exported?(:beam_com_mix, :rebar_config, 2) do
++      :beam_com_mix.rebar_config(dep.app, config)
++    else
++      config
++    end
++    |> Mix.Rebar.serialize_config()
+   end
+ 
+   defp do_make(dep, config) do

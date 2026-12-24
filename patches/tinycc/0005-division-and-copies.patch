@@ -1,0 +1,244 @@
+A division by a constant and a small copy need no div and no call
+
+TinyCC made a division for x / 10 and x % 10, and a call for memcpy(),
+memmove() and memset() with a small constant size. Now a division of 32
+bits by a constant is a multiplication and shifts (T. Granlund, P.
+Montgomery: Division by invariant integers using multiplication), and so
+is each division by a power of 2 with a sign. A copy of 32 bytes or less
+is loads and stores.
+
+--- a/tccgen.c
++++ b/tccgen.c
+@@ -2354,6 +2354,119 @@
+     return (a ^ (uint64_t)1 << 63) < (b ^ (uint64_t)1 << 63);
+ }
+ 
++/* x / c, or x % c, for a constant c and vtop = x: a multiplication and shifts
++   in place of the slow division (T. Granlund, P. Montgomery: Division by
++   invariant integers using multiplication).  'c' has the value of its type
++   as 64 bits.  Returns 0 when there is no such code. */
++static int gen_div_const(int op, uint64_t c)
++{
++    int t = vtop->type.t & (VT_BTYPE | VT_UNSIGNED), bits = 32, n = 0, neg = 0, mod, sh;
++    uint64_t m = 0;
++
++    if ((t & VT_BTYPE) == VT_LLONG)
++        bits = 64;
++    else if ((t & VT_BTYPE) != VT_INT)
++        return 0;
++    mod = op == '%' || op == TOK_UMOD;
++    if (op == '/' || op == '%') {
++        neg = (int64_t)c < 0;
++        if (neg)
++            c = -c;
++        if (c >> (bits - 1))
++            return 0;
++        t &= ~VT_UNSIGNED;
++        if (c == 1) {
++            /* -1: idiv has a trap for the lowest number */
++            if (mod) {
++                vpushi(0), gen_op('*');
++                return 1;
++            }
++        } else if ((c & (c - 1)) == 0) {
++            /* a power of 2: add c - 1 to a negative x */
++            while (c >> n != 1)
++                n++;
++            gv_dup();
++            if (n > 1)
++                vpushi(n - 1), gen_op(TOK_SAR);
++            vpushi(bits - n);
++            gen_op(TOK_SHR);
++            if (mod) {
++                /* ((x + b) & (c - 1)) - b, and the sign of c changes nothing */
++                gv_dup();
++                vrotb(3);
++                gen_op('+');
++                vpush64(t, c - 1);
++                gen_op('&');
++                vswap();
++                gen_op('-');
++                return 1;
++            }
++            gen_op('+');
++            vpushi(n);
++            gen_op(TOK_SAR);
++        } else if (bits == 64) {
++            return 0;
++        } else {
++            for (sh = 31; ; sh++) {
++                m = ((uint64_t)1 << sh) / c + 1;
++                if (m * c - ((uint64_t)1 << sh) <= (uint64_t)1 << (sh - 31) && sh > 31)
++                    break;
++            }
++            if (mod)
++                gv_dup();
++            gv_dup();
++            gen_cast_s(VT_LLONG);
++            vpush64(VT_LLONG, m);
++            gen_op('*');
++            vpushi(sh);
++            gen_op(TOK_SAR);
++            gen_cast_s(VT_INT);
++            vswap();
++            vpushi(31);
++            gen_op(TOK_SAR);
++            gen_op('-');
++        }
++        if (neg && !mod)
++            vpushi(0), vswap(), gen_op('-');
++    } else {
++        if (bits == 64 || c < 3 || c >> 31 || (c & (c - 1)) == 0)
++            return 0;
++        while ((uint64_t)1 << n < c)
++            n++;
++        for (sh = 0; sh <= n; sh++) {
++            m = ((((uint64_t)1 << (32 + sh)) - 1) / c) + 1;
++            if (m * c - ((uint64_t)1 << (32 + sh)) <= (uint64_t)1 << sh)
++                break;
++        }
++        if (mod)
++            gv_dup();
++        gen_cast_s(VT_LLONG | VT_UNSIGNED);
++        if (m >> 32) {
++            /* 33 bits: (x * (m - 2^32) >> 32) + x */
++            gv_dup();
++            vpush64(VT_LLONG | VT_UNSIGNED, (uint32_t)m);
++            gen_op('*');
++            vpushi(32);
++            gen_op(TOK_SHR);
++            gen_op('+');
++            vpushi(sh);
++        } else {
++            vpush64(VT_LLONG | VT_UNSIGNED, m);
++            gen_op('*');
++            vpushi(32 + sh);
++        }
++        gen_op(TOK_SHR);
++        gen_cast_s(VT_INT | VT_UNSIGNED);
++    }
++    if (mod) {
++        /* x - x / c * c */
++        vpushi((int)c);
++        gen_op('*');
++        gen_op('-');
++    }
++    return 1;
++}
++
+ /* handle integer constant optimizations and various machine
+    independent opt */
+ static void gen_opic(int op)
+@@ -2453,6 +2566,10 @@
+                             (l2 == -1 || (l2 == 0xFFFFFFFF && t2 != VT_LLONG))))) {
+             /* filter out NOP operations like x*1, x-0, x&-1... */
+             vtop--;
++        } else if (c2 && !nocode_wanted && l2
++                   && (op == '/' || op == '%' || op == TOK_UDIV || op == TOK_UMOD)
++                   && (vtop--, gen_div_const(op, l2) || (vtop++, 0))) {
++            /* a multiplication */
+         } else if (c2 && (op == '*' || op == TOK_PDIV || op == TOK_UDIV || op == TOK_UMOD)) {
+             /* try to use shifts instead of muls or divs */
+             if (l2 > 0 && (l2 & (l2 - 1)) == 0) {
+@@ -5675,6 +5792,90 @@
+     }
+ }
+ 
++/* Pushes the lvalue of 'type' at the address 'p' + 'offset'.  'p' stays. */
++static void push_lvalue_at(SValue *p, int offset, CType *type)
++{
++    vpushv(p);
++    vtop->type = char_pointer_type;
++    if (offset) {
++        if (!(vtop->r & VT_LVAL) && (vtop->r & VT_VALMASK) < VT_CONST) {
++            /* an addition changes the register: use a copy */
++            gv_dup();
++            vswap();
++            vpop();
++        }
++        vpushi(offset);
++        gen_op('+');
++    }
++    if (vtop->r & VT_LVAL)
++        gv(RC_INT); /* a saved address */
++    vtop->type = *type;
++    vtop->r |= VT_LVAL;
++}
++
++/* A call of memcpy(), memmove() or memset() with a small constant size, as
++   loads and stores.  vtop[-3] is the function, and vtop the size.  The
++   result, the first argument, takes the place of the function.  Returns 0
++   when a call is necessary. */
++static int gen_small_copy(void)
++{
++    SValue *f = vtop - 3;
++    int v, n, i, k, t, set;
++    uint64_t byte = 0;
++    CType type;
++
++#ifdef CONFIG_TCC_BCHECK
++    if (tcc_state->do_bounds_check)
++        return 0;
++#endif
++    if (nocode_wanted
++        || (f->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != (VT_CONST | VT_SYM)
++        || (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST
++        || (vtop->type.t & VT_BTYPE) == VT_STRUCT || (uint64_t)vtop->c.i > 32)
++        return 0;
++    v = f->sym->v, n = vtop->c.i, set = v == TOK_memset;
++    if ((f->sym->type.t & (VT_STATIC | VT_INLINE)) || (v != TOK_memcpy && v != TOK_memmove && !set)
++        || (f->sym->c && elfsym(f->sym)->st_shndx != SHN_UNDEF))
++        return 0; /* a function of the program */
++    if (set) {
++        if ((vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST
++            || !is_integer_btype(vtop[-1].type.t & VT_BTYPE))
++            return 0;
++        byte = (vtop[-1].c.i & 0xff) * 0x0101010101010101ULL;
++    } else if (v == TOK_memmove && (n > PTR_SIZE || (n & (n - 1)))) {
++        return 0; /* the areas can overlap: only one load and one store */
++    } else if ((vtop[-1].type.t & VT_BTYPE) != VT_PTR) {
++        return 0;
++    }
++    if ((vtop[-2].type.t & VT_BTYPE) != VT_PTR)
++        return 0;
++    vtop--;
++    for (i = 0; i < 2; i++) {
++        /* An address that needs code goes into a register. */
++        vswap();
++        k = vtop->r & (VT_VALMASK | VT_LVAL);
++        if (k != VT_LOCAL && k != VT_CONST)
++            gv(RC_INT);
++    }
++    for (i = 0; i < n; i += k) {
++        for (k = PTR_SIZE; k > n - i; k >>= 1)
++            ;
++        t = (k == 8 ? VT_LLONG : k == 4 ? VT_INT : k == 2 ? VT_SHORT : VT_BYTE) | VT_UNSIGNED;
++        type.t = t, type.ref = NULL;
++        push_lvalue_at(&vtop[-1], i, &type);
++        if (set)
++            vpush64(t, k == 8 ? byte : byte & (((uint64_t)1 << 8 * k) - 1));
++        else
++            push_lvalue_at(&vtop[-1], i, &type);
++        vstore();
++        vpop();
++    }
++    vpop();
++    vtop[-1] = *vtop;
++    vtop--;
++    return 1;
++}
++
+ ST_FUNC void unary(void)
+ {
+     int n, t, align, size, r;
+@@ -6397,6 +6598,10 @@
+ 
+             next();
+             vcheck_cmp(); /* the generators don't like VT_CMP on vtop */
++            if (nb_args == 3 && ret_nregs == 1 && gen_small_copy()) {
++                vtop->type = s->type;
++                continue;
++            }
+             gfunc_call(nb_args);
+ 
+             if (ret_nregs < 0) {

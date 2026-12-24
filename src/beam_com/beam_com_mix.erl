@@ -19,8 +19,8 @@
 -module(beam_com_mix).
 
 -export([reasons/1, release/2, child/0]).
-%% The hooks of Mix in the tools of Elixir (patches/elixir/0004 and 0005).
--export([start_hook/1, compiled/0, started/0]).
+%% The hooks of Mix in the tools of Elixir (patches/elixir/0004 to 0007).
+-export([start_hook/1, compiled/0, started/0, rebar_config/2, compilers/1, linked/0]).
 
 -define(NPM, "https://registry.npmjs.org").
 %% The metadata of one version of a package on npm has some KB.
@@ -70,9 +70,11 @@ reasons(Dir, Config) ->
 
 %% Make the release of the project Dir with Mix: the directory of the
 %% release. Opts: out (the directory of the release, else a new
-%% temporary directory), and exe (the path of this executable, for the
-%% tests). On an error, this function closes the port (the child then
-%% stops, see watch_input/2) and removes Out.
+%% temporary directory), nif_platforms (all, the default: the release
+%% gets the precompiled NIFs of each platform, see platform_builds/0; or
+%% host), nif_edge (none, the default, or as beam_com_cc:edge/1), and exe (the path of this executable, for the tests). On an
+%% error, this function closes the port (the child then stops, see
+%% watch_input/2) and removes Out.
 release(Dir0, Opts) ->
     %% The child starts in Dir, so a relative path is not correct there.
     Dir = filename:absname(Dir0),
@@ -86,21 +88,23 @@ release(Dir0, Opts) ->
               #{exe := E} -> E;
               _ -> beam_com_build:executable()
           end,
+    Nifs = [{"BEAM_COM_NIF_PLATFORMS", atom_to_list(maps:get(nif_platforms, Opts, all))},
+            {"BEAM_COM_NIF_EDGE", atom_to_list(maps:get(nif_edge, Opts, none))}],
     try
-        release(Dir0, Dir, Out, Exe)
+        release(Dir0, Dir, Out, Exe, Nifs)
     catch
         Class:Reason:Stack ->
             _ = file:del_dir_r(Out),
             erlang:raise(Class, Reason, Stack)
     end.
 
-release(Dir0, Dir, Out, Exe) ->
+release(Dir0, Dir, Out, Exe, Nifs) ->
     %% Not through /bin/sh: the sh of NetBSD and OpenBSD cannot start an
     %% APE file, and the execve() of this executable can.
     Port = open_port({spawn_executable, Exe},
                      [{args, ["elixir", "-e", ":beam_com_mix.child()"]},
                       {env, child_env(Dir, Out, os:getenv("MIX_ENV"))
-                           ++ cache_env(os:getenv("BEAM_COM_CACHE"))},
+                           ++ cache_env(os:getenv("BEAM_COM_CACHE")) ++ Nifs},
                       {cd, Dir}, exit_status, stderr_to_stdout, binary]),
     Status = try relay(Port)
              after
@@ -257,12 +261,23 @@ build(Dir, Out) when is_list(Dir), is_list(Out) ->
     %% The priv directory of beam_com now: compile removes beam_com from
     %% the code path.
     Priv = beam_com_make:priv(),
+    %% The precompiled NIFs of each platform, or of the computer only
+    %% (release/2). Compile removes beam_com from the code path, so the
+    %% modules of platform_builds/0 are loaded now.
+    beam_com_rustler:platforms(case os:getenv("BEAM_COM_NIF_PLATFORMS") of
+                                   "host" -> host;
+                                   _ -> all
+                               end),
+    {module, _} = code:ensure_loaded(beam_com_elixir),
     'Elixir.Mix.Project':in_project(App, unicode:characters_to_binary(Dir),
                                     [{releases, Releases}],
                                     fun(_Module) ->
                                             steps(Config, fun run/2, fun hex/0,
                                                   fun() -> windows_assets(os:type(), Config) end,
-                                                  fun() -> nif_files(Priv) end)
+                                                  fun() ->
+                                                          nif_files(Priv),
+                                                          platform_builds()
+                                                  end)
                                     end).
 
 %% The git client of beam.com (beam_com_git_scm) gets the git deps of an
@@ -350,6 +365,27 @@ nif_files(Priv) ->
     Build = unicode:characters_to_list('Elixir.Mix.Project':build_path()),
     write_nif_files(Priv, deps(Build, 'Elixir.Mix.Dep.Lock':read()), Build).
 
+%% A release for each platform: the builds of the other platforms of the
+%% precompiled NIF of each dep of elixir_make with a precompiler
+%% (beam_com_elixir:platform_builds/3), in the priv directory of the dep
+%% in the build path, so the release has them. A crate of
+%% rustler_precompiled gets them while it compiles (beam_com_rustler:
+%% platforms/1).
+platform_builds() ->
+    case beam_com_rustler:all_platforms() of
+        true ->
+            Build = unicode:characters_to_list('Elixir.Mix.Project':build_path()),
+            Deps = unicode:characters_to_list('Elixir.Mix.Project':deps_path()),
+            [beam_com_elixir:platform_builds(App, Dir,
+                                             filename:join([Build, "lib", atom_to_list(App), "priv"]))
+             || {App, _Vsn} <- build_apps(Build),
+                Dir <- [filename:join(Deps, atom_to_list(App))],
+                filelib:is_regular(filename:join(Dir, "mix.exs"))],
+            ok;
+        false ->
+            ok
+    end.
+
 %% The deps of the build path Build with the NIF files of beam.com in
 %% mind: [{App, Vsn, Source}], with the version of the .app file in
 %% Build/lib/APP/ebin and the source of the lock entry of the dep (a map
@@ -393,20 +429,37 @@ lock_source(_) ->
 %% module stays loaded, also when Mix removes the code path of beam_com
 %% before a compile, and the priv directory of beam_com is kept for
 %% compiled/0. Thus the call of patches/elixir/0004 finds compiled/0.
+%% rebar_config/2 needs the packages with a linked NIF: esqlite has its
+%% application in beam.com.
 start_hook(Priv) ->
     persistent_term:put({?MODULE, priv}, Priv),
-    {module, ?MODULE} = code:ensure_loaded(?MODULE),
+    persistent_term:put({?MODULE, linked}, linked_apps()),
+    [{module, M} = code:ensure_loaded(M)
+     || M <- [?MODULE, beam_com, beam_com_cc, beam_com_cc_make, beam_com_make, beam_com_elixir,
+             beam_com_rustler, beam_com_wasm, beam_com_build]],
     ok.
+
+%% The packages whose NIF is linked into beam.com.
+linked() ->
+    case persistent_term:get({?MODULE, linked}, undefined) of
+        undefined -> linked_apps();
+        Apps -> Apps
+    end.
+
+linked_apps() ->
+    [esqlite || is_list(code:lib_dir(esqlite))]
+        ++ [App || {App, _Vsn} <- beam_com_make:linked_nifs()].
 
 %% After each compile of Mix that has no error ("beam.com mix compile",
 %% "beam.com mix test", "beam.com mix release"), the call of
 %% patches/elixir/0004: the NIF files of beam.com go into the priv
 %% directories of the deps of the project, as in the Mix build
 %% (nif_files/1). Thus dev, the tests and a release of Mix get the files
-%% of the beam.com that runs Mix. Nothing for the compile of a dep (Mix
-%% compiles each dep as a project), and nothing with
-%% BEAM_COM_NIF_FILES=0. The files go into the build path only: mix.exs,
-%% mix.lock and deps/ do not change.
+%% of the beam.com that runs Mix. Nothing with BEAM_COM_NIF_FILES=0. The
+%% files go into the build path only: mix.exs, mix.lock and deps/ do not
+%% change. No files for the compile of a dep (Mix compiles each dep as a
+%% project). After it, the module Rustler is again the one of beam.com:
+%% the dep can be the package rustler (beam_com_rustler:own_rustler/0).
 compiled() ->
     compiled(os:getenv("BEAM_COM_NIF_FILES"),
              text('Elixir.Mix.Project':project_file()),
@@ -414,19 +467,141 @@ compiled() ->
              fun() ->
                      Priv = persistent_term:get({?MODULE, priv}, beam_com_make:priv()),
                      Build = unicode:characters_to_list('Elixir.Mix.Project':build_path()),
-                     write_nif_files(Priv, deps(Build, 'Elixir.Mix.Dep.Lock':read()), Build)
+                     write_nif_files(Priv, deps(Build, 'Elixir.Mix.Dep.Lock':read()), Build),
+                     c_code(Build)
              end).
 
-compiled("0", _ProjectFile, _DepsPath, _Write) ->
-    ok;
-compiled(_Env, ProjectFile, DepsPath, Write) ->
+%% The C code of the deps and of the project (beam_com_cc): the libraries
+%% go into the priv directory of each application in the build path, where
+%% the plugin pc of rebar3 puts them too. Mix compiles a dep of rebar3 in
+%% rebar_config/2, so the project can call its NIF when it compiles.
+c_code(Build) ->
+    App = proplists:get_value(app, 'Elixir.Mix.Project':config()),
+    {ok, Cwd} = file:get_cwd(),
+    [c_dep(A, #{dep => true, again => true}) || {A, _Vsn} <- build_apps(Build), A =/= App],
+    is_atom(App) andalso App =/= undefined andalso App =/= nil andalso
+        beam_com_cc:write(App, Cwd, c_priv(App), #{}),
+    ok.
+
+%% The source of the dep App: deps/APP, or the directory of a path dep.
+%% none: App is not a dep of the project.
+c_dep(App, Options) ->
+    case 'Elixir.Mix.Project':deps_paths() of
+        #{App := Path} ->
+            beam_com_cc:write(App, unicode:characters_to_list(Path), c_priv(App), Options);
+        _ ->
+            none
+    end.
+
+c_priv(App) ->
+    filename:join([unicode:characters_to_list('Elixir.Mix.Project':build_path()), "lib",
+                   atom_to_list(App), "priv"]).
+
+%% The compilers of the project or the dep that Mix compiles, the call of
+%% patches/elixir/0007. mix.exs of a package such as siphash has its own
+%% compiler, a task that runs make. The task runs in a copy with the tools
+%% of beam.com (beam_com_cc_make), and Mix does not run it. Mix runs a task
+%% that makes no library, and one that does not work with the tools of
+%% beam.com: it can use the tools of the computer.
+compilers(Compilers) ->
+    File = text('Elixir.Mix.Project':project_file()),
+    case os:getenv("BEAM_COM_CC") =/= "0" andalso is_list(File)
+        andalso beam_com_elixir:has_c_makefile(filename:dirname(File))
+        andalso beam_com_elixir:own_compilers(File, Compilers) of
+        [_ | _] = Own ->
+            App = proplists:get_value(app, 'Elixir.Mix.Project':config()),
+            What = #{root => filename:dirname(File), mix => beam_com_elixir:own_tasks(Own)},
+            Path = unicode:characters_to_list('Elixir.Mix.Project':app_path()),
+            Priv = filename:join(Path, "priv"),
+            case lists:member(App, linked()) orelse beam_com_cc:make(App, What, Priv) of
+                none ->
+                    Compilers;
+                {error, Why} ->
+                    io:format(standard_error,
+                              "beam.com: warning: the tools of beam.com did not compile the C code "
+                              "of ~ts, so its own compiler runs: ~ts~n", [App, Why]),
+                    Compilers;
+                _ ->
+                    Compilers -- Own
+            end;
+        _ ->
+            Compilers
+    end.
+
+compiled(Env, ProjectFile, DepsPath, Write) ->
     case dependency(ProjectFile, DepsPath) of
         true ->
+            beam_com_rustler:own_rustler();
+        false when Env =:= "0" ->
             ok;
         false ->
             _ = Write(),
             ok
     end.
+
+%% The config of the dep App that Mix gives to rebar3, the call of
+%% patches/elixir/0006. The NIF of a package such as esqlite is linked
+%% into beam.com, and the plugin pc compiles it with a compiler of C. For
+%% such a package, the config has no pc. The same for C code that
+%% beam.com compiles itself (beam_com_cc:can_build/1, c_code/1).
+rebar_config(App, Config) ->
+    Linked = lists:member(App, persistent_term:get({?MODULE, linked}, [])),
+    case Linked orelse beam_com_cc:can_build(Config) of
+        true ->
+            no_pc_config(Config);
+        false ->
+            Config;
+        How ->
+            Status = c_dep(App, #{dep => true, config => Config}),
+            %% The Makefile did not work with the tools of beam.com: the
+            %% make of the computer runs, when there is one.
+            case Status of
+                error when How =:= make ->
+                    case os:find_executable("make") of
+                        false -> no_pc_config(Config);
+                        _ -> Config
+                    end;
+                none ->
+                    Config;
+                _ ->
+                    no_pc_config(Config)
+            end
+    end.
+
+no_pc_config(Config) -> lists:append([no_pc(Entry) || Entry <- Config]).
+
+no_pc({plugins, Plugins}) when is_list(Plugins) ->
+    [{plugins, [P || P <- Plugins, P =/= pc, not (is_tuple(P) andalso element(1, P) =:= pc)]}];
+no_pc({provider_hooks, Hooks}) when is_list(Hooks) ->
+    [{provider_hooks, [{When, [H || H <- L, not is_pc_hook(H)]} || {When, L} <- Hooks]}];
+no_pc({Key, Hooks}) when (Key =:= pre_hooks orelse Key =:= post_hooks), is_list(Hooks) ->
+    [{Key, [H || H <- Hooks, not is_make_hook(H)]}];
+no_pc({port_specs, _}) ->
+    [];
+no_pc({port_env, _}) ->
+    [];
+%% The files that rebar3 must find after the compile: not a NIF that pc
+%% makes.
+no_pc({artifacts, Files}) when is_list(Files) ->
+    [{artifacts, [F || F <- Files, not is_nif_file(F)]}];
+no_pc(Entry) ->
+    [Entry].
+
+is_nif_file("priv/" ++ File) -> lists:member(filename:extension(File), [".so", ".dll"]);
+is_nif_file(_) -> false.
+
+%% A hook that compiles or cleans the C code (beam_com_cc:make_hook/1), for
+%% each system: brotli has one with gmake for FreeBSD.
+is_make_hook({_Regex, Provider, Command}) ->
+    is_make_hook({Provider, Command});
+is_make_hook(Hook) ->
+    case beam_com_cc:make_hook(Hook) of
+        {Provider, _} -> Provider =:= compile orelse Provider =:= clean;
+        none -> false
+    end.
+
+is_pc_hook({_Provider, {pc, _}}) -> true;
+is_pc_hook(_) -> false.
 
 text(Bin) when is_binary(Bin) -> unicode:characters_to_list(Bin);
 text(_) -> undefined.

@@ -6,7 +6,7 @@ program gets them with no C compiler and no files on the disk.
 ## Crypto and TLS
 
 `crypto` and `ssl` work: the `crypto` and `asn1` NIFs are linked into
-`beam.com` with a static OpenSSL 4.0.3, and TLS connections verify the
+`beam.com` with a static OpenSSL 4.0.4, and TLS connections verify the
 server with the certificates of the OS (on Windows too).
 
 - `public_key:cacerts_get/0` gives the trusted root certificates of the
@@ -17,7 +17,7 @@ server with the certificates of the OS (on Windows too).
 
 ## SQLite
 
-`beam.com` has SQLite 3.53.4, with the
+`beam.com` has SQLite 3.54.1, with the
 [esqlite](https://github.com/mmzeeman/esqlite) NIF. SQLite itself is
 compiled from its amalgamation with `cosmocc`; esqlite is the small NIF
 that gives Erlang code the SQLite API (`esqlite3:open/1`, `exec/2`,

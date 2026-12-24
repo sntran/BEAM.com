@@ -1,0 +1,41 @@
+A constant expression of doubles is exact
+
+TinyCC computed 0.1 + 0.2 with the long double of the computer that
+compiles, and then rounded to a double. On x86_64 a long double has 64
+bits, so 1 of 3,000 random operations gave another last bit than the same
+operation at run time. On arm64 it has 113 bits, and the result was
+right. Now the compiler computes with a double.
+
+--- a/tccgen.c
++++ b/tccgen.c
+@@ -3009,6 +3009,8 @@
+ /* generate a floating point operation with constant propagation */
+ static void gen_opif(int op)
+ {
++/* A long double of x86 has too few bits: the result would round two times. */
++#define CONST_OPF(op) (f1 = bt == VT_DOUBLE ? (double)f1 op (double)f2 : f1 op f2)
+     int c1, c2, i, bt;
+     SValue *v1, *v2;
+ #if defined _MSC_VER && defined __x86_64__
+@@ -3042,9 +3044,9 @@
+         if (!(ieee_finite(f1) || !ieee_finite(f2)) && !CONST_WANTED)
+             goto general_case;
+         switch(op) {
+-        case '+': f1 += f2; break;
+-        case '-': f1 -= f2; break;
+-        case '*': f1 *= f2; break;
++        case '+': CONST_OPF(+); break;
++        case '-': CONST_OPF(-); break;
++        case '*': CONST_OPF(*); break;
+         case '/': 
+             if (f2 == 0.0) {
+                 union { float f; unsigned u; } x1, x2, y;
+@@ -3063,7 +3065,7 @@
+                 f1 = y.f;
+                 break;
+             }
+-            f1 /= f2;
++            CONST_OPF(/);
+             break;
+         case TOK_NEG:
+             f1 = -f1;

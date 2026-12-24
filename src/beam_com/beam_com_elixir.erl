@@ -11,7 +11,8 @@
 -module(beam_com_elixir).
 
 -export([available/0, script/1, is_mix/1, mix_project/1, mix_config/1, in_project/2,
-         compile/3, sys_config/1]).
+         compile/3, sys_config/1, precompiled_nif/2, platform_builds/3, make_config/1,
+         own_compilers/2, own_tasks/1, has_c_makefile/1, in_dir/2]).
 
 -ifdef(TEST).
 -export([mix_deps/1]).
@@ -146,6 +147,222 @@ compile_mix_exs(File) ->
     catch Class:Reason:Stack ->
             throw({error, "~ts: ~ts", [File, 'Elixir.Exception':format(Class, Reason, Stack)]})
     end.
+
+%% The make of the package of Dir for beam_com_cc_make, when its mix.exs
+%% has the compiler elixir_make: the directory, the arguments and the
+%% variables of make, as elixir_make reads them. A package can also define
+%% its own compiler in mix.exs, which runs make: then the tasks of Mix to
+%% run (mix). Else none.
+make_config(Dir) ->
+    with_project(Dir, fun(File, _Project) ->
+                              in_dir(Dir, fun() -> make_config_of(File, Dir, 'Elixir.Mix.Project':config()) end)
+                      end).
+
+make_config_of(MixExs, Dir, Config) ->
+    Get = fun(Key, Default) -> proplists:get_value(Key, Config, Default) end,
+    Compilers = Get(compilers, []),
+    case is_list(Compilers) andalso lists:member(elixir_make, Compilers) of
+        true ->
+            Env = case Get(make_env, #{}) of
+                      F when is_function(F, 0) -> F();
+                      E -> E
+                  end,
+            File = case Get(make_makefile, default) of
+                       default -> [];
+                       Makefile -> ["-f", str(Makefile)]
+                   end,
+            #{cwd => filename:absname(str(Get(make_cwd, ".")), filename:absname(Dir)),
+              args => File ++ [str(A) || A <- Get(make_targets, []) ++ Get(make_args, [])],
+              env => [{str(K), str(V)} || {K, V} <- maps:to_list(maps:from_list(pairs(Env)))]};
+        false ->
+            case own_compilers(MixExs, Compilers) of
+                [] -> none;
+                Own -> #{mix => own_tasks(Own)}
+            end
+    end.
+
+own_tasks(Compilers) -> ["compile." ++ atom_to_list(C) || C <- Compilers].
+
+%% Dir has a Makefile and C code: its own compiler of Mix can run make.
+has_c_makefile(Dir) ->
+    filelib:wildcard("{[Mm]akefile,GNUmakefile}", Dir) =/= []
+        andalso filelib:wildcard("{c_src,src,native}/**/*.c", Dir) =/= [].
+
+%% The compilers of :compilers whose task of Mix is in mix.exs (File).
+own_compilers(File, Compilers) when is_list(Compilers) ->
+    [C || C <- Compilers, is_atom(C),
+          Task <- ['Elixir.Mix.Utils':command_to_module_name(atom_to_binary(C))],
+          Module <- [binary_to_atom(<<"Elixir.Mix.Tasks.Compile.", Task/binary>>)],
+          erlang:function_exported(Module, run, 1),
+          proplists:get_value(source, Module:module_info(compile)) =:= unicode:characters_to_list(File)];
+own_compilers(_File, _Compilers) ->
+    [].
+
+pairs(Env) when is_map(Env) -> maps:to_list(Env);
+pairs(Env) -> Env.
+
+str(Text) -> unicode:characters_to_list(Text).
+
+%% The precompiled NIF of the package of Dir, as the compiler elixir_make
+%% of Mix gets it: the package has make_precompiler (elixir_make 0.7 and
+%% later) in its mix.exs. The builder of a plain Mix project runs no
+%% compiler of Mix, so it calls the public functions of
+%% ElixirMake.Artefact: the URL of the file of the current target and of
+%% the NIF version, the download (or the file of the cache of
+%% elixir_make), and the check of the SHA-256 of checksum.exs of the
+%% package, which is in Dir. The files go into Priv, the priv directory
+%% of the application. On a BSD system, the target is the target of Linux
+%% (beam_com_rustler:linux_target/0). A program of -o also gets the
+%% builds of the other platforms (other_builds/5). ok, none (no
+%% precompiled NIF), {error, Text}, or {download, Text}: the download
+%% failed, and a later one can work.
+precompiled_nif(Dir, Priv) ->
+    with_project(Dir, fun(_File, _Project) ->
+                              in_dir(Dir, fun() -> precompiled_nif(Priv) end)
+                      end).
+
+precompiled_nif(Priv) ->
+    Config = 'Elixir.Mix.Project':config(),
+    case proplists:get_value(make_precompiler, Config) of
+        {_Type, Precompiler} when is_atom(Precompiler), Precompiler =/= nil ->
+            {ok, _} = application:ensure_all_started([inets, ssl, crypto]),
+            ok = beam_com_rustler:linux_target(),
+            Artefact = 'Elixir.ElixirMake.Artefact',
+            Nif = list_to_binary(erlang:system_info(nif_version)),
+            try Artefact:current_target_url(Config, Precompiler, Nif) of
+                {ok, Target, NifToUse, Url} ->
+                    case artefact(Config, Target, NifToUse, Url, Priv) of
+                        ok ->
+                            beam_com_rustler:all_platforms() andalso
+                                try other_builds(Config, Precompiler, Target, NifToUse, Priv)
+                                catch
+                                    Class:Reason ->
+                                        beam_com_rustler:no_build(
+                                          proplists:get_value(app, Config), "the other platforms",
+                                          'Elixir.Exception':format(Class, Reason))
+                                end,
+                            ok;
+                        Error ->
+                            Error
+                    end;
+                {error, R4} ->
+                    {error, text(R4)}
+            catch
+                error:undef:_ ->
+                    {error, <<"the elixir_make of the project has no ElixirMake.Artefact">>}
+            end;
+        _ ->
+            none
+    end.
+
+%% The archive of Target and Nif at Url (the file of the cache of
+%% elixir_make, else a download), checked with checksum.exs of the
+%% package and extracted into Dir. ok, {error, Text}, or
+%% {download, Text} (precompiled_nif/2).
+artefact(Config, Target, Nif, Url, Dir) ->
+    Artefact = 'Elixir.ElixirMake.Artefact',
+    Archive = Artefact:archive_path(Config, Target, Nif),
+    Got = case filelib:is_regular(Archive) of
+              true -> ok;
+              false ->
+                  case Artefact:download(Config, Url) of
+                      {ok, Data} ->
+                          ok = filelib:ensure_dir(Archive),
+                          file:write_file(Archive, Data);
+                      {error, R} ->
+                          {download, R}
+                  end
+          end,
+    case Got of
+        ok ->
+            case Artefact:verify_and_decompress(Archive, unicode:characters_to_binary(Dir)) of
+                ok -> ok;
+                {error, R2} -> {error, text(R2)}
+            end;
+        {error, R3} ->
+            {error, text(R3)};
+        {download, R4} ->
+            Text = text(R4),
+            {case no_file(Text) of true -> error; false -> download end, Text}
+    end.
+
+%% Whether the server answered that it does not have the file for us: a
+%% status 4xx, but not a timeout (408) or too many requests (425, 429).
+%% Text is the error of the downloader of elixir_make. It has the answer
+%% of httpc, for example {:ok, {{~c"HTTP/1.1", 404, ~c"Not Found"}, ...}}.
+no_file(Text) ->
+    re:run(Text, "HTTP/[0-9.]+[\"'], 4(?!08|25|29)[0-9][0-9],", [{capture, none}]) =:= match.
+
+%% The child of a Mix release for each platform (beam_com_mix:
+%% platform_builds/0): the builds of the other platforms of the dep App
+%% (its source: Dir) into Priv, the priv directory of the dep in the
+%% build path, after the compile of Mix. Nothing for a dep with no
+%% precompiler of elixir_make. An error gives a warning.
+platform_builds(App, Dir, Priv) ->
+    try
+        'Elixir.Mix.Project':in_project(
+          App, unicode:characters_to_binary(Dir), [],
+          fun(_Module) ->
+                  Config = 'Elixir.Mix.Project':config(),
+                  Compilers = proplists:get_value(compilers, Config, []),
+                  case proplists:get_value(make_precompiler, Config) of
+                      {_Type, Precompiler} when is_atom(Precompiler), Precompiler =/= nil,
+                                                is_list(Compilers) ->
+                          lists:member(elixir_make, Compilers) andalso
+                              current_builds(Config, Precompiler, Priv),
+                          ok;
+                      _ ->
+                          ok
+                  end
+          end)
+    catch
+        Class:Reason ->
+            beam_com_rustler:no_build(App, "the other platforms",
+                                      'Elixir.Exception':format(Class, Reason))
+    end.
+
+current_builds(Config, Precompiler, Priv) ->
+    Nif = list_to_binary(erlang:system_info(nif_version)),
+    case 'Elixir.ElixirMake.Artefact':current_target_url(Config, Precompiler, Nif) of
+        {ok, Target, NifToUse, _Url} ->
+            other_builds(Config, Precompiler, Target, NifToUse, Priv);
+        {error, R} ->
+            beam_com_rustler:no_build(proplists:get_value(app, Config), "the other platforms",
+                                      text(R))
+    end.
+
+%% A program of -o: the builds of the package for the other platforms
+%% (beam_com_rustler:other_targets/2), for the NIF version of the build of
+%% the current system (Target). Each one goes into
+%% Priv/beam_com-PLATFORM/: the files of a build of cc_precompiler have
+%% the same names on each platform. A build that the package does not
+%% have, or that fails, gives a warning: the program then cannot load the
+%% NIF on that platform.
+other_builds(Config, Precompiler, Target, Nif, Priv) ->
+    App = proplists:get_value(app, Config),
+    Urls = 'Elixir.ElixirMake.Artefact':available_target_urls(Config, Precompiler),
+    Targets = [T || {{T, V}, _} <- Urls, V =:= Nif],
+    [case T of
+         none ->
+             beam_com_rustler:no_build(App, Platform, "the package has no build for it");
+         _ ->
+             {_, Url} = lists:keyfind({T, Nif}, 1, Urls),
+             Dir = filename:join(Priv, beam_com_rustler:platform_dir(Platform)),
+             try artefact(Config, T, Nif, Url, Dir) of
+                 ok -> ok;
+                 {_, Text} -> beam_com_rustler:no_build(App, Platform, Text)
+             catch
+                 Class:Reason ->
+                     beam_com_rustler:no_build(App, Platform,
+                                               'Elixir.Exception':format(Class, Reason))
+             end
+     end || {Platform, T} <- beam_com_rustler:other_targets(
+                               lists:reverse(Targets), beam_com_rustler:target_platform(Target))],
+    ok.
+
+text(R) when is_binary(R) -> R;
+text(R) when is_list(R) -> unicode:characters_to_binary(R);
+text(R) -> 'Elixir.Kernel':inspect(R).
 
 %% Fun() with Dir as the current directory, as Mix.Project.in_project/4
 %% runs the mix.exs of a dependency: a mix.exs can read a file of its

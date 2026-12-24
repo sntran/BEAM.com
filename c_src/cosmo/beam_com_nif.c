@@ -59,6 +59,9 @@
 /* "cosmocc -MM" (the dependency files of ERTS) removes the macros of the
  * CPU, and tls.h then stops with #error. */
 #if defined(__x86_64__) || defined(__aarch64__)
+#include <libc/intrin/dll.h>
+#include <libc/runtime/syslib.internal.h>
+#include <libc/str/locale.internal.h>
 #include <libc/thread/posixthread.internal.h>
 #include <libc/thread/tls.h>
 #endif
@@ -122,6 +125,7 @@ typedef struct {
 #define BCN_STB_LOCAL 0
 #define BCN_STB_GLOBAL 1
 #define BCN_STB_WEAK 2
+#define BCN_STB_GNU_UNIQUE 10 /* GCC: one object in the process */
 #define BCN_STT_TLS 6
 
 /* The relocations of x86_64. */
@@ -273,8 +277,11 @@ static void (*bcn_missing)(const char *name);
  * these instructions to "mov xN, x28" (tls_morph), as cosmocc does in the
  * code of the program (fixupobj). tpidr_el0 equals x28 on Linux and on
  * the BSDs, but not on XNU. */
+/* 64 KiB: the thread-local data of duckdbex 0.7.2 (DuckDB) is 35,000 bytes.
+ * Each thread copies the area when it starts: 64 KiB of memory for each
+ * thread of the VM. */
 #ifndef BEAM_COM_NIF_TLS_SIZE
-#define BEAM_COM_NIF_TLS_SIZE 32768
+#define BEAM_COM_NIF_TLS_SIZE 65536
 #endif
 #define BCN_TLS_MARK 64
 #define BCN_TLS_ALIGN 64
@@ -381,6 +388,9 @@ __asm__(".text\n"
 struct bcn_global {
     const char *name;
     uintptr_t addr;
+    unsigned char type; /* a shared object: the type of the symbol (STT_*) */
+    size_t tls_mod;     /* a thread-local symbol of a shared object: the offset */
+    uint64_t tls_val;   /* of its module in beam_com_nif_tls, and its offset there */
 };
 
 struct bcn_module {
@@ -393,6 +403,8 @@ struct bcn_module {
     size_t nfdes;
     struct bcn_global *globals;
     size_t nglobals;
+    struct bcn_module **deps; /* a shared object: the libraries that it needs, */
+    size_t ndeps;             /* in the order of the search of a name */
 };
 
 /* The state of one load. */
@@ -1875,6 +1887,7 @@ static void free_module(struct bcn_module *m)
         munmap(m->data, m->data_size);
     free(m->globals);
     free(m->names);
+    free(m->deps);
     free(m);
 }
 
@@ -2250,6 +2263,18 @@ void bcn_range(struct bcn_module *m, uintptr_t *lo, uintptr_t *hi)
     *hi = (uintptr_t)m->data + m->data_size;
 }
 
+/* The functions of C that Cosmopolitan does not have. */
+#include "beam_com_nif_iso.c"
+
+/* The precompiled NIF libraries of Linux: bcn_load_so(). */
+/* BEAM_COM_NIF_DEBUG (below), also for beam_com_nif_so.c. */
+static int nif_debug;
+#include "beam_com_nif_so.c"
+
+/* The precompiled NIF libraries of macOS on Apple silicon:
+ * bcn_load_macho(). */
+#include "beam_com_nif_macho.c"
+
 #ifndef BEAM_COM_NIF_TEST
 /* ERTS: patches/otp/0003-wasm-nif.patch. load_nif/2 calls the hook
  * when the module has no static NIF. */
@@ -2275,7 +2300,9 @@ struct loaded {
     struct bcn_module *m;
 };
 static struct loaded *loaded_list;
-static pthread_mutex_t loaded_lock = PTHREAD_MUTEX_INITIALIZER;
+/* The lock of the loads: bcn_so_lock of beam_com_nif_so.c, which
+ * dlopen() of a library also takes. */
+#define loaded_lock bcn_so_lock
 
 static uint64_t fnv1a(const uint8_t *p, size_t n)
 {
@@ -2288,7 +2315,9 @@ static uint64_t fnv1a(const uint8_t *p, size_t n)
 /* The module of FILE, from the list or a new load. NULL and WHY when the
  * load fails. */
 static struct bcn_module *load_once(const char *file, const uint8_t *bytes, size_t n,
-                                    char *why, size_t whysize)
+                                    char *why, size_t whysize,
+                                    struct bcn_module *(*load)(const uint8_t *, size_t, bcn_lookup_fn,
+                                                               char *, size_t))
 {
     uint64_t h = fnv1a(bytes, n);
     struct loaded *l;
@@ -2300,7 +2329,11 @@ static struct bcn_module *load_once(const char *file, const uint8_t *bytes, size
             m = l->m;
             break;
         }
-    if (!m && (m = bcn_load(bytes, n, beam_com_nif_lookup, why, whysize))) {
+    /* The folder of the libraries that a shared object needs: the lock
+     * keeps it, and the list of these libraries, for one load at a time. */
+    if (!m && load == bcn_load_so)
+        bcn_so_origin(file);
+    if (!m && (m = load(bytes, n, beam_com_nif_lookup, why, whysize))) {
         l = malloc(sizeof(*l));
         if (l && (l->file = strdup(file))) {
             l->size = n;
@@ -2341,10 +2374,43 @@ static int read_whole(const char *path, uint8_t **bytes, size_t *size)
     return 1;
 }
 
-/* PATH.ARCH.o, else the loader of WebAssembly. The entry of a native
- * object is the function LIB_nif_init of a static NIF
- * (STATIC_ERLANG_NIF_LIBNAME, LIB: the name of the file), else
- * nif_init, else the one global function NAME_nif_init: Rustler loads
+/* The platform of the precompiled NIFs that this system loads: a
+ * program of beam.com -o has the build of each platform in a folder
+ * beam_com-PLATFORM beside the NIF (beam_com_rustler:platforms/1). The
+ * build of Linux for x86_64 loads on each system on x86_64, and the
+ * build of Linux for aarch64 on Linux and Windows. Apple silicon loads
+ * the dylib of macOS. beam_com_script:platform/0 gives the same name. */
+static const char *bcn_platform(void)
+{
+#ifdef __aarch64__
+    return IsXnuSilicon() ? "aarch64-darwin" : "aarch64-linux";
+#else
+    return "x86_64-linux";
+#endif
+}
+
+/* FILE: the build of this platform of the NIF PATH,
+ * DIR/beam_com-PLATFORM/NAME.so. 0 when the name is too long. */
+static int bcn_platform_file(const char *path, char *file, size_t size)
+{
+    const char *slash = strrchr(path, '/'), *back = strrchr(path, '\\');
+    int dir;
+    if (back && (!slash || back > slash))
+        slash = back;
+    dir = slash ? (int)(slash - path) + 1 : 0;
+    return snprintf(file, size, "%.*sbeam_com-%s/%s.so", dir, path, bcn_platform(),
+                    path + dir) < (int)size;
+}
+
+/* PATH.ARCH.o, else PATH.ARCH.so or PATH.so when it is a shared object of
+ * Linux for this CPU (beam_com_nif_so.c) or, on macOS on Apple silicon, a
+ * dylib of macOS for aarch64 (beam_com_nif_macho.c), else the loader of WebAssembly. The
+ * build of this platform in a program of -o (bcn_platform_file()) comes
+ * before PATH.so. A PATH.so of another system goes to the loader of
+ * WebAssembly. The entry of a native object is the function
+ * LIB_nif_init of a static NIF (STATIC_ERLANG_NIF_LIBNAME, LIB: the name
+ * of the file), else nif_init, else the one global function
+ * NAME_nif_init: Rustler loads
  * priv/native/libCRATE, and the object of the store has CRATE_nif_init.
  * The code of the object stays: its constructors ran. */
 static ErlNifEntry *native_open(const char *path, char *error, size_t size)
@@ -2355,21 +2421,71 @@ static ErlNifEntry *native_open(const char *path, char *error, size_t size)
     uint8_t *bytes = NULL;
     size_t n = 0;
     void *fn;
-    int r;
+    int i, r, kind = 0; /* 0: object, 1: shared object, 2: dylib */
 
     error[0] = '\0';
     if ((native && !strcmp(native, "0")) ||
         snprintf(file, sizeof(file), "%s%s", path, bcn_suffix()) >= (int)sizeof(file))
         goto next;
     r = read_whole(file, &bytes, &n);
+    /* PATH.ARCH.so (the C compiler of beam.com, beam_com_cc.erl), then the
+     * build of this platform in a program of -o, then PATH.so. */
+    for (i = 0; r == 0 && i < 3; i++) {
+        if (i == 0   ? snprintf(file, sizeof(file), "%s%.*sso", path, (int)strlen(bcn_suffix()) - 1,
+                                bcn_suffix()) >= (int)sizeof(file)
+            : i == 1 ? !bcn_platform_file(path, file, sizeof(file))
+                     : snprintf(file, sizeof(file), "%s.so", path) >= (int)sizeof(file))
+            continue;
+        r = read_whole(file, &bytes, &n);
+        if (r > 0) {
+            kind = bcn_is_so(bytes, n) ? 1 : bcm_is_macho(bytes, n) ? 2 : 0;
+            if (!kind) {
+                free(bytes);
+                r = 0;
+            }
+        }
+    }
     if (r == 0)
         goto next;
     if (r < 0) {
         snprintf(error, size, "%.300s: %s", file, strerror(errno));
         return NULL;
     }
-    m = load_once(file, bytes, n, why, sizeof(why));
+    /* A dylib that names a framework of macOS, libc++ or a library of its
+     * package: dyld loads it (bcm_dyld_open() of beam_com_nif_macho.c). */
+    if (kind == 2 && bcm_dyld_wanted(bytes, n)) {
+        free(bytes);
+        pthread_mutex_lock(&loaded_lock);
+        fn = bcm_dyld_open(file, path, why, sizeof(why));
+        pthread_mutex_unlock(&loaded_lock);
+        if (!fn) {
+            snprintf(error, size, "%.300s: %s", file, why);
+            return NULL;
+        }
+        if (nif_debug)
+            fprintf(stderr, "nif_dyld: %s\n", file);
+        return ((ErlNifEntry * (*)(void)) fn)();
+    }
+    m = load_once(file, bytes, n, why, sizeof(why),
+                  kind == 2 ? bcn_load_macho : kind ? bcn_load_so : bcn_load);
     free(bytes);
+    /* A dylib that the loader refused, for example for a name of libSystem
+     * that the table does not have: dyld loads it on Apple silicon. The
+     * loader binds the imports before it runs the initializers, so a
+     * refused dylib ran no code. */
+    if (!m && kind == 2 && bcm_dyld_fallback()) {
+        char why2[512];
+        pthread_mutex_lock(&loaded_lock);
+        fn = bcm_dyld_open(file, path, why2, sizeof(why2));
+        pthread_mutex_unlock(&loaded_lock);
+        if (!fn) {
+            snprintf(error, size, "%.300s: %s; dyld: %s", file, why, why2);
+            return NULL;
+        }
+        if (nif_debug)
+            fprintf(stderr, "nif_dyld: %s (%s)\n", file, why);
+        return ((ErlNifEntry * (*)(void)) fn)();
+    }
     if (!m) {
         snprintf(error, size, "%.300s: %s", file, why);
         return NULL;
@@ -2385,6 +2501,8 @@ static ErlNifEntry *native_open(const char *path, char *error, size_t size)
     }
     if (nif_debug)
         fprintf(stderr, "nif_native: %s\n", file);
+    if (kind == 1)
+        return (ErlNifEntry *)bcn_so_nif_entry(fn, error, size);
     return ((ErlNifEntry * (*)(void)) fn)();
 next:
     return wasm_open ? wasm_open(path, error, size) : NULL;

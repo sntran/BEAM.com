@@ -1,11 +1,11 @@
-// The reader of a native app.com (priv/wasm_host/worker/app-com.js):
+// The reader of a native app.com (priv/wasm_host/worker/app.com.js):
 // "node --test tests/host". The zip files of these tests come from
 // zip.mjs, with the layout that beam.com writes: native code first, then
 // the entries, and the edge part (.wasm/) at the end.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
-import { appFiles, appRelease, appStatics, bytesReader, crc32, zipEntries } from '../../priv/wasm_host/worker/app-com.js';
+import { appFiles, appRelease, appStatics, bytesReader, crc32, native, zipEntries } from '../../priv/wasm_host/worker/app.com.js';
 import { zip } from './zip.mjs';
 
 const enc = new TextEncoder();
@@ -63,6 +63,32 @@ test('the release of an app.com: lib/ and releases/, with the edge part in its p
     assert.deepEqual([...get(p).subarray(0, 3)], [0x1f, 0x8b, 8]);
     assert.equal(dec.decode(gunzipSync(get(p))), BEAM);
   }
+});
+
+// The runtime runs no code of a CPU: the release has no native file of a
+// priv directory (native_file/1 of beam_com_wasm has the same rule).
+test('the release has no native file of a priv directory, and keeps the .wasm file', async () => {
+  const { read, size } = bytesReader(await zip([
+    { name: 'lib/n-1.0/ebin/n.beam', data: BEAM, method: 8 },
+    { name: 'lib/n-1.0/priv/n.wasm', data: 'wasm' },
+    { name: 'lib/n-1.0/priv/n.so', data: 'elf' },
+    { name: 'lib/n-1.0/priv/n.x86_64.aot', data: 'aot' },
+    { name: 'lib/n-1.0/priv/n.aarch64.o', data: 'object' },
+    { name: 'lib/n-1.0/priv/lib/libvips.so.42', data: 'elf' },
+    { name: 'lib/n-1.0/priv/beam_com-aarch64-darwin/n.so', data: 'macho' },
+    { name: 'lib/n-1.0/priv/beam_com-aarch64-linux/lib/data.txt', data: 'a build' },
+    { name: '.wasm/.release.json', data: JSON.stringify(META), method: 8 },
+  ]));
+  const files = unpack(await appRelease(read, size, { runtime: 'aa11' }));
+  assert.deepEqual(files.map(([p]) => p).sort(), ['.release.json', 'lib/n-1.0/ebin/n.beam', 'lib/n-1.0/priv/n.wasm']);
+});
+
+test('native: the files of a priv directory for a CPU', () => {
+  for (const name of ['lib/v-1/priv/vix.so', 'lib/v-1/priv/l/libvips-cpp.so.8.18.7', 'lib/v-1/priv/x.dylib',
+    'lib/v-1/priv/native/w.dll', 'lib/p-1/priv/p.x86_64.o', 'lib/p-1/priv/p.aarch64.aot',
+    'lib/v-1/priv/beam_com-x86_64-linux/data.txt']) assert.equal(native(name), true, name);
+  for (const name of ['lib/v-1/priv/vix.wasm', 'lib/v-1/ebin/vix.beam', 'lib/v-1/priv/beam_com-x86_64-linux',
+    'lib/v-1/priv/libso.txt', 'lib/v-1/x.so', 'releases/1/x.so', 'lib/a-1/priv/static/app.js']) assert.equal(native(name), false, name);
 });
 
 test('three reads: the end of the file, the central directory, the span of the release', async () => {

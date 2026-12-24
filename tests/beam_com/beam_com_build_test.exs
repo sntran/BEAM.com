@@ -16,6 +16,7 @@ defmodule BeamComBuildTest do
   import Bitwise
   import ExUnit.CaptureIO
 
+  alias BeamCom.ArtefactFixture
   alias BeamCom.HexFixture
 
   # The tests compile and load these modules while they run.
@@ -97,7 +98,7 @@ defmodule BeamComBuildTest do
 
     test "keep_test" do
       base = %{kernel: %{vsn: ~c"11.0.4"}, ssl: %{vsn: ~c"11.7.7"}}
-      keep = :beam_com_build.keep([:kernel, :ssl], base)
+      keep = :beam_com_build.keep([:kernel, :ssl], base, false)
 
       yes = [
         ~c"lib/",
@@ -123,11 +124,71 @@ defmodule BeamComBuildTest do
         ~c"releases/start_erl.data",
         ~c".args",
         ~c".allow",
-        ~c".programs"
+        ~c".programs",
+        ~c"nif/",
+        ~c"nif/x86_64/libstdc++.so.6"
       ]
 
       for n <- yes, do: assert(keep.(n), "#{n}")
       for n <- no, do: refute(keep.(n), "#{n}")
+
+      # A program with a NIF of C++ keeps the libraries of nif/.
+      keep = :beam_com_build.keep([:kernel], base, true)
+      assert keep.(~c"nif/")
+      assert keep.(~c"nif/aarch64/libstdc++.so.6")
+      assert keep.(~c"nif/macos/libbeam_com_enif.dylib")
+      refute keep.(~c"releases/")
+
+      # A program with a dylib of macOS keeps only the helper dylib of dyld.
+      keep = :beam_com_build.keep([:kernel], base, :macos)
+      assert keep.(~c"nif/")
+      assert keep.(~c"nif/macos/")
+      assert keep.(~c"nif/macos/libbeam_com_enif.dylib")
+      refute keep.(~c"nif/x86_64/libstdc++.so.6")
+      refute keep.(~c"nif/aarch64/")
+    end
+
+    # A shared object of Linux that needs libstdc++.so.6, with no copy in
+    # its folder, needs the libraries of nif/ of the zip of beam.com.
+    test "nif_libs_test" do
+      cxx = <<0x7F, "ELF", 0::64, "libstdc++.so.6", 0>>
+      c = <<0x7F, "ELF", 0::64, "libc.so.6", 0>>
+      nif_libs = &:beam_com_build.nif_libs/1
+
+      assert true == nif_libs.([{~c"lib/a-1/priv/a.so", cxx}])
+      assert true == nif_libs.([{~c"lib/a-1/priv/native/liba.so.1", [cxx]}])
+
+      assert true ==
+               nif_libs.([{~c"lib/a-1/priv/a.so", cxx}, {~c"lib/b-1/priv/libstdc++.so.6", c}])
+
+      refute nif_libs.([])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", c}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.dylib", cxx}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so.txt", cxx}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", "libstdc++.so.6"}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", cxx}, {~c"lib/a-1/priv/libstdc++.so.6", c}])
+      refute nif_libs.([{~c"lib/a-1/priv/libstdc++.so.6", cxx}])
+      refute nif_libs.([{:other, cxx}])
+    end
+
+    # A dylib of macOS for arm64 (MH_MAGIC_64, CPU_TYPE_ARM64, MH_DYLIB)
+    # needs the helper dylib of dyld, nif/macos/ of the zip of beam.com.
+    test "nif_libs_test: a dylib of macOS" do
+      dylib = fn cpu, type ->
+        <<0xFEEDFACF::32-little, cpu::32-little, 0::32, type::32-little, 0::64>>
+      end
+
+      arm64 = dylib.(0x0100000C, 6)
+      nif_libs = &:beam_com_build.nif_libs/1
+      cxx = <<0x7F, "ELF", 0::64, "libstdc++.so.6", 0>>
+
+      assert :macos == nif_libs.([{~c"lib/vix-1/priv/vix.so", arm64}])
+      assert :macos == nif_libs.([{~c"lib/vix-1/priv/lib/libvips.dylib", [arm64]}])
+      assert true == nif_libs.([{~c"lib/vix-1/priv/vix.so", arm64}, {~c"lib/a-1/priv/a.so", cxx}])
+      # x86_64, a bundle, and a file that is too short.
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", dylib.(0x01000007, 6)}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", dylib.(0x0100000C, 8)}])
+      refute nif_libs.([{~c"lib/a-1/priv/a.so", binary_part(arm64, 0, 12)}])
     end
 
     # The names of the programs of the applications: their priv files with
@@ -196,8 +257,181 @@ defmodule BeamComBuildTest do
                 {:apply, {:application, :start_boot, [:app, :permanent]}}
               ]} == :erlang.binary_to_term(data)
 
-      assert {:error, ~c"--extract-priv: ~ts has no beam_com_script", _} =
+      assert {:error, ~c"~ts: ~ts has no beam_com_script", [~c"--extract-priv", _]} =
                catch_throw(:beam_com_build.boot_extract(files, [], ~c"1.0", x, %{}))
+    end
+
+    # --env: beam_com_script:env/1 after the start of stdlib, or before the
+    # config providers of Elixir. The boot loads beam_com_script when it
+    # does not load it already.
+    test "boot_env_test" do
+      stdlib = {:apply, {:application, :start_boot, [:stdlib, :permanent]}}
+      app = {:apply, {:application, :start_boot, [:app, :permanent]}}
+      env = [{~c"A", ~c"1"}]
+      set = {:apply, {:beam_com_script, :env, [env]}}
+      ebin = ~c"$ROOT/lib/beam_com_script-0.2.0/ebin"
+      boot = fn cmds -> :erlang.term_to_binary({:script, {~c"r", ~c"1"}, cmds}) end
+
+      cmds = fn data ->
+        {:script, {~c"r", ~c"1"}, c} = :erlang.binary_to_term(data)
+        c
+      end
+
+      plain = [{:primLoad, [:code]}, {:progress, :modules_loaded}, stdlib, app]
+
+      assert [
+               {:primLoad, [:code]},
+               {:path, [ebin]},
+               {:primLoad, [:beam_com_script]},
+               {:progress, :modules_loaded},
+               stdlib,
+               set,
+               app
+             ] == cmds.(:beam_com_build.boot_env(boot.(plain), env, ebin))
+
+      # beam_com_script in the boot already, or no path: no second load.
+      loaded = [{:primLoad, [:code, :beam_com_script]}, {:progress, :modules_loaded}, stdlib]
+      assert loaded ++ [set] == cmds.(:beam_com_build.boot_env(boot.(loaded), env, ebin))
+
+      assert (plain -- [app]) ++ [set] ==
+               cmds.(:beam_com_build.boot_env(boot.(plain -- [app]), env, :none))
+
+      provider = {:apply, {:"Elixir.Config.Provider", :boot, []}}
+      elixir = [{:progress, :modules_loaded}, stdlib, provider, app]
+
+      assert [{:progress, :modules_loaded}, stdlib, set, provider, app] ==
+               cmds.(:beam_com_build.boot_env(boot.(elixir), env, :none))
+    end
+
+    test "release_boot_env_test" do
+      boot = ~c"releases/1.0/start.boot"
+      stdlib = {:apply, {:application, :start_boot, [:stdlib, :permanent]}}
+
+      data =
+        :erlang.term_to_binary(
+          {:script, {~c"r", ~c"1.0"}, [{:progress, :modules_loaded}, stdlib]}
+        )
+
+      files = [{boot, data}, {~c"x", "x"}]
+      base = %{beam_com_script: %{vsn: ~c"0.2.0"}}
+      env = [{~c"A", ~c"1"}]
+
+      assert {files, [~c"a"]} ==
+               :beam_com_build.release_boot_env(files, [~c"a"], ~c"1.0", [], base)
+
+      assert {[{^boot, new}, {~c"x", "x"}], [^boot, ~c"z"]} =
+               :beam_com_build.release_boot_env(files, [~c"z"], ~c"1.0", env, base)
+
+      assert new ==
+               :beam_com_build.boot_env(data, env, ~c"$ROOT/lib/beam_com_script-0.2.0/ebin")
+
+      assert {:error, ~c"~ts: ~ts has no beam_com_script", [~c"--env", _]} =
+               catch_throw(:beam_com_build.release_boot_env(files, [], ~c"1.0", env, %{}))
+    end
+
+    test "project_boot_env_test" do
+      stdlib = {:apply, {:application, :start_boot, [:stdlib, :permanent]}}
+      data = :erlang.term_to_binary({:script, {~c"p", ~c"1"}, [stdlib]})
+      release = [{~c"releases/1/start.boot", data}, {~c"releases/1/vm.args", "-noshell\n"}]
+      env = [{~c"A", ~c"1"}]
+      assert {release, []} == :beam_com_build.project_boot_env(release, [])
+
+      assert {[{~c"releases/1/start.boot", new}, {~c"releases/1/vm.args", "-noshell\n"}],
+              [{~c"releases/1/start.boot", ^data}]} =
+               :beam_com_build.project_boot_env(release, env)
+
+      assert new == :beam_com_build.boot_env(data, env, :none)
+    end
+
+    # The lines of an env file, as the dotenv files of Deno.
+    test "env_lines_test" do
+      text =
+        <<0xEF, 0xBB, 0xBF>> <>
+          "# a comment\r\nexport A=1\r\n  B = two words  # a comment\nC='$HOME # x'\n" <>
+          ~S(D="a\tb\n\"q\" \$X \\ \z" # c) <> "\nE=\nF=x#y\nG = é\nA=2\n\n"
+
+      assert [
+               {~c"A", ~c"1"},
+               {~c"B", ~c"two words"},
+               {~c"C", ~c"$HOME # x"},
+               {~c"D", ~c"a\tb\n\"q\" $X \\ \\z"},
+               {~c"E", ~c""},
+               {~c"F", ~c"x#y"},
+               {~c"G", ~c"é"},
+               {~c"A", ~c"2"}
+             ] == :beam_com_build.env_lines(~c"f.env", text)
+
+      for {line, text} <- [
+            {"A='x", ~c"no closing quote"},
+            {"A=\"x", ~c"no closing quote"},
+            {"A='x' y", ~c"text after the closing quote"},
+            {"A=\"x\" y", ~c"text after the closing quote"},
+            {"A=$B", ~c"beam.com does not replace $NAME: put this value in single quotes"},
+            {"A=\"${B}\"", ~c"beam.com does not replace $NAME: put this value in single quotes"}
+          ] do
+        assert {:error, ~c"~ts:~b: ~ts", [~c"f.env", 2, text]} ==
+                 catch_throw(:beam_com_build.env_lines(~c"f.env", "X=1\n" <> line)),
+               line
+      end
+
+      assert {:error, ~c"~ts:~b: not NAME=VALUE", [~c"f.env", 1]} ==
+               catch_throw(:beam_com_build.env_lines(~c"f.env", "A"))
+
+      assert {:error, ~c"~ts: ~ts is not a name of letters, digits and _", [~c"f.env:1", ~c"A-B"]} ==
+               catch_throw(:beam_com_build.env_lines(~c"f.env", "A-B=1"))
+
+      assert {:error, ~c"--env-file ~ts: not UTF-8 text", [~c"f.env"]} ==
+               catch_throw(:beam_com_build.env_lines(~c"f.env", <<"A=", 0xFF>>))
+    end
+
+    # In one file the first line of a name wins, a later file wins, and
+    # --env wins over the files (the last one of a name).
+    test "build_env/1", %{tmp_dir: tmp} do
+      File.write!("a.env", "A=a1\nB=b1\nA=a2\n")
+      File.write!("b.env", "B=b2\nC=c2\n")
+
+      opts = %{
+        env_files: [~c"a.env", ~c"b.env"],
+        env: [{~c"C", ~c"c3"}, {~c"D", ~c"d"}, {~c"D", ~c"d2"}]
+      }
+
+      assert [{~c"A", ~c"a1"}, {~c"B", ~c"b2"}, {~c"C", ~c"c3"}, {~c"D", ~c"d2"}] ==
+               :beam_com_build.build_env(opts)
+
+      assert [] == :beam_com_build.build_env(%{})
+      assert [{~c"X", ~c"1"}] == :beam_com_build.build_env(%{build_env: [{~c"X", ~c"1"}]})
+
+      # --env-file with no file: .env of the directory, or of a parent.
+      File.write!(".env", "E=1\n")
+      File.mkdir_p!("sub")
+
+      File.cd!("sub", fn ->
+        assert [{~c"E", ~c"1"}] == :beam_com_build.build_env(%{env_files: [:default]})
+      end)
+
+      File.cd!("/", fn ->
+        assert {:error, ~c"--env-file: no .env in ~ts or in a parent directory", [~c"/"]} ==
+                 catch_throw(:beam_com_build.build_env(%{env_files: [:default]}))
+      end)
+
+      assert {:error, ~c"--env-file ~ts: ~ts", [~c"none.env", ~c"no such file or directory"]} ==
+               catch_throw(:beam_com_build.build_env(%{env_files: [~c"none.env"]}))
+
+      for {name, text} <- [
+            {~c"1A", ~c"~ts: ~ts is not a name of letters, digits and _"},
+            {~c"erl_x", ~c"~ts: ~ts is a variable of the runtime: set it where the program runs"},
+            {~c"BEAM_X",
+             ~c"~ts: ~ts is a variable of the runtime: set it where the program runs"},
+            {~c"Release_root",
+             ~c"~ts: ~ts is a variable of the runtime: set it where the program runs"},
+            {~c"PROGNAME",
+             ~c"~ts: ~ts is a variable of the runtime: set it where the program runs"}
+          ] do
+        assert {:error, text, [~c"--env", name]} ==
+                 catch_throw(:beam_com_build.build_env(%{env: [{name, ~c"1"}]}))
+      end
+
+      _ = tmp
     end
 
     # The path of the running beam.com, else an error (a plain OTP).
@@ -247,6 +481,53 @@ defmodule BeamComBuildTest do
         {:ok, [[exe]]} -> assert exe == :beam_com_build.executable()
         :error -> assert {:error, _, _} = catch_throw(:beam_com_build.executable())
       end
+    end
+  end
+
+  # The packages with no NIF after a failed download: a run does not keep
+  # that build in the cache (beam_com:keep/3).
+  describe "missing_nifs_test_" do
+    setup do
+      project = Mix.Project.get()
+      file = Mix.Project.project_file()
+      env = Mix.env()
+
+      on_exit(fn ->
+        Mix.env(env)
+        if project && Mix.Project.get() != project, do: Mix.Project.push(project, file)
+        :persistent_term.erase({:beam_com_build, :missing_nifs})
+      end)
+    end
+
+    defp elixir_make(name, dir, result) do
+      ArtefactFixture.load(result)
+      pkg = ArtefactFixture.package(:filename.join(dir, Atom.to_charlist(name)), name)
+      priv = :filename.join(pkg, ~c"priv")
+
+      capture_io(:stderr, fn ->
+        assert :ok == :beam_com_build.elixir_make(name, pkg, priv, %{dep: true})
+      end)
+    end
+
+    test "a failed download, and a file that is not there", %{dir: dir} do
+      timeout = ArtefactFixture.failed(ArtefactFixture.status(504, ~c"Gateway Time-out"))
+      none = ArtefactFixture.failed(ArtefactFixture.status(404, ~c"Not Found"))
+
+      assert [] == :beam_com_build.missing_nifs()
+      assert "" == elixir_make(:nif_a, dir, {:ok, "a library"})
+
+      assert elixir_make(:nif_b, dir, none) =~
+               "warning: nif_b: no precompiled NIF: couldn't fetch"
+
+      assert [] == :beam_com_build.missing_nifs()
+
+      assert elixir_make(:nif_c, dir, timeout) =~ "warning: nif_c: no precompiled NIF: couldn't"
+      elixir_make(:nif_d, dir, timeout)
+      assert [:nif_c, :nif_d] == :beam_com_build.missing_nifs()
+
+      # The next build starts with none.
+      catch_throw(:beam_com_build.run(%{input: ~c"no.erl", apps: []}))
+      assert [] == :beam_com_build.missing_nifs()
     end
   end
 
@@ -1172,7 +1453,7 @@ defmodule BeamComBuildTest do
 
       assert meta["runtime"] ==
                :beam_com_wasm.runtime_id([
-                 {~c"app-com.js", "the reader"},
+                 {~c"app.com.js", "the reader"},
                  {~c"beam.mjs", "the loader"},
                  {~c"beam.wasm", "the runtime"},
                  {~c"worker.js", "the worker"}
@@ -1288,39 +1569,6 @@ defmodule BeamComBuildTest do
                run.(%{allow: %{}})
     end
 
-    # --page: OUTPUT is a site, with OUTPUT/app.com (beam_com_wasm:write_site/5).
-    @tag timeout: 120_000
-    test "run/1 with --page: a site with app.com", %{dir: dir} do
-      {root, exe} = edge_prepare(dir)
-      page_prepare(root)
-      site = :filename.join(dir, ~c"site")
-      f = write(dir, ~c"hasher.erl", ~c"-module(hasher).\n-export([main/1]).\nmain(_) -> ok.\n")
-      run = %{input: f, apps: [], output: site ++ ~c"/", root: root, exe: exe, page: true}
-      :ok = silent(fn -> :beam_com_build.run(run) end)
-      {:ok, bin} = :file.read_file(:filename.join(site, ~c"app.com"))
-      assert Enum.any?(:beam_com_zip.entries(bin), &:lists.prefix(~c".wasm/", &1))
-      {:ok, index} = :file.read_file(:filename.join(site, ~c"index.html"))
-      assert index =~ "start({ app: './app.com' })"
-      assert :filelib.is_regular(:filename.join(site, ~c".nojekyll"))
-    end
-
-    test "run/1 with --page and another option" do
-      run = fn opts ->
-        catch_throw(
-          :beam_com_build.run(Map.merge(%{input: ~c"x.erl", apps: [], page: true}, opts))
-        )
-      end
-
-      assert {:error, ~c"--page writes a site with a native app.com, not with --target wasm32",
-              []} ==
-               run.(%{output: ~c"site", target: ~c"wasm32-unknown-emscripten"})
-
-      assert {:error, ~c"--page needs the edge part of app.com: not with --no-edge", []} ==
-               run.(%{output: ~c"site", edge: false})
-
-      assert {:error, ~c"--page needs -o DIR, the directory of the site", []} == run.(%{})
-    end
-
     # BEAM_COM_BASE: the file that the build copies, with the zip of this
     # beam.com (here: exe of the test, with the init argument beam_com_exe).
     test "base/1: BEAM_COM_BASE", %{dir: dir} do
@@ -1344,40 +1592,6 @@ defmodule BeamComBuildTest do
       after
         System.delete_env("BEAM_COM_BASE")
       end
-    end
-
-    # The edge part did not build (here: no runtime): no site.
-    @tag timeout: 120_000
-    test "run/1 with --page and no edge part", %{dir: dir} do
-      {root, exe} = edge_prepare(dir)
-
-      :ok =
-        :file.del_dir_r(
-          :filename.join([root, ~c"lib", ~c"wasm_host-0.1.0", ~c"priv", ~c"runtime"])
-        )
-
-      f = write(dir, ~c"hasher.erl", ~c"-module(hasher).\n-export([main/1]).\nmain(_) -> ok.\n")
-
-      run = %{
-        input: f,
-        apps: [],
-        output: :filename.join(dir, ~c"site"),
-        root: root,
-        exe: exe,
-        page: true
-      }
-
-      assert {:error, ~c"--page: app.com has no edge part, so it cannot run in a web page", []} ==
-               silent(fn -> catch_throw(:beam_com_build.run(run)) end)
-    end
-
-    test "run/1 with --page and a file as OUTPUT", %{dir: dir} do
-      file = write(dir, ~c"site", "a file")
-
-      assert {:error, ~c"~ts: a file; --page writes a directory", [file]} ==
-               catch_throw(
-                 :beam_com_build.run(%{input: ~c"x.erl", apps: [], page: true, output: file})
-               )
     end
 
     # wasm_host with no runtime (no beam.wasm in the zip, the cache or
@@ -1594,6 +1808,42 @@ defmodule BeamComBuildTest do
                catch_throw(
                  silent(fn -> :beam_com_build.run(Map.put(opts, :extract_priv, [:kernel])) end)
                )
+    end
+
+    # --env: the native boot script sets the variables with
+    # beam_com_script; the edge part gets the boot as it is, and the
+    # variables in .release.json.
+    @tag timeout: 120_000
+    test "run/1 with a release and --env", %{dir: dir} do
+      {root, exe} = edge_prepare(dir)
+      rel = mix_release(dir, [{:kernel, app_vsn(:kernel)}, {:stdlib, app_vsn(:stdlib)}])
+      out = :filename.join(dir, ~c"myrel.com")
+
+      opts = %{
+        input: rel,
+        apps: [],
+        output: out,
+        root: root,
+        exe: exe,
+        env: [{~c"GREETING", ~c"héllo"}]
+      }
+
+      :ok = silent(fn -> :beam_com_build.run(opts) end)
+      {:ok, bin} = :file.read_file(out)
+      {:ok, files} = :zip.unzip(bin, [:memory])
+
+      applies = fn name ->
+        {:script, _, cmds} = :erlang.binary_to_term(:proplists.get_value(name, files))
+        for {:apply, {:beam_com_script, _, _}} = c <- cmds, do: c
+      end
+
+      assert [{:apply, {:beam_com_script, :env, [[{~c"GREETING", ~c"héllo"}]]}}] ==
+               applies.(~c"releases/1.0.0/start.boot")
+
+      assert [] == applies.(~c".wasm/releases/1.0.0/start.boot")
+      assert ~c"lib/beam_com_script-0.1.0/ebin/beam_com_script.app" in :beam_com_zip.entries(bin)
+      meta = :json.decode(:proplists.get_value(~c".wasm/.release.json", files))
+      assert %{"GREETING" => "héllo"} == meta["env"]
     end
 
     test "run/1 with a release that names an application that is nowhere", %{dir: dir} do
@@ -2070,6 +2320,111 @@ defmodule BeamComBuildTest do
                :beam_com_build.hash([{~c"b", "2"}, {~c"a", "1"}])
     end
 
+    # A program of -o has the builds of each platform of a precompiled
+    # NIF, in folders beam_com-PLATFORM: the program copies such a priv
+    # directory at its start, also with no executable file.
+    test "the priv directories with the builds of each platform" do
+      p = [{~c"native/libn.so", "x"}, {~c"native/beam_com-aarch64-darwin/libn.so", "y"}]
+      app = %{name: :a, vsn: ~c"1.0", priv: p, priv_exec: []}
+      assert [{:a, ~c"1.0", :beam_com_build.hash(p), []}] == :beam_com_build.extract(app, [], [])
+      assert :beam_com_build.platform_file(~c"beam_com-x86_64-linux/vix.so")
+      refute :beam_com_build.platform_file(~c"native/libn.so")
+      refute :beam_com_build.platform_file(~c"beam_com-x86_64-linux")
+
+      files = [
+        {~c"lib/vix-0.44.0/priv/beam_com-aarch64-linux/vix.so", "1"},
+        {~c"lib/vix-0.44.0/priv/vix.so", "2"},
+        {~c"lib/ex_pdfium-0.7.0/priv/native/beam_com-aarch64-darwin/libpdfium.so", "3"},
+        {~c"lib/other-1.0/priv/data.txt", "4"},
+        {~c"lib/other-1.0/ebin/beam_com-x/other.beam", "5"},
+        {~c"releases/1.0/start.boot", "6"}
+      ]
+
+      assert [:ex_pdfium, :vix] == :beam_com_build.platform_apps(files)
+    end
+
+    # The run of a project has only the build of the computer. On Apple
+    # silicon, dyld loads only a real file.
+    test "platform_apps/1: a dylib of macOS in the priv directory of a release" do
+      macho = fn type -> <<0xFEEDFACF::32-little, 0::64, type::32-little, 0::64>> end
+
+      files = [
+        {~c"lib/dylib-1.0.0/priv/native/a.so", macho.(6)},
+        {~c"lib/bundle-1.0.0/priv/b.dylib", [macho.(8), "x"]},
+        {~c"lib/program-1.0.0/priv/c.so", macho.(2)},
+        {~c"lib/tool-1.0.0/priv/bin/dylib", macho.(6)},
+        {~c"lib/elf-1.0.0/priv/d.so", "\x7FELF" <> <<0::200>>},
+        {~c"lib/empty-1.0.0/priv/e.so", ""},
+        {~c"lib/ebin-1.0.0/ebin/f.so", macho.(6)}
+      ]
+
+      assert [:bundle, :dylib] == :beam_com_build.platform_apps(files)
+    end
+
+    # extra_applications: [:logger, inets: :optional] (Elixir 1.15), as in
+    # tokenizers and explorer.
+    test "the optional applications of mix.exs" do
+      assert {[:logger, :inets, :ssl], [:inets]} ==
+               :beam_com_build.app_names([:logger, {:inets, :optional}, {:ssl, :required}])
+
+      props = [applications: [:kernel, :inets, :absent], optional_applications: [:inets, :absent]]
+      base = %{kernel: %{}, inets: %{}}
+      assert [:kernel, :inets] == :beam_com_build.deps(props, base)
+
+      assert [:kernel, :inets, :absent] ==
+               :beam_com_build.deps(props, Map.put(base, :absent, %{}))
+    end
+
+    # The priv directory of the source while the package compiles (the
+    # templates of the mix task rustler.new of rustler).
+    @tag :tmp_dir
+    test "copy_priv/2: the files of priv, with their modes", %{tmp_dir: tmp} do
+      from = Path.join(tmp, "priv")
+      File.mkdir_p!(Path.join(from, "templates/basic"))
+      File.write!(Path.join(from, "templates/basic/README.md"), "readme")
+      File.write!(Path.join(from, "run.sh"), "#!/bin/sh\n")
+      File.chmod!(Path.join(from, "run.sh"), 0o755)
+      to = Path.join(tmp, "app/priv")
+      assert :ok == :beam_com_build.copy_priv(String.to_charlist(from), String.to_charlist(to))
+      assert "readme" == File.read!(Path.join(to, "templates/basic/README.md"))
+
+      case :os.type() do
+        {:win32, _} -> :ok
+        _ -> assert 0o755 == Bitwise.band(File.stat!(Path.join(to, "run.sh")).mode, 0o777)
+      end
+
+      assert :ok ==
+               :beam_com_build.copy_priv(
+                 String.to_charlist(Path.join(tmp, "none")),
+                 String.to_charlist(to)
+               )
+    end
+
+    test "the precompiled NIFs of a build" do
+      assert :all == :beam_com_build.nif_platforms(%{})
+      assert :host == :beam_com_build.nif_platforms(%{nif_platforms: :host})
+      assert :host == :beam_com_build.nif_platforms(%{target: ~c"wasm32-unknown-emscripten"})
+    end
+
+    test "the C code for the edge", %{tmp_dir: tmp} do
+      root = String.to_charlist(tmp)
+      edge = fn opts -> :beam_com_build.nif_edge(Map.put(opts, :root, root)) end
+      assert :wanted == edge.(%{target: ~c"wasm32-unknown-emscripten"})
+      assert :wanted == edge.(%{edge_only: true})
+      # No runtime in the zip.
+      assert :none == edge.(%{})
+
+      for f <- ~w(worker/worker.js worker/app.com.js runtime/beam.mjs runtime/beam.wasm) do
+        path = Path.join([tmp, "lib/wasm_host-1/priv", f])
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, "")
+      end
+
+      assert :optional == edge.(%{})
+      assert :none == edge.(%{edge: false})
+      assert :none == edge.(%{nif_platforms: :host})
+    end
+
     test "sys.config for beam_com_script" do
       x = [{:a, ~c"1.0", ~c"0123456789abcdef", [~c"run.sh"]}]
 
@@ -2457,7 +2812,7 @@ defmodule BeamComBuildTest do
   end
 
   # The fake root of prepare/1 with wasm_host: its application (wasm_tcp,
-  # with debug information), worker.js, app-com.js, and a runtime ("the
+  # with debug information), worker.js, app.com.js, and a runtime ("the
   # runtime" in beam.wasm). The fake executable has the new application too.
   defp edge_prepare(dir) do
     {root, _} = prepare(dir)
@@ -2477,46 +2832,10 @@ defmodule BeamComBuildTest do
 
     write(:filename.join(host, ~c"ebin"), ~c"wasm_tcp.beam", beam)
     write(:filename.join([host, ~c"priv", ~c"worker"]), ~c"worker.js", "the worker")
-    write(:filename.join([host, ~c"priv", ~c"worker"]), ~c"app-com.js", "the reader")
+    write(:filename.join([host, ~c"priv", ~c"worker"]), ~c"app.com.js", "the reader")
     write(:filename.join([host, ~c"priv", ~c"runtime"]), ~c"beam.wasm", "the runtime")
     write(:filename.join([host, ~c"priv", ~c"runtime"]), ~c"beam.mjs", "the loader")
     {root, fake_exe(dir, root)}
-  end
-
-  # The files of wasm_host that a site of --page needs: the Workers, the
-  # hosts and the page.
-  defp page_prepare(root) do
-    priv = :filename.join([root, ~c"lib", ~c"wasm_host-0.1.0", ~c"priv"])
-
-    worker_js = """
-    import net from 'node:net';
-    import createBeam from './beam.mjs';
-    import wasm from './beam.wasm';
-    const release = (await import('./release.bin')).default;
-    const snapshot = await import('./snapshot.bin');
-    const nifs = (await import('./nifs.js')).default;
-    """
-
-    index =
-      "<script type=\"module\">\n  import { start } from './main.js';\n  start();\n</script>\n"
-
-    for {d, f, data} <- [
-          {~c"worker", ~c"worker.js", worker_js},
-          {~c"worker", ~c"durable.js", "durable.js"},
-          {~c"worker", ~c"global.js", "global.js"},
-          {~c"worker", ~c"durable-global.js", "durable-global.js"},
-          {~c"worker", ~c"tcp-proxy.mjs", "tcp-proxy.mjs"},
-          {~c"worker", ~c"app.js", "app.js"},
-          {~c"worker/cloudflare", ~c"index.js", "index.js"},
-          {~c"worker/cloudflare", ~c"release.js", "release.js"},
-          {~c"worker/cloudflare", ~c"snapshot.js", "snapshot.js"},
-          {~c"browser", ~c"browser.js", "browser.js"},
-          {~c"page", ~c"index.html", index},
-          {~c"page", ~c"main.js", "main.js"}
-        ],
-        do: write(:filename.join(priv, d), f, data)
-
-    :ok
   end
 
   # hasher.erl (with crypto) as a native file, with more options.

@@ -16,6 +16,15 @@ runner=${RUNNER:-sh}
 tmp=${TMPDIR:-/tmp}/beam_com_test.$$
 fail=0
 failed=
+# OpenBSD: the home of root is on a small root file system. The programs
+# of run mode (about 35 MB each) made it full, and later checks failed
+# (ENOSPC). The cache of beam.com goes into DIR.
+own_cache=
+if [ "$(uname -s)" = OpenBSD ] && [ -z "${XDG_CACHE_HOME:-}" ]; then
+    own_cache=$(cd "$dir" && pwd)/home-cache
+    XDG_CACHE_HOME=$own_cache
+    export XDG_CACHE_HOME
+fi
 
 # The processes of the tests that still run (for diagnostics).
 our_processes() {
@@ -248,12 +257,14 @@ probe() {
 
 # The versions of exqlite, bcrypt_elixir and argon2_elixir whose NIFs are
 # in beam.com ("Linked NIFs" in "beam.com --version"), in exqlite_vsn,
-# bcrypt_vsn and argon2_vsn (empty when a NIF is not linked).
+# bcrypt_vsn and argon2_vsn (empty when a NIF is not linked). A package
+# can have more than one version (nif_same_code of scripts/steps.sh): the
+# first one is the version of the source of the NIF.
 linked_nifs() {
     linked=$($runner "$dir/beam.com" --version | sed -n 's/^  Linked NIFs : //p' | tr ' ' '\n')
-    exqlite_vsn=$(echo "$linked" | sed -n 's/^exqlite-//p')
-    bcrypt_vsn=$(echo "$linked" | sed -n 's/^bcrypt_elixir-//p')
-    argon2_vsn=$(echo "$linked" | sed -n 's/^argon2_elixir-//p')
+    exqlite_vsn=$(echo "$linked" | sed -n 's/^exqlite-//p' | head -n 1)
+    bcrypt_vsn=$(echo "$linked" | sed -n 's/^bcrypt_elixir-//p' | head -n 1)
+    argon2_vsn=$(echo "$linked" | sed -n 's/^argon2_elixir-//p' | head -n 1)
 }
 
 # After mix compiled exqlite, bcrypt_elixir and argon2_elixir (the output of check is in
@@ -313,6 +324,13 @@ dir=$top_dir runner=$top_runner
 rmdir "$empty"
 check beam.com 'run INPUT (default: the project in this directory)' --help
 check beam.com "Erlang/OTP  : 29\.@@OS type     : unix/$os@@Emulator    : jit@@stdlib-@@esqlite-@@wasm-" --version
+# The line Commit names the commit of the source of the build, and its
+# date (BEAM_COM_COMMIT of scripts/steps.sh). CI builds the commit of this
+# checkout, so the line names HEAD when the tree has git (the VMs of
+# test-bsd have no .git).
+if head=$(git rev-parse HEAD 2>/dev/null) && [ -n "$head" ]; then
+    check beam.com "  Commit      : $head (20" --version
+fi
 # The architecture is the CPU and the system where the file runs (O28 of
 # docs/UPSTREAM.md), not the one text of configure.
 case $(uname -m) in arm64|aarch64) cpu=aarch64 ;; amd64|x86_64) cpu=x86_64 ;; *) cpu=$(uname -m) ;; esac
@@ -567,6 +585,15 @@ if [ -d examples ]; then
             fail=1
         fi
         unset BEAM_COM_CRASH_REPORTS
+        # The crash report also ends when the system has an addr2line
+        # (C76 of docs/UPSTREAM.md). On macOS arm64, the report started
+        # it with fork(), and the program did not end. This addr2line
+        # fails, so the report shows the symbols of the zip.
+        printf '#!/bin/sh\nexit 1\n' > "$dir/addr2line.sh"
+        chmod +x "$dir/addr2line.sh"
+        ADDR2LINE=$(cd "$dir" && pwd)/addr2line.sh; export ADDR2LINE
+        check_status 134 script_check.b.com 'aborting@@Uncaught SIGABRT@@halt_2' abort
+        unset ADDR2LINE
         check script_check.b.com '^line 100000$@@^last line$' big
         # A slow reader of the standard output: it reads only after 3 s,
         # and it must get each line.
@@ -578,6 +605,22 @@ if [ -d examples ]; then
             fail=1
             failed="$failed
   script_check.b.com big 1000000 with a slow reader: $slow lines (expected 1000001)"
+        fi
+        # A reader that goes away (head -1): the program stops with the
+        # status 141, as a C program that SIGPIPE stops, with no message.
+        # Before, its next write waited forever.
+        rm -f "$dir/epipe.status"
+        ( $runner "$dir/script_check.b.com" big 2>"$dir/epipe.err"
+          echo $? >"$dir/epipe.status" ) | head -1 >/dev/null
+        epipe_status=$(cat "$dir/epipe.status" 2>/dev/null)
+        if [ "$epipe_status" = 141 ] && [ ! -s "$dir/epipe.err" ]; then
+            echo "PASS: script_check.b.com big with a reader that goes away"
+        else
+            echo "FAIL: script_check.b.com big with a reader that goes away: status $epipe_status"
+            cat "$dir/epipe.err" 2>/dev/null
+            fail=1
+            failed="$failed
+  script_check.b.com big with a reader that goes away: status $epipe_status (expected 141, no message)"
         fi
         check script_check.b.com 'returned' spawn
         ERL_FLAGS='+S 1'
@@ -655,6 +698,24 @@ if [ -d examples ]; then
     # Fewer pairs with a lower limit of open files (128 on OpenBSD).
     check beam.com '^fds_check: [0-9]* pairs, one message on each: ok$@@^fds_check: idle with [0-9]* sockets, [0-9]* ms of CPU in 3 s: ok$@@^fds_check: a reset while a send waits: .*: ok$@@^fds_check: ok$' \
         tests/programs/fds_check.erl
+    # More than 1,024 open files (C78): max_fds is the limit of open files,
+    # and a socket above fd 1023 gets its events. The soft limit goes to
+    # 4096 for this check, or to the hard limit when it is lower. With a
+    # limit of 1200 or less, the check prints "skip".
+    nofile=$(ulimit -S -n)
+    want=4096
+    hard=$(ulimit -H -n)
+    if [ "$hard" != unlimited ] && [ "$hard" -lt 4096 ]; then want=$hard; fi
+    ulimit -S -n "$want" 2>/dev/null || true
+    now=$(ulimit -S -n)
+    if [ "$now" != unlimited ] && [ "$now" -le 1200 ]; then
+        check beam.com "^fd_limit_check: the limit of open files is $now: skip\$@@^fd_limit_check: skip\$" \
+            tests/programs/fd_limit_check.erl
+    else
+        check beam.com '^fd_limit_check: max_fds [0-9]*, the limit of open files [0-9]*: ok$@@^fd_limit_check: 1100 sockets, a datagram to fd [0-9]*: ok$@@^fd_limit_check: ok$' \
+            tests/programs/fd_limit_check.erl
+    fi
+    ulimit -S -n "$nofile" 2>/dev/null || true
     # The close of a written file does not wait for the disk (C64), and
     # the close of a socket with a linger ends the connection (C65).
     check beam.com '^close_check: close of a written file, median [0-9]* us: ok$@@^close_check: close with a linger, .*: ok$@@^close_check: ok$' \
@@ -662,9 +723,276 @@ if [ -d examples ]; then
     # reuseaddr and reuseport: two UDP sockets on one port (C66).
     check beam.com '^reuse_check: two UDP sockets on one port: ok$@@^reuse_check: a second TCP listener .*: ok$@@^reuse_check: ok$' \
         tests/programs/reuse_check.erl
+    # The socket NIF (C79, O31): TCP, UDP, the select messages, options,
+    # and gen_tcp and gen_udp with {inet_backend, socket}.
+    check beam.com '^socket_check: open and close: ok$@@^socket_check: tcp: connect, send and recv: ok$@@^socket_check: nowait: the select messages of accept and recv: ok$@@^socket_check: udp: sendto and recvfrom: ok$@@^socket_check: msg: sendmsg and recvmsg: ok$@@^socket_check: msg: the control message of recvttl: ok$@@^socket_check: msg: sendmsg with a control message, .*: ok$@@^socket_check: options: each value reads back: ok$@@^socket_check: options: type: ok$@@^socket_check: gen_tcp with inet_backend socket: ok$@@^socket_check: gen_udp with inet_backend socket: ok$@@^socket_check: ok$' \
+        tests/programs/socket_check.erl
+    # A precompiled NIF library from Hex: the builds of rusty_csv 0.5.0
+    # for musl and glibc (beam_com_nif_so.c), on x86_64 on each system and
+    # on aarch64 on Linux, and the build for macOS of the CPU
+    # (beam_com_nif_macho.c). The program gets each file from the release,
+    # with its checksum.
+    for abi in musl gnu darwin; do
+        case $abi:$os-$(uname -m) in
+        musl:*-amd64|musl:*-x86_64|gnu:*-amd64|gnu:*-x86_64) so_run=1 ;;
+        musl:linux-aarch64|musl:linux-arm64|gnu:linux-aarch64|gnu:linux-arm64) so_run=1 ;;
+        darwin:darwin-arm64|darwin:darwin-x86_64) so_run=1 ;;
+        *) so_run= ;;
+        esac
+        if [ -n "$so_run" ]; then
+            net_check beam.com '^so_check: compile and load in [0-9]* ms: ok$@@^so_check: parse_string: ok$@@^so_check: parse_string_parallel, 200000 rows: ok$@@^so_check: the streaming parser: ok$@@^so_check: 50 processes at a time: ok$@@^so_check: a bad argument gives badarg: ok$@@^so_check: ok$' \
+                tests/programs/so_check.erl -- "$abi" "$dir/so-$abi"
+        else
+            check beam.com '^so_check: [a-z]*: .*: skip$@@^so_check: ok$' \
+                tests/programs/so_check.erl -- "$abi" "$dir/so-$abi"
+        fi
+    done
+    # A precompiled NIF library of Rust that names much of the std of Rust
+    # for glibc: ex_keccak 0.7.8 for the CPU (beam_com_nif_glibc.c).
+    case $os-$(uname -m) in
+    *-amd64|*-x86_64|linux-aarch64|linux-arm64)
+        net_check beam.com '^keccak_check: load: ok$@@^keccak_check: Keccak-256 of two inputs: ok$@@^keccak_check: 50 processes at a time: ok$@@^keccak_check: ok$' \
+            tests/programs/keccak_check.erl -- "$dir/keccak"
+        ;;
+    *)
+        check beam.com '^keccak_check: aarch64: .*: skip$@@^keccak_check: ok$' \
+            tests/programs/keccak_check.erl -- "$dir/keccak"
+        ;;
+    esac
+    # A small NIF library of Linux (tests/cosmo/so_probe.c, from build.yml)
+    # for the CPU: the registers x18 and x28 on aarch64, the threads, the
+    # callbacks, setjmp(), the signals of Linux, nftw() and the unwinder.
+    # On x86_64 on each system, and on aarch64 on Linux.
+    case $os-$(uname -m) in
+    linux-aarch64|linux-arm64) so_probe=so_probe.so ;;
+    *-x86_64|*-amd64) so_probe=so_probe_x86_64.so ;;
+    *) so_probe= ;;
+    esac
+    if [ -f "$dir/so_probe.so" ]; then
+        case $so_probe in
+        ?*)
+            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: 4 threads with the locks of an older g++ (7): ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok$@@^so_probe_check: 2 libraries in the folder of the NIF: ok$@@^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok$@@^so_probe_check: raw system calls of Linux (31): ok$@@^so_probe_check: raw system calls of Linux for files (524287): ok$@@^so_probe_check: epoll and eventfd of Linux ([0-9-]*): ok$@@^so_probe_check: raw system calls of epoll and eventfd ([0-9-]*): ok$@@^so_probe_check: more of epoll and eventfd ([0-9a-z]*): ok$@@^so_probe_check: 64 mappings of 4 GB with PROT_NONE ([0-9a-z]*): ok$@@^so_probe_check: the network functions of Linux (4095): ok$@@^so_probe_check: the settings of a terminal (127): ok$@@^so_probe_check: handlers of SIGSEGV and SIGILL, and new code (7): ok$@@^so_probe_check: a library that is not in the folder: an error that names it: ok$@@^so_probe_check: the initial exec model of thread-local data: ok$@@^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
+                tests/programs/so_probe_check.erl -- "$dir"
+            ;;
+        *)
+            check beam.com '^so_probe_check: aarch64: .*: skip$@@^so_probe_check: ok$' \
+                tests/programs/so_probe_check.erl -- "$dir"
+            ;;
+        esac
+    fi
+    # A NIF library of Linux in C++ with the libstdc++.so.6 of GCC in its
+    # folder (tests/cosmo/cxx_probe.cc, from build.yml), for the CPU, and
+    # alone, with the libstdc++.so.6 of beam.com.
+    if [ -d "$dir/cxx_probe-x86_64" ]; then
+        case $so_probe in
+        ?*)
+            check beam.com '^cxx_check: load with libstdc++.so.6 of its folder: ok$@@^cxx_check: 18 parts of libstdc++: ok$@@^cxx_check: 20 processes at a time: ok$@@^cxx_check: ok$' \
+                tests/programs/cxx_check.erl -- "$dir"
+            # The same NIF alone: the libstdc++.so.6 of beam.com.
+            check beam.com '^cxx_check: load with the libstdc++.so.6 of beam.com: ok$@@^cxx_check: 18 parts of libstdc++: ok$@@^cxx_check: 20 processes at a time: ok$@@^cxx_check: ok$' \
+                tests/programs/cxx_check.erl -- bundled "$dir"
+            ;;
+        *)
+            check beam.com '^cxx_check: aarch64: .*: skip$@@^cxx_check: ok$' \
+                tests/programs/cxx_check.erl -- "$dir"
+            ;;
+        esac
+    fi
+    # A precompiled NIF of C from Hex: the builds of exqlite 0.44.0
+    # (SQLite) for glibc, on x86_64 on each system and on aarch64 on
+    # Linux, and for macOS of the CPU. They need the shims of the C library
+    # (beam_com_nif_so.c, beam_com_nif_macho.c).
+    for sq in linux darwin; do
+        case $sq:$os-$(uname -m) in
+        linux:*-amd64|linux:*-x86_64|linux:linux-aarch64|linux:linux-arm64) sq_run=1 ;;
+        darwin:darwin-arm64|darwin:darwin-x86_64) sq_run=1 ;;
+        *) sq_run= ;;
+        esac
+        if [ -n "$sq_run" ]; then
+            net_check beam.com '^exqlite_check: compile and load in [0-9]* ms: ok$@@^exqlite_check: 1000 rows with bindings, and an aggregate: ok$@@^exqlite_check: the rows in chunks of 100: ok$@@^exqlite_check: serialize and deserialize [0-9]* bytes: ok$@@^exqlite_check: two connections of a file and its lock: ok$@@^exqlite_check: the WAL mode: ok$@@^exqlite_check: 50 processes at a time: ok$@@^exqlite_check: an error gives its message: ok$@@^exqlite_check: ok$' \
+                tests/programs/exqlite_check.erl -- "$sq" "$dir/exqlite-$sq"
+        else
+            check beam.com '^exqlite_check: [a-z]*: .*: skip$@@^exqlite_check: ok$' \
+                tests/programs/exqlite_check.erl -- "$sq" "$dir/exqlite-$sq"
+        fi
+    done
+    # A Mix project with eight packages that have a NIF
+    # (tests/programs/nif_deps_check), with no custom build: the linked
+    # NIFs, picosat_elixir with the C compiler, and the precompiled
+    # NIF libraries of vix, rusty_csv and ex_pdfium. On Apple silicon,
+    # dyld loads the builds of vix and ex_pdfium for macOS, which need
+    # frameworks of macOS. An Intel Mac gets the builds of Linux for
+    # x86_64, as the BSD systems (docs/NIFS.md).
+    case $os-$(uname -m) in
+    *-amd64|*-x86_64|linux-aarch64|linux-arm64|darwin-arm64)
+        nif_deps='^nif_deps_check: esqlite: ok$@@^nif_deps_check: exqlite: ok$@@^nif_deps_check: bcrypt_elixir: ok$@@^nif_deps_check: argon2_elixir: ok$@@^nif_deps_check: picosat_elixir: ok$@@^nif_deps_check: vix: ok$@@^nif_deps_check: rusty_csv: ok$@@^nif_deps_check: ex_pdfium: ok$@@^nif_deps_check: 8 of 8 work$'
+        ;;
+    *) nif_deps= ;;
+    esac
+    if [ -n "$nif_deps" ]; then
+        limit_saved=$limit
+        limit=600
+        net_check beam.com "$nif_deps" tests/programs/nif_deps_check
+        limit=$limit_saved
+    fi
+    # C code that the compiler in beam.com compiles (docs/NIFS.md, "C code
+    # of a project"): c_src/ of the project, and two packages of Hex with
+    # port_specs. Then the program of -o of the same project, made once on
+    # Linux for x86_64 in the job build (build.yml), with the libraries of
+    # both CPUs.
+    c_src_want='^c_src_check: a resource: ok$@@^c_src_check: the C library on [a-z0-9_]*: ok$@@^c_src_check: badarg: ok$@@^c_src_check: the C language: builtin functions: ok$@@^c_src_check: the C language: thread-local data: ok$@@^c_src_check: the functions of C: ok$@@^c_src_check: 50 processes: ok$@@^c_src_check: jiffy: .*: ok$@@^c_src_check: b64fast: ok$@@^c_src_check: ok$'
+    if [ -n "$nif_deps" ]; then
+        net_check beam.com "$c_src_want" tests/programs/c_src_check --main c_src_check
+        if [ -f "$dir/c_src_check.com" ]; then
+            check c_src_check.com "$c_src_want"
+            # The thread-local data as on Windows and macOS.
+            if [ "$(uname -s)" = Linux ]; then
+                export BEAM_COM_NIF_FS=stub
+                check c_src_check.com "$c_src_want"
+                unset BEAM_COM_NIF_FS
+            fi
+        fi
+        # The other compiler, for the edge: this system makes the program,
+        # and the WebAssembly in beam.com runs its libraries.
+        net_check beam.com '^  edge: [0-9]* files' tests/programs/c_src_check --main c_src_check \
+            -o "$dir/c_edge_check.com"
+        export BEAM_COM_NIF_NATIVE=0
+        check c_edge_check.com "$c_src_want@@^c_src_check: the C library on wasm32: ok\$"
+        unset BEAM_COM_NIF_NATIVE
+        rm -f "$dir/c_edge_check.com"
+    fi
+    # The same for C code with a Makefile: the project uses elixir_make,
+    # and its packages use elixir_make, a hook of rebar3 or a compiler of
+    # their own. The make and the compiler come from beam.com, and sh, mkdir
+    # and cp from the system.
+    c_make_want='^c_make_check: the Makefile of the project: ok$@@^c_make_check: brotli: ok$@@^c_make_check: lz4: ok$@@^c_make_check: cmark: ok$@@^c_make_check: sha3: ok$@@^c_make_check: picosat_elixir: ok$@@^c_make_check: esqlite: ok$@@^c_make_check: siphash: ok$@@^c_make_check: ok$'
+    if [ -n "$nif_deps" ]; then
+        limit_saved=$limit
+        limit=600
+        net_check beam.com "$c_make_want" \
+            tests/programs/c_make_check
+        limit=$limit_saved
+        rm -rf tests/programs/c_make_check/_build tests/programs/c_make_check/deps
+        [ ! -f "$dir/c_make_check.com" ] || check c_make_check.com "$c_make_want"
+    fi
+    # The same for C++ code (docs/NIFS.md, "C++ code"), with clang: the file
+    # of CI, else the download of beam.com. A check of the project on this
+    # system, with its own C++20 code, port_specs and a Makefile.
+    cxx_want='^cxx_src_check: C++: constructors: ok$@@^cxx_src_check: C++: exceptions: ok$@@^cxx_src_check: C++: threads: ok$@@^cxx_src_check: C++: streams: ok$@@^cxx_src_check: C++: files: ok$@@^cxx_src_check: C++: language: ok$@@^cxx_src_check: C++: c_library: ok$@@^cxx_src_check: C with complex numbers: ok$@@^cxx_src_check: C with integers of 128 bits: ok$@@^cxx_src_check: snappyer: ok$@@^cxx_src_check: stringprep: ok$@@^cxx_src_check: simdjsone: ok$@@^cxx_src_check: ok$'
+    if [ -n "$nif_deps" ]; then
+        limit_saved=$limit
+        limit=900
+        for f in "$dir"/cxx-*-"$cpu".tar.zst; do
+            [ ! -f "$f" ] || BEAM_COM_CXX=$(cd "$dir" && pwd)/${f##*/}
+        done
+        export BEAM_COM_CXX="${BEAM_COM_CXX:-}"
+        net_check beam.com "$cxx_want" tests/programs/cxx_src_check
+        unset BEAM_COM_CXX
+        limit=$limit_saved
+        rm -rf tests/programs/cxx_src_check/_build tests/programs/cxx_src_check/deps
+        [ ! -f "$dir/cxx_src_check.com" ] || check cxx_src_check.com "$cxx_want"
+    fi
+    # A Mix project that Mix itself builds (config/runtime.exs), with
+    # tiktoken (which needs the package rustler), ex_ratatui and esqlite
+    # (tests/programs/nif_release_check). The run also makes the release.
+    # No pattern for the line "Mix gets the deps": a new try can use the
+    # release of the try before. config/runtime.exs sets :exit, and the
+    # program needs it.
+    if [ -n "$nif_deps" ]; then
+        limit_saved=$limit
+        limit=600
+        net_check beam.com '^nif_release_check: tiktoken: ok$@@^nif_release_check: esqlite: ok$@@^nif_release_check: ex_ratatui: ok$' \
+            tests/programs/nif_release_check
+        limit=$limit_saved
+        rm -rf tests/programs/nif_release_check/_build tests/programs/nif_release_check/deps
+    fi
+    # A Mix project with 17 popular packages that have a precompiled NIF
+    # (tests/programs/nif_top_check), and the program of -o of it, made
+    # once on Linux for x86_64 in the job build (build.yml). The program
+    # shows the line of each package, and then the count.
+    #
+    # The 17 packages work on Linux, on macOS and on the BSD systems
+    # (docs/NIFS.md, "Popular packages"). Another system shows only the
+    # count. An HTTPS request of the NIF library of explorer also works:
+    # the test with the network has its line.
+    case $os-$(uname -m) in
+    linux-*|darwin-*|*-amd64)
+        top_want='^nif_top_check: 17 of 17 work$'
+        ;;
+    *) top_want='^nif_top_check: [0-9]* of 17 work$' ;;
+    esac
+    #
+    # The step needs approximately 3 GB of disk space: the builds of the
+    # packages, the program of run mode, and the files of priv. It uses
+    # its own cache in DIR and removes it at the end. With less free
+    # space (the disk of a VM), it does not run.
+    #
+    # XDG_CACHE_HOME also puts the downloads of rustler_precompiled and
+    # elixir_make in that cache, not in the home.
+    case $os-$(uname -m) in
+    *-amd64|*-x86_64|linux-aarch64|linux-arm64|darwin-arm64)
+        [ -z "$own_cache" ] || rm -rf "${own_cache:?}/beam.com/run"
+        top_free=$(df -Pk "$dir" | awk 'NR == 2 { print $4 }')
+        case $top_free in
+        ''|*[!0-9]*) top_free=0 ;;
+        esac
+        if [ "$top_free" -lt 3145728 ]; then
+            echo "SKIP: nif_top_check: $dir has $((top_free / 1024)) MB of free disk space, and the check needs 3072 MB"
+        else
+            top_cache=$(cd "$dir" && pwd)/top-cache
+            rm -rf "${top_cache:?}"
+            BEAM_COM_CACHE=$top_cache
+            export BEAM_COM_CACHE
+            top_xdg_set=${XDG_CACHE_HOME+1}
+            top_xdg=${XDG_CACHE_HOME-}
+            XDG_CACHE_HOME=$top_cache/xdg
+            export XDG_CACHE_HOME
+            limit_saved=$limit
+            limit=1200
+            net_check beam.com "$top_want@@^nif_top_check: explorer over HTTPS: ok\$" \
+                tests/programs/nif_top_check
+            rm -rf "${top_cache:?}"
+            if [ -f "$dir/nif_top_check.com" ]; then
+                check nif_top_check.com "$top_want"
+            fi
+            limit=$limit_saved
+            unset BEAM_COM_CACHE
+            if [ -n "$top_xdg_set" ]; then
+                XDG_CACHE_HOME=$top_xdg
+                export XDG_CACHE_HOME
+            else
+                unset XDG_CACHE_HOME
+            fi
+            rm -rf "${top_cache:?}"
+        fi
+        ;;
+    esac
+    # The program is large (500 MB): the other steps need the space.
+    rm -f "$dir/nif_top_check.com"
+    # The program of -o of the same project, made once on Linux for
+    # x86_64 in the job build (build.yml). It has the precompiled NIFs of
+    # vix, rusty_csv and ex_pdfium for Linux on x86_64, Linux on aarch64
+    # and macOS on Apple silicon, and runs on each system: also on an
+    # Intel Mac, with the builds for Linux (docs/NIFS.md).
+    if [ -f "$dir/nif_deps_check.com" ]; then
+        case $os-$(uname -m) in
+        *-amd64|*-x86_64|linux-aarch64|linux-arm64|darwin-arm64)
+            limit_saved=$limit
+            limit=300
+            check nif_deps_check.com '^nif_deps_check: esqlite: ok$@@^nif_deps_check: exqlite: ok$@@^nif_deps_check: bcrypt_elixir: ok$@@^nif_deps_check: argon2_elixir: ok$@@^nif_deps_check: picosat_elixir: ok$@@^nif_deps_check: vix: ok$@@^nif_deps_check: rusty_csv: ok$@@^nif_deps_check: ex_pdfium: ok$@@^nif_deps_check: 8 of 8 work$'
+            limit=$limit_saved
+            ;;
+        esac
+    fi
     # Short timers (C67). No limit here: OpenBSD and NetBSD have a timer
     # of 10 ms. tests/run.ps1 gives a limit on Windows.
     check beam.com '^timer_check: ok$' tests/programs/timer_check.erl
+    # init:stop/0, and then a message that init does not know
+    # (patches/otp/0012-init-stop-in-boot.patch).
+    check beam.com '^stop_check: ok$' tests/programs/stop_check.erl
+    # readdir() of a directory with large offsets (C80).
+    check beam.com '^list_dir_check: 3000 new files: ok$@@^list_dir_check: ok$' \
+        tests/programs/list_dir_check.erl -- "$dir"
     # The removal of a directory with a file fails at once (C68).
     check beam.com '^rmdir_check: del_dir of a directory with a file, 10 times, at most [0-9]* ms: ok$@@^rmdir_check: ok$' \
         tests/programs/rmdir_check.erl -- "$dir"
@@ -827,10 +1155,15 @@ if [ -d examples ]; then
     claims=$dir/claims
     self=$dir/sandbox_none.com
     tab=$(printf '\t')
-    awk -F ' [|] ' -v c="$col" '$0 !~ /^#/ && NF > 0 {
+    if ! awk -F ' [|] ' -v c="$col" '$0 !~ /^#/ && NF > 0 {
             if (NF != 9) { print "BAD\t" $0; next }
             print $1 "\t" $2 "\t" $3 "\t" $c
-        }' "$top/tests/sandbox_claims.txt" > "$tmp.claims"
+        }' "$top/tests/sandbox_claims.txt" > "$tmp.claims"; then
+        echo "FAIL: tests/sandbox_claims.txt: awk cannot read the file"
+        fail=1
+        failed="$failed
+  tests/sandbox_claims.txt: awk cannot read the file"
+    fi
     while IFS=$tab read -r claim allow action want <&3; do
         if [ "$claim" = BAD ]; then
             echo "FAIL: tests/sandbox_claims.txt: a line without 9 fields: $allow"
@@ -1000,18 +1333,27 @@ time.sleep(120)' "$claims/in/srv.sock" &
         if [ "$os" = linux ]; then
             supervisor='the supervisor checks the calls@@'
         fi
-        check sandbox_none.com "${supervisor}"'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@done' \
+        # sendmsg needs the promise sendfd of pledge() on Linux, which
+        # only --allow-run gives (docs/SANDBOX.md).
+        msgerr=eacces
+        if [ "$os" = linux ]; then
+            msgerr=eperm
+        fi
+        check sandbox_none.com "${supervisor}"'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg 127.0.0.1: error '"$msgerr"'@@done' \
             connect a.test.example "$tcp" connect big.test.example "$tcp" \
             connect alias.test.example "$tcp" connect test.example "$tcp" \
             connect other.example "$tcp" connect a.test.example "$dns" \
-            connect 127.0.0.2 "$tcp" udp 127.0.0.1 "$dns"
+            connect 127.0.0.2 "$tcp" udp 127.0.0.1 "$dns" \
+            nifconnect a.test.example "$tcp" nifconnect 127.0.0.2 "$tcp" \
+            nifudp 127.0.0.1 "$dns" nifmsg 127.0.0.1 "$dns"
         # On Linux, without the supervisor of the calls: the wraps of the
         # libc (as on the other systems).
         if [ "$os" = linux ]; then
             BEAM_COM_NET_NO_SUPERVISOR=1
             export BEAM_COM_NET_NO_SUPERVISOR
-            check sandbox_none.com 'no supervisor@@connect a.test.example: ok@@connect other.example: error nxdomain@@connect 127.0.0.2: error eacces@@done' \
-                connect a.test.example "$tcp" connect other.example "$tcp" connect 127.0.0.2 "$tcp"
+            check sandbox_none.com 'no supervisor@@connect a.test.example: ok@@connect other.example: error nxdomain@@connect 127.0.0.2: error eacces@@nifconnect 127.0.0.2: error eacces@@done' \
+                connect a.test.example "$tcp" connect other.example "$tcp" connect 127.0.0.2 "$tcp" \
+                nifconnect 127.0.0.2 "$tcp"
             unset BEAM_COM_NET_NO_SUPERVISOR
             # A program of --allow-run (python3) gets the host list from
             # the supervisor, with the address that the VM resolved.
@@ -1084,7 +1426,7 @@ if [ -d examples ]; then
   beam.com --target wasm32: beam.wasm"
         fail=1
     fi
-    for f in worker.js app-com.js runtime-id.js beam.mjs beam.wasm wrangler.jsonc worker.capnp tcp-proxy.mjs \
+    for f in worker.js app.com.js runtime-id.js beam.mjs beam.wasm wrangler.jsonc worker.capnp tcp-proxy.mjs \
              durable.js wrangler.durable.jsonc global.js wrangler.global.jsonc \
              durable-global.js wrangler.durable-global.jsonc \
              deno.js deno.json browser.js browser/beam-wasm.js \
@@ -1414,18 +1756,15 @@ if [ -f "$dir/beam.com" ]; then
     cd "$work"
     check elixir.com '^55$@@^\["x", "y"\]$' -e 'IO.puts(Enum.sum(1..10)); IO.inspect(System.argv())' x y
     # The tools name the watcher of the file for file_system: a link
-    # inotifywait (a script mac_listener on macOS) in the cache. Without a
-    # path, the watcher shows its usage. Not on NetBSD, whose kernel does
-    # not start an APE file by a link.
-    if [ "$os" != netbsd ]; then
-        case $os in darwin) watcher=mac_listener var=FSMAC ;; *) watcher=inotifywait var=FSINOTIFY ;; esac
-        check elixir.com "^usage: $watcher " -e "{out, 1} = System.cmd(System.fetch_env!(\"FILESYSTEM_${var}_EXECUTABLE_FILE\"), [], stderr_to_stdout: true); IO.write(out)"
-        # Mix runs rebar3 as "#!/usr/bin/env escript". With no escript in
-        # PATH (as here), the tools put the program escript of the cache
-        # at the start of PATH.
-        chmod +x "$tmp.escript"
-        check elixir.com '^escript: \["x"\] 1$' -e "{out, 0} = System.cmd(\"$tmp.escript\", [\"x\"]); IO.write(out)"
-    fi
+    # inotifywait (a script on macOS and NetBSD) in the cache. Without a
+    # path, the watcher shows its usage.
+    case $os in darwin) watcher=mac_listener var=FSMAC ;; *) watcher=inotifywait var=FSINOTIFY ;; esac
+    check elixir.com "^usage: $watcher " -e "{out, 1} = System.cmd(System.fetch_env!(\"FILESYSTEM_${var}_EXECUTABLE_FILE\"), [], stderr_to_stdout: true); IO.write(out)"
+    # Mix runs rebar3 as "#!/usr/bin/env escript". With no escript in
+    # PATH (as here), the tools put the program escript of the cache
+    # at the start of PATH.
+    chmod +x "$tmp.escript"
+    check elixir.com '^escript: \["x"\] 1$' -e "{out, 0} = System.cmd(\"$tmp.escript\", [\"x\"]); IO.write(out)"
     printf 'defmodule ToolsC do\n  def f, do: :ok\nend\n' > tools_c.ex
     check elixirc.com '' tools_c.ex -o out
     [ -f out/Elixir.ToolsC.beam ] || { echo "FAIL: elixirc wrote no beam file"; fail=1; failed="$failed
@@ -1483,14 +1822,22 @@ if [ -f "$dir/beam.com" ]; then
         mv mix.exs.new mix.exs
         net_check mix 'jason@@telemetry' deps.get
         check mix '^{"a":1}$@@^telemetry$' run -e 'IO.puts(Jason.encode!(%{a: 1})); IO.puts(:telemetry.module_info(:module))'
+        # The NIF of jiffy is C code with port_specs: beam.com compiles it
+        # in place of the plugin pc of rebar3. The project calls it when it
+        # compiles.
+        sed 's/{:jason, "~> 1.4"},/{:jason, "~> 1.4"}, {:jiffy, "2.1.0"},/' mix.exs > mix.exs.new
+        mv mix.exs.new mix.exs
+        printf 'defmodule Hello.Early do\n  @json :jiffy.encode([1, 2])\n  def json, do: @json\nend\n' > lib/early.ex
+        net_check mix 'jiffy' deps.get
+        check mix 'beam.com: compiled the C code of jiffy: jiffy\.[a-z0-9_]*\.so$@@^jiffy: \[1,2\]$' run -e 'IO.puts("jiffy: #{Hello.Early.json()}")'
         # The NIFs of exqlite, bcrypt_elixir and argon2_elixir are in beam.com: the
         # packages (of the versions in "beam.com --version") compile without
         # make and a C compiler (MAKE is the program make in the cache,
         # which does nothing for them), with no NIF file in priv, and
         # load_nif/2 finds the static NIFs. esqlite (in the zip) and
-        # exqlite use the same SQLite. Not on NetBSD (see the watcher).
+        # exqlite use the same SQLite.
         linked_nifs
-        if [ "$os" != netbsd ] && [ -n "$exqlite_vsn" ] && [ -n "$bcrypt_vsn" ] &&
+        if [ -n "$exqlite_vsn" ] && [ -n "$bcrypt_vsn" ] &&
            [ -n "$argon2_vsn" ]; then
             sed "s/{:jason, \"~> 1.4\"},/{:jason, \"~> 1.4\"}, {:exqlite, \"$exqlite_vsn\"}, {:bcrypt_elixir, \"$bcrypt_vsn\"}, {:argon2_elixir, \"$argon2_vsn\"},/" mix.exs > mix.exs.new
             mv mix.exs.new mix.exs
@@ -1533,17 +1880,22 @@ if [ "$os" = linux ] && [ "${BEAM_COM_TEST_OFFLINE:-0}" != 1 ] && [ -f "$dir/bea
     net_check mix.com '' local.hex --force
     # A fixed phx_new: a new version can give other deps (the checks
     # below name the git deps). Keep it equal to tests/run.ps1.
-    net_check mix.com 'phx_new' archive.install hex phx_new 1.8.16 --force
+    net_check mix.com 'phx_new' archive.install hex phx_new 1.8.17 --force
     check mix.com 'creating hello/mix.exs' phx.new hello --database sqlite3 --no-install
     linked_nifs
     if [ -d hello ] && [ -n "$exqlite_vsn" ] && [ -n "$bcrypt_vsn" ]; then
         cd hello
-        sed "s/{:ecto_sqlite3, \"[^\"]*\"},/& {:exqlite, \"$exqlite_vsn\"},/" mix.exs > mix.exs.new
+        # ecto_sql 3.14: 3.15.0 refuses the option collate: of the
+        # migration of phx.gen.auth for SQLite ("unknown option :collate
+        # given to add/3").
+        sed -e "s/{:ecto_sqlite3, \"[^\"]*\"},/& {:exqlite, \"$exqlite_vsn\"},/" \
+            -e "s/{:ecto_sql, \"[^\"]*\"}/{:ecto_sql, \"~> 3.14.0\"}/" mix.exs > mix.exs.new
         mv mix.exs.new mix.exs
         net_check mix.com 'phoenix@@exqlite' deps.get
         check mix.com 'creating lib/hello/accounts.ex' phx.gen.auth Accounts User users --no-live
-        sed "s/{:bcrypt_elixir, \"[^\"]*\"}/{:bcrypt_elixir, \"$bcrypt_vsn\"}/" mix.exs > mix.exs.new
-        mv mix.exs.new mix.exs
+        # The bcrypt_elixir of phx.gen.auth ("~> 3.0"), not bcrypt_vsn:
+        # the NIF of beam.com serves both (nif_same_code of
+        # scripts/steps.sh).
         net_check mix.com 'bcrypt_elixir' deps.get
         check mix.com 'Migrated ' ecto.migrate
         no_nif_build
@@ -2137,7 +2489,7 @@ if [ -d examples ]; then
         BEAM_COM_CACHE=$toolbox_cache; export BEAM_COM_CACHE
         check toolbox.com 'toolbox: Hello, Ana$' greet Ana
         check_status 2 toolbox.com 'toolbox: usage: ' nosuch
-        check toolbox.com 'priv in /zip: false@@hello.sh says from-priv (a real file: .*toolbox-cache/priv/[0-9a-f]*/toolbox-1\.0\.0/priv/hello\.sh)' priv
+        check toolbox.com 'priv in /zip: false@@hello.sh says from-priv (a real file: .*toolbox-cache/priv/[0-9a-f]*/[a-z0-9_]*-[a-z]*/toolbox-1\.0\.0/priv/hello\.sh)' priv
         # The second start uses the files of the first.
         check toolbox.com 'hello.sh says from-priv' priv
         check toolbox.com '^peer: true [a-z]*$' peer
@@ -2242,9 +2594,10 @@ files() {
 
 # The NIFs of the store as native NIF objects: vix, rusty_csv and
 # ex_pdfium, and the NIF files of tailwind.com (scripts/file_nifs.sh).
-# store_nifs.tar.gz of CI (the job Build of build.yml) holds their objects
-# for each CPU, in the tree nifs/APP-VSN of a program, the license texts
-# in licenses/NAME, parts.txt and nif_needs.com.
+# store_nifs.tar.gz of CI (scripts/store_nifs.sh in the job Parts of
+# build.yml, also for a part that the store does not have yet) holds their
+# objects for each CPU, in the tree nifs/APP-VSN of a program, the license
+# texts in licenses/NAME, parts.txt and nif_needs.com.
 if [ -d examples ] && [ -f "$dir/store_nifs.tar.gz" ]; then
     store=$dir/store_nifs
     rm -rf "${store:?}"
@@ -2504,6 +2857,7 @@ if [ -n "$left" ]; then
         rm -f "$tmp.sample"
     fi
 fi
+[ -z "$own_cache" ] || rm -rf "${own_cache:?}"
 if [ $fail -ne 0 ]; then
     echo "==> Failed checks:$failed"
 else

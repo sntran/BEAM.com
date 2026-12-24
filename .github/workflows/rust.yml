@@ -19,6 +19,7 @@ on:
       - scripts/rust_link.sh
       - src/beam_com/beam_com_rustler.erl
       - src/beam_com/Elixir.Rustler.erl
+      - src/beam_com/Elixir.Rustler.Compiler.erl
       - tests/programs/rust_probe/**
       - tests/programs/rusty_csv_check/**
       - tests/programs/rusty_csv_release/**
@@ -33,9 +34,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  OTP_VERSION: "29.1.2"
-  COSMOCC_VERSION: "4.0.2-patched.6"
-  OPENSSL_VERSION: "4.0.3"
+  OTP_VERSION: "29.2"
+  COSMOCC_VERSION: "4.0.2-patched.9"
+  OPENSSL_VERSION: "4.0.4"
 
 jobs:
   build:

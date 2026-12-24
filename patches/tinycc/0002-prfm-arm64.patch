@@ -1,0 +1,32 @@
+prfm of arm64 is a hint
+
+TinyCC does not know the instruction prfm (brotli and others use it in
+__asm__). It only tells the CPU to read memory into the cache early, so
+no code depends on it.
+
+--- a/arm64-asm.c
++++ b/arm64-asm.c
+@@ -2022,6 +2022,13 @@ ST_FUNC void asm_opcode(TCCState *s1, int opcode)
+             gen_nop();
+             break;
+ 
++        case TOK_ASM_prfm:
++            /* A hint for the cache: a CPU may ignore it. */
++            while (tok != TOK_LINEFEED && tok != ';' && tok != TOK_EOF)
++                next();
++            gen_nop();
++            break;
++
+         default:
+             tcc_error("ARM64 instruction '%s' not implemented",
+                      get_tok_str(opcode, NULL));
+--- a/arm64-tok.h
++++ b/arm64-tok.h
+@@ -376,6 +376,7 @@
+  DEF_ASM(mrs)
+  DEF_ASM(msr)
+  DEF_ASM(nop)
++ DEF_ASM(prfm)
+  DEF_ASM(wfi)
+  DEF_ASM(wfit)
+  DEF_ASM(wfe)

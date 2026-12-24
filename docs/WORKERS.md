@@ -78,7 +78,7 @@ the WebAssembly runtime. The native run never reads `.wasm/`.
 | The other entries | The modules in the place of NIFs (exqlite, wasm), `etc/cacerts.pem` of `--cacerts`, and the files of a Mix release that the native file changes. |
 
 The runtime reads `lib/` and `releases/` of the zip, with the files of
-`.wasm/` in their place (`app-com.js` of the npm package):
+`.wasm/` in their place (`app.com.js` of the npm package):
 
 - It reads three parts of the file: the end, the central directory, and
   the span of the release. The edge part is at the end of that span. So a
@@ -103,7 +103,7 @@ sure that each `.beam` of the release is a module after one gunzip at
 most.
 
 The identity of a runtime is the SHA-256 of the output of `sha256sum
-app-com.js beam.mjs beam.wasm worker.js`. The npm package has it as the
+app.com.js beam.mjs beam.wasm worker.js`. The npm package has it as the
 module `runtime-id.js`, and `.wasm/.release.json` of a native file holds
 the identity of the runtime of the build. A host gives
 the identity of its runtime to the loader, and does not calculate a hash
@@ -187,7 +187,7 @@ made the file:
   [`tests/host/boot_app_com.mjs`](../tests/host/boot_app_com.mjs).
 
 The host makes no copy of the release. The files of the VM are views of
-the bytes of `app.com` (`appFiles` of `app-com.js`): the zip stores each
+the bytes of `app.com` (`appFiles` of `app.com.js`): the zip stores each
 `.beam` file as a gzip file, which ERTS loads. A Worker holds the file as
 a Data module, and it counts in the 128 MB of an isolate. The native
 part of the file (about 25 MB for ERTS of x86_64 and aarch64) stays in
@@ -349,12 +349,12 @@ CDN (for example jsDelivr, at the version of the package):
 
 [`tests/page/app-site.mjs`](../tests/page/app-site.mjs) writes these
 files, and CI checks the site of `phoenix_demo.com` in Chrome, with the
-package on a second origin (`check.mjs --cdn`). `beam.com INPUT -o DIR
---page` writes a site with its own copy of the runtime, so it needs no CDN
-(see "A static site for any app").
+package on a second origin (`check.mjs --cdn`). `DIR/page` of `beam.com
+INPUT -o DIR --target wasm32` is a site with its own copy of the runtime,
+so it needs no CDN (see "A static site for any app").
 
 The npm package `beam.com` has the runtime (`beam.wasm`, `worker.js`,
-`app-com.js` and `runtime-id.js`), the Node.js host, and `npx beam.com`.
+`app.com.js` and `runtime-id.js`), the Node.js host, and `npx beam.com`.
 The package does not hold `beam.com`: `npx beam.com` downloads the file
 of the GitHub release of the same version at its first run, and checks
 its SHA-256. `package.json` is at the root of this repository.
@@ -591,6 +591,12 @@ Object. Migrations run at the boot.
 Caution: D1 and the storage of a Durable Object do not let SQL control a
 transaction. `BEGIN`, `COMMIT` and `ROLLBACK` are accepted, but each
 statement commits alone, and a rollback does not undo.
+
+A text parameter that is not UTF-8 goes to the host as a BLOB, because a
+string of JavaScript cannot hold its bytes. The same bytes come back, and
+a search with them finds the row. But `typeof()` gives `blob`, and a
+`STRICT` table refuses it in a `TEXT` column. SQL that is not UTF-8 gives
+an error.
 
 ## Snapshots
 
@@ -1279,16 +1285,16 @@ the same time in 4.2 s, and the counter got all of them.
 ## In a web page
 
 The output also runs in a browser tab with JSPI: Chrome and Edge 137 or
-later, and Firefox 153 or later. Safari 27 also has JSPI, but nobody has
-tested the pages of beam.com in Safari yet.
+later, Firefox 153 or later, and Safari 27 or later on macOS and iOS.
 `browser.js` gives `worker.js` the parts of the Workers runtime that it
 uses: a `WebSocketPair` of two ends in the page, and the Cache API of the
 site for the snapshot. A page has no TCP connections (a connection of
 Erlang gets `econnrefused`) and no SQL storage.
 
 The page needs an import map before its first module, and then calls
-`start()` with `app`, the URL of a native `app.com`. The page reads the
-release of the file with range requests:
+`start()`. The option `release` is the URL of a `release.bin` (by default
+`./release.bin`). The option `app` is the URL of a native `app.com` in its
+place: then the page reads the release of the file with range requests.
 
 ```html
 <script type="importmap">{ "imports": {
@@ -1298,18 +1304,20 @@ release of the file with range requests:
   "./snapshot.bin": "./browser/none.js" } }</script>
 <script type="module">
   import { start } from './browser.js';
-  const beam = await start({ app: './app.com' });
+  const beam = await start({ release: './release.bin' });
   const response = await beam.fetch('/');     // a Response of the app
   const socket = await beam.socket('/ws');    // a WebSocket of the app
 </script>
 ```
 
-`beam.com --page` writes this page and the files that it needs (see
-"A static site for any app"). The page serves the files of `priv/static`
-of a Phoenix app at the root of the site, and the VM does not get them.
-For an app that serves them at another path (`Plug.Static` with `at:`),
-give `statics: false`: then the VM keeps them, as with `serve(app)`. The
-studio at `phx/` of the site of BEAM.com does so.
+`DIR/page` of `beam.com INPUT -o DIR --target wasm32` has `release.bin`
+and the files of the runtime (see "A static site for any app"). With
+`release.bin`, the VM has all the files of the release, also
+`priv/static`. With `app`, the page serves the files of `priv/static` of
+a Phoenix app at the root of the site, and the VM does not get them. For
+an app that serves them at another path (`Plug.Static` with `at:`), give
+`statics: false` with `app`: then the VM keeps them, as with
+`serve(app)`.
 
 The app runs in the page as in a Durable Object. The shell of
 [`examples/worker`](../examples/worker) runs so at `repl/` of the site of
@@ -1319,34 +1327,44 @@ visits (a restore of the snapshot).
 
 ### A static site for any app
 
-`beam.com INPUT -o DIR --page` writes a static site that runs the app in
-the browser of each visitor. `DIR` is the root of the site. Then the app
-runs at `https://USER.github.io/REPO/`, and its code does not change:
+`beam.com INPUT -o DIR --target wasm32` writes `DIR/page`, a static site
+that runs the app in the browser of each visitor. `DIR/page` is the root
+of the site. Then the app runs at `https://USER.github.io/REPO/`, and its
+code does not change:
 
 ```sh
-beam.com _build/prod/rel/my_app -o site --page
+beam.com _build/prod/rel/my_app -o out --target wasm32   # publish out/page
 ```
 
-The build does not run the release, so it needs no database and no
-secret. The site has its own copy of the runtime, so it needs no CDN.
+The build runs the release natively one time, to find the modules of its
+boot. When that run fails (for example with no database or no secret),
+the build gives a warning, and the VM loads the modules one by one. So
+the build needs no database and no secret. The site has its own copy of
+the runtime, so it needs no CDN. It needs no range requests: the page
+gets `release.bin` with one request, so each static host can serve it.
 
 | File | What |
 |---|---|
-| `app.com` | The app: the same native file as `-o app.com`. The page reads its release with range requests. A visitor can also download it and run it. |
-| `index.html` | The page. It starts the VM with `{ app: './app.com' }`, then shows the app in the frame `app/`. |
+| `release.bin` | The release: the code with no debug information and no docs. GitHub Pages compresses it. |
+| `env.json` | The name of the app and the variables of its VM. |
+| `index.html` | The page. It starts the VM with `release.bin` and `env.json`, then shows the app in the frame `app/`. |
 | `main.js` | The start of the page. |
 | `vm.js` | The VM, in a module SharedWorker for all the tabs of the site. It keeps the cookies of the app. |
 | `sw.js` | The service worker of `app/`: it gives each request of the frame to the VM. |
 | `ws-shim.js` | The `WebSocket` of the pages of the app: a socket to the site goes to the VM. It also tells the page the path of the frame. |
 | `404.html` | The page of GitHub Pages for a path with no file. It sends a link to a page of the app to `index.html`. |
 | `worker.js` | `worker.js` with the imports of `browser/`, because a module Web Worker has no import map. |
-| `browser.js`, `browser/`, `beam.mjs`, `beam.wasm`, `app-com.js`, `runtime-id.js` | The runtime, and the reader of `app.com`. |
+| `browser.js`, `browser/`, `beam.mjs`, `beam.wasm` | The runtime. |
+| `app.com.js`, `runtime-id.js` | The reader of a native `app.com`, for a page that starts `main.js` with the option `app`. |
 | `app/static.json`, `app/...` | The files of `priv/static` of the app. The site serves them, not the VM. A file that the release has only as `PATH.gz` becomes `PATH`. |
 | `licenses/` | The license texts of the software in `beam.wasm`. |
 | `.nojekyll` | GitHub Pages runs no Jekyll ("Deploy from a branch"). |
 
-The build refuses `--page` with `--no-edge`: the page runs the edge part
-of `app.com`.
+The option `--page` of `beam.com` (before 0.1.0) wrote a site with a
+native `app.com`, which the page read with range requests. A host with no
+range requests sent all of `app.com`, and the site held the native
+program, which no visitor needs. The build now refuses `--page`, with a
+hint to `--target wasm32`.
 
 The base path:
 
@@ -1412,7 +1430,7 @@ One VM for all the tabs of the site:
   long as the browser keeps the SharedWorker.
 - When the boot of the VM fails in the SharedWorker, the page starts it
   one more time on the same port: an error that occurs one time (for
-  example a network error on `app.com`) does not make two VMs for one
+  example a network error on `release.bin`) does not make two VMs for one
   site.
 - When the browser has no `SharedWorker`, or the VM does not start in it
   after the second start, the VM runs in a module Web Worker of one tab.
@@ -1422,11 +1440,12 @@ The variables of the VM:
 
 | Variable | Value | From |
 |---|---|---|
-| `PORT`, `HOME` | `4000`, `/tmp` | the page |
-| `PHX_HOST` | `localhost`: the host that `vm.js` sends, so that `check_origin` takes the WebSocket | the page |
-| `SECRET_KEY_BASE` | a random value for each browser, in `localStorage` | the page |
-| `PHX_SERVER` | `true`, when the release has Phoenix | `app.com` |
-| `DATABASE_PATH` | `/tmp/NAME.db` in the memory of the VM, when the release has `exqlite` | `app.com` |
+| `PORT`, `HOME` | `4000`, `/tmp` | `env.json` |
+| `PHX_HOST` | `localhost`: the host that `vm.js` sends, so that `check_origin` takes the WebSocket, when the release has Phoenix | `env.json` |
+| `SECRET_KEY_BASE` | a random value for each browser, in `localStorage`, when the release has Phoenix | the page (`secrets` of `env.json`) |
+| `PHX_SERVER` | `true`, when the release has Phoenix | `env.json` |
+| `DATABASE_PATH` | `/tmp/NAME.db` in the memory of the VM, when the release has `exqlite` | `env.json` |
+| The variables of `--env` and `--env-file` | their values, when `env.json` does not give the name | `release.bin` (`.release.json`) |
 
 A GitHub workflow builds the site of an app and publishes it on GitHub
 Pages: see "Publish on GitHub Pages" in the [README](../README.md#publish-on-github-pages).
@@ -1449,13 +1468,35 @@ more start, a SharedWorker that always fails gives the VM in the tab, and
 the fallback with no `SharedWorker`. On this computer,
 [`tests/page/phoenix_demo.sh`](../tests/page/phoenix_demo.sh) builds the
 site of `examples/phoenix_demo`. In headless Chromium on a local server
-(October 2026, with `--page`), the app showed in 2.4 to 4.2 s at the first
-visit. The
+(October 2026, with the site of a native `app.com`), the app showed in 2.4
+to 4.2 s at the first visit. In November 2026, the site of `release.bin`
+passed the same checks. The
 same page works in Firefox 157, with one VM for two tabs: the second tab
 was ready in 10 ms.
 
-Not tested yet: Safari, and Chrome for Android. Chrome 148 for Android
-has SharedWorker again, but nobody has checked what occurs to the VM when
+In Safari, [`tests/page/safari.mjs`](../tests/page/safari.mjs) checks a
+site with no WebDriver: it opens the site with `open -a Safari` or
+`xcrun simctl openurl`, and a probe in the page sends each step back to
+its server. The workflow
+[`safari.yml`](../.github/workflows/safari.yml) runs it by hand (Run
+workflow, with `edge` or the tag of a release), and the build of CI does
+not. On the `xcode-27` runner of GitHub (November 2026, the sites
+of `examples/phoenix_demo` and `examples/worker` at `/repo/`, built with
+the edge `beam.com`):
+
+| | Safari 27.0.1, macOS 27.0.1 | Safari 27.2, iPhone 18 Pro simulator, iOS 27.2 |
+|---|---|---|
+| JSPI, SharedWorker, service worker | yes | yes |
+| Phoenix demo: the app shows (the VM in the SharedWorker) | 3.2 s | 9.7 s |
+| A LiveView event, the link to the login page, the login POST | pass, 4.6 s in all | pass, 11.9 s in all |
+| Worker site: the shell connects and runs an expression | 4.0 s | 16.3 s |
+
+These checks do not cover the tabs (`--tabs` of `check.mjs`): two tabs,
+a reload, and the restore 35 s after the last tab closes. Nobody has
+checked what occurs to the VM when iOS puts Safari in the background.
+
+Not tested yet: Chrome for Android. Chrome 148 for Android has
+SharedWorker again, but nobody has checked what occurs to the VM when
 Android puts the tab in the background.
 
 The limits:

@@ -16,11 +16,14 @@ defmodule BeamComRustlerTest do
     old_force = System.get_env("RUSTLER_PRECOMPILED_FORCE_BUILD_ALL")
     old_unlinked = System.get_env("BEAM_COM_UNLINKED_NIFS")
     System.delete_env("BEAM_COM_UNLINKED_NIFS")
+    targets = ["TARGET_ARCH", "TARGET_OS", "TARGET_ABI", "RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH"]
+    old_targets = for name <- targets, do: {name, System.get_env(name)}
 
     on_exit(fn ->
       :application.unset_env(:rusty_csv, RustyCSV.Native)
       restore_env("RUSTLER_PRECOMPILED_FORCE_BUILD_ALL", old_force)
       restore_env("BEAM_COM_UNLINKED_NIFS", old_unlinked)
+      for {name, value} <- old_targets, do: restore_env(name, value)
 
       case old do
         :none -> :persistent_term.erase(:beam_com_rustler)
@@ -76,6 +79,281 @@ defmodule BeamComRustlerTest do
     test "the priv directory of beam_com stays" do
       :ok = :beam_com_rustler.force_build([])
       assert :beam_com_make.priv() == :persistent_term.get({:beam_com_rustler, :priv})
+    end
+  end
+
+  # On FreeBSD, OpenBSD and NetBSD, rustler_precompiled and elixir_make
+  # get the shared object of Linux: they have no build for such a system.
+  describe "the target of Linux on a BSD system and on an Intel Mac" do
+    test "a BSD system gets the target of Linux for its CPU" do
+      for system <- ["freebsd", "openbsd", "netbsd", "freebsd14.3"] do
+        assert [
+                 {~c"TARGET_ARCH", ~c"x86_64"},
+                 {~c"TARGET_OS", ~c"linux"},
+                 {~c"TARGET_ABI", ~c"gnu"}
+               ] ==
+                 :beam_com_rustler.linux_target(~c"x86_64-unknown-#{system}", [
+                   false,
+                   false,
+                   false
+                 ])
+      end
+    end
+
+    # The builds of macOS for x86_64 of vix and ex_pdfium need frameworks
+    # of macOS, which only dyld loads.
+    test "macOS on x86_64 gets the target of Linux for x86_64" do
+      for arch <- [~c"x86_64-apple-darwin", ~c"x86_64-apple-darwin23.6.0"] do
+        assert [
+                 {~c"TARGET_ARCH", ~c"x86_64"},
+                 {~c"TARGET_OS", ~c"linux"},
+                 {~c"TARGET_ABI", ~c"gnu"}
+               ] == :beam_com_rustler.linux_target(arch, [false, false, false])
+      end
+    end
+
+    test "another system, or a target variable with a value, gets nothing" do
+      for arch <- [~c"x86_64-pc-linux-gnu", ~c"aarch64-apple-darwin", ~c"x86_64", ~c""] do
+        assert [] == :beam_com_rustler.linux_target(arch, [false, false, false])
+      end
+
+      values = [
+        [~c"aarch64", false, false],
+        [false, ~c"freebsd", false],
+        [false, false, ~c"musl"]
+      ]
+
+      for v <- values do
+        assert [] == :beam_com_rustler.linux_target(~c"x86_64-unknown-freebsd", v)
+      end
+    end
+
+    test "force_build/1 sets the variables only on a BSD system or an Intel Mac" do
+      for name <- ["TARGET_ARCH", "TARGET_OS", "TARGET_ABI"], do: System.delete_env(name)
+      :ok = :beam_com_rustler.force_build([])
+      arch = :erlang.system_info(:system_architecture)
+
+      expected =
+        case :beam_com_rustler.linux_target(arch, [false, false, false]) do
+          [] -> nil
+          _ -> "linux"
+        end
+
+      assert expected == System.get_env("TARGET_OS")
+      # A value of the person stays.
+      System.put_env("TARGET_ABI", "musl")
+      :ok = :beam_com_rustler.linux_target()
+      assert "musl" == System.get_env("TARGET_ABI")
+    end
+  end
+
+  # The package rustler (a dep of tiktoken) replaces the module Rustler of
+  # beam.com while it compiles: the builder loads the module of beam.com
+  # again.
+  test "own_rustler/0 loads the module Rustler of beam.com again" do
+    own = :filename.join([:code.lib_dir(:beam_com), ~c"ebin", ~c"Elixir.Rustler.beam"])
+    :ok = :beam_com_rustler.own_rustler()
+    assert own == :code.which(Rustler)
+
+    {:ok, mod, bin} =
+      :compile.forms(
+        [
+          {:attribute, 1, :module, Rustler},
+          {:attribute, 1, :export, [{:package, 0}]},
+          {:function, 1, :package, 0, [{:clause, 1, [], [], [{:atom, 1, true}]}]}
+        ],
+        [:binary]
+      )
+
+    {:module, Rustler} = :code.load_binary(mod, ~c"/deps/rustler/ebin/Elixir.Rustler.beam", bin)
+    assert true == Rustler.package()
+    :ok = :beam_com_rustler.own_rustler()
+    assert own == :code.which(Rustler)
+    refute function_exported?(Rustler, :package, 0)
+    # The same for Rustler.Compiler.
+    compiler =
+      :filename.join([:code.lib_dir(:beam_com), ~c"ebin", ~c"Elixir.Rustler.Compiler.beam"])
+
+    assert compiler == :code.which(Rustler.Compiler)
+  end
+
+  # A program of -o has the precompiled NIFs of three platforms.
+  describe "the platforms of the precompiled NIFs" do
+    test "target_platform/1: the triples of Rust and the targets of cc_precompiler" do
+      p = &:beam_com_rustler.target_platform/1
+
+      for {target, platform} <- [
+            {"x86_64-unknown-linux-gnu", ~c"x86_64-linux"},
+            {"x86_64-linux-gnu", ~c"x86_64-linux"},
+            {~c"amd64-pc-linux-gnu", ~c"x86_64-linux"},
+            {"aarch64-unknown-linux-gnu", ~c"aarch64-linux"},
+            {"aarch64-linux-gnu", ~c"aarch64-linux"},
+            {"aarch64-apple-darwin", ~c"aarch64-darwin"},
+            {"arm64-apple-darwin23.1.0", ~c"aarch64-darwin"}
+          ] do
+        assert platform == p.(target), target
+      end
+
+      for target <- [
+            "x86_64-unknown-linux-musl",
+            "aarch64-linux-musl",
+            "x86_64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "riscv64gc-unknown-linux-gnu",
+            "armv7l-linux-gnueabihf",
+            "x86_64-unknown-freebsd",
+            "x86_64",
+            ""
+          ] do
+        assert :none == p.(target), target
+      end
+    end
+
+    test "other_targets/2: the first target of each other platform" do
+      targets = [
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-linux-gnu",
+        "aarch64-unknown-linux-gnu"
+      ]
+
+      assert [
+               {~c"aarch64-linux", "aarch64-unknown-linux-gnu"},
+               {~c"aarch64-darwin", "aarch64-apple-darwin"}
+             ] ==
+               :beam_com_rustler.other_targets(targets, ~c"x86_64-linux")
+
+      # The build of the current system is for no platform (macOS on
+      # x86_64): the program gets the three builds.
+      assert [
+               {~c"x86_64-linux", "x86_64-unknown-linux-gnu"},
+               {~c"aarch64-linux", "aarch64-unknown-linux-gnu"},
+               {~c"aarch64-darwin", "aarch64-apple-darwin"}
+             ] == :beam_com_rustler.other_targets(targets, :none)
+
+      assert [{~c"x86_64-linux", :none}, {~c"aarch64-linux", :none}] ==
+               :beam_com_rustler.other_targets(["aarch64-apple-darwin"], ~c"aarch64-darwin")
+    end
+
+    test "platform_dir/1, and the choice of the build" do
+      assert ~c"beam_com-aarch64-darwin" == :beam_com_rustler.platform_dir(~c"aarch64-darwin")
+      refute :beam_com_rustler.all_platforms()
+      :beam_com_rustler.platforms(:all)
+      assert :beam_com_rustler.all_platforms()
+      :beam_com_rustler.platforms(:host)
+      refute :beam_com_rustler.all_platforms()
+    end
+  end
+
+  # rustler_precompiled writes the metadata file of the module of the NIF
+  # just before it gives {:force_build, opts}: beam.com reads base_url,
+  # version, targets and nif_versions there.
+  describe "the metadata of rustler_precompiled" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      System.put_env("RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH", tmp_dir)
+      %{dir: tmp_dir}
+    end
+
+    test "metadata/1 reads the map of the module", %{dir: dir} do
+      File.write!(
+        Path.join(dir, "metadata-Elixir.Meta.Native.exs"),
+        ~s(%{base_url: {"https://example.com/v1", []}, version: "1.0.0", ) <>
+          ~s(targets: ["x86_64-unknown-linux-gnu"], nif_versions: ["2.16"]}\n)
+      )
+
+      assert %{base_url: {"https://example.com/v1", []}, version: "1.0.0"} =
+               :beam_com_rustler.metadata(Meta.Native)
+    end
+
+    test "no file, a bad file, or a file with no map gives none", %{dir: dir} do
+      assert :none == :beam_com_rustler.metadata(Absent.Native)
+      File.write!(Path.join(dir, "metadata-Elixir.Bad.Native.exs"), "%{base_url: ")
+      assert :none == :beam_com_rustler.metadata(Bad.Native)
+      File.write!(Path.join(dir, "metadata-Elixir.List.Native.exs"), "[1, 2]")
+      assert :none == :beam_com_rustler.metadata(List.Native)
+    end
+
+    test "precompiled/2 gives none with no RustlerPrecompiled", %{dir: dir} do
+      File.write!(
+        Path.join(dir, "metadata-Elixir.Meta.Native.exs"),
+        ~s(%{base_url: {"https://example.com/v1", []}, version: "1.0.0"}\n)
+      )
+
+      # The test project has no rustler_precompiled.
+      refute Code.ensure_loaded?(RustlerPrecompiled)
+      assert :none == :beam_com_rustler.precompiled(Meta.Native, otp_app: :meta, crate: "meta")
+    end
+  end
+
+  # ex_ratatui calls Rustler.Compiler.compile_crate/3 itself, and reads
+  # these keys of its result.
+  describe "compile_crate/3" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      System.put_env("RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH", tmp_dir)
+      :persistent_term.put(:beam_com_rustler, @linked)
+      %{dir: tmp_dir}
+    end
+
+    test "the path of the NIF and the load data of the options" do
+      assert %{
+               external_resources: [],
+               load_from: {:rusty_csv, "priv/native/librustycsv"},
+               load_data: 0,
+               load_data_fun: nil
+             } == Rustler.Compiler.compile_crate(:rusty_csv, [], crate: "rustycsv")
+
+      assert %{load_data: 7, load_data_fun: {M, :f}} =
+               Rustler.Compiler.compile_crate(:rusty_csv, [load_data: 7],
+                 otp_app: :rusty_csv,
+                 crate: :rustycsv,
+                 load_data: 1,
+                 load_data_fun: {M, :f}
+               )
+    end
+
+    test "nif_module/2: the module of the newest metadata file", %{dir: dir} do
+      assert :meta == :beam_com_rustler.nif_module(:meta, "meta")
+
+      for {module, app, crate, time} <- [
+            {"Meta.Old", :meta, "meta", 1},
+            {"Meta.Native", :meta, "meta", 3},
+            {"Meta.Other", :meta, "other", 4},
+            {"Other.Native", :other, "meta", 5}
+          ] do
+        file = Path.join(dir, "metadata-Elixir.#{module}.exs")
+        File.write!(file, inspect(%{otp_app: app, crate: crate}))
+        File.touch!(file, 1_700_000_000 + time)
+      end
+
+      File.write!(Path.join(dir, "metadata-Elixir.Bad.exs"), "%{")
+      assert Meta.Native == :beam_com_rustler.nif_module(:meta, "meta")
+    end
+
+    test "a crate that is not linked and has no metadata: the error names it" do
+      assert_raise RuntimeError, ~r/^:meta: the Rust crate meta is not in/, fn ->
+        Rustler.Compiler.compile_crate(:meta, [], otp_app: :meta, crate: "meta")
+      end
+    end
+
+    test "Rustler.Compiler has only compile_crate/3" do
+      assert [compile_crate: 3] == Rustler.Compiler.__info__(:functions)
+      assert Rustler.Compiler == Rustler.Compiler.__info__(:module)
+
+      for key <- [:macros, :attributes, :compile, :deprecated] do
+        assert [] == Rustler.Compiler.__info__(key)
+      end
+
+      for key <- [:md5, :exports_md5] do
+        assert :undefined == Rustler.Compiler.__info__(key)
+      end
+
+      assert nil == Rustler.Compiler.__info__(:struct)
     end
   end
 

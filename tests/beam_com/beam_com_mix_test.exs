@@ -580,6 +580,141 @@ defmodule BeamComMixTest do
       refute_received :write
     end
 
+    test "rebar_config/2: no plugin pc for a package with a linked NIF" do
+      config = [
+        erl_opts: [:debug_info],
+        plugins: [{:pc, ~c"~> 1.15"}, :pc, :other],
+        port_env: [{~c"CFLAGS", ~c"-Os"}],
+        port_specs: [{~c"priv/x.so", [~c"c_src/x.c"]}],
+        provider_hooks: [
+          pre: [{:compile, {:other, :compile}}],
+          post: [{:compile, {:pc, :compile}}, {:clean, {:pc, :clean}}, {:compile, :other}]
+        ],
+        artifacts: [~c"priv/x.so", ~c"priv/x.dll", ~c"priv/data.bin"]
+      ]
+
+      key = {:beam_com_mix, :linked}
+      old = :persistent_term.get(key, [])
+      on_exit(fn -> :persistent_term.put(key, old) end)
+      :persistent_term.put(key, [:esqlite])
+
+      without_pc = [
+        erl_opts: [:debug_info],
+        plugins: [:other],
+        provider_hooks: [
+          pre: [{:compile, {:other, :compile}}],
+          post: [{:compile, :other}]
+        ],
+        artifacts: [~c"priv/data.bin"]
+      ]
+
+      assert without_pc == :beam_com_mix.rebar_config(:esqlite, config)
+      # beam.com compiles the C code of port_specs itself (beam_com_cc), for
+      # a dep of the project. stream_data has no such file: a warning.
+      assert config == :beam_com_mix.rebar_config(:other, config)
+
+      assert capture_io(:stderr, fn ->
+               assert without_pc == :beam_com_mix.rebar_config(:stream_data, config)
+             end) =~ "the C code of stream_data is not compiled"
+
+      # The same for a hook that runs make. The Makefile does not work, and
+      # the make of the computer runs only when there is one.
+      hooks = [
+        pre_hooks: [
+          {~c"linux", :compile, ~c"make -C c_src"},
+          {~c"freebsd", :compile, ~c"gmake -C c_src"},
+          {:compile, ~c"echo"}
+        ],
+        post_hooks: [{:clean, ~c"make clean"}, {:eunit, ~c"make test"}]
+      ]
+
+      path = System.get_env("PATH")
+
+      on_exit(fn ->
+        System.put_env("PATH", path)
+        File.rm_rf!(Path.join(Mix.Project.build_path(), "beam_com_cc"))
+      end)
+
+      System.put_env("PATH", "/nowhere")
+
+      assert capture_io(:stderr, fn ->
+               assert [pre_hooks: [{:compile, ~c"echo"}], post_hooks: [{:eunit, ~c"make test"}]] ==
+                        :beam_com_mix.rebar_config(:stream_data, hooks)
+             end) =~ "the C code of stream_data is not compiled"
+
+      # A program for a port stays the work of pc.
+      port = Keyword.put(config, :port_specs, [{~c"priv/x", [~c"c_src/x.c"]}])
+      assert port == :beam_com_mix.rebar_config(:other, port)
+    end
+
+    # The copy of the project has no other task: Mix starts in it again.
+    test "compilers/1: a compiler that mix.exs defines", %{dir: dir} do
+      root = Path.join(to_string(dir), "own_cc")
+      File.mkdir_p!(Path.join(root, "c_src"))
+
+      write = fn files ->
+        for {name, text} <- files, do: File.write!(Path.join(root, name), text)
+      end
+
+      write.(%{
+        "mix.exs" => """
+        defmodule OwnCc.MixProject do
+          use Mix.Project
+          def project, do: [app: :own_cc, version: "1.0.0"]
+        end
+
+        defmodule Mix.Tasks.Compile.OwnCc do
+          def run(_), do: {_, 0} = System.cmd("make", ["lib"], stderr_to_stdout: true)
+        end
+        """,
+        "c_src/x.c" => "int x;"
+      })
+
+      lib = "lib: c_src/x.c\n\tmkdir -p priv\n\t$(CC) -shared -o priv/x.so $<\n"
+      build = Path.join(root, "_build")
+      old = for name <- ["MIX_BUILD_PATH", "BEAM_COM_CC"], do: {name, System.get_env(name)}
+      on_exit(fn -> System.put_env(old) end)
+      System.put_env("MIX_BUILD_PATH", build)
+
+      # The result, the output and the errors.
+      compilers = fn ->
+        errors =
+          capture_io(:stderr, fn ->
+            output =
+              capture_io(fn ->
+                Mix.Project.in_project(:own_cc, root, fn _ ->
+                  send(self(), {:compilers, :beam_com_mix.compilers([:own_cc, :elixir])})
+                end)
+              end)
+
+            send(self(), {:output, output})
+          end)
+
+        assert_received {:compilers, result}
+        assert_received {:output, output}
+        {result, output, errors}
+      end
+
+      # No Makefile, then one that makes a NIF.
+      assert {[:own_cc, :elixir], "", ""} == compilers.()
+      write.(%{"Makefile" => lib})
+      assert {[:elixir], output, ""} = compilers.()
+      assert output =~ "beam.com: compiled the C code of own_cc: x."
+      assert [_] = Path.wildcard(Path.join(build, "lib/own_cc/priv/x.*.so"))
+      assert {[:elixir], "", ""} == compilers.()
+
+      # A task that makes no NIF, and one with an error: Mix runs them.
+      write.(%{"Makefile" => "lib: c_src/x.c\n\ttouch header.h\n"})
+      assert {[:own_cc, :elixir], "", ""} == compilers.()
+      write.(%{"Makefile" => lib, "c_src/x.c" => "#error no\n"})
+      assert {[:own_cc, :elixir], "", errors} = compilers.()
+      assert errors =~ "of own_cc, so its own compiler runs: "
+      assert errors =~ "#error no"
+
+      System.put_env("BEAM_COM_CC", "0")
+      assert {[:own_cc, :elixir], "", ""} == compilers.()
+    end
+
     test "dependency/2: a project file in the directory of the deps" do
       assert :beam_com_mix.dependency(~c"/p/deps/tailwind/mix.exs", ~c"/p/deps")
       assert :beam_com_mix.dependency(~c"/p/deps/a/b/mix.exs", ~c"/p/deps/")
@@ -711,7 +846,7 @@ defmodule BeamComMixTest do
 
     test "started/0: a git dep of an https URL goes to the client when Mix has it" do
       :ok = :beam_com_mix.started()
-      opts = [git: "https://github.com/sntran/tailwind.com.git", tag: "v0.6.0", dest: "d"]
+      opts = [git: "https://github.com/sntran/tailwind.com.git", tag: "v0.6.2", dest: "d"]
 
       if System.find_executable("git") && System.get_env("BEAM_COM_GIT") != "client" do
         assert [Mix.SCM.Git, Mix.SCM.Path] == Mix.SCM.available()

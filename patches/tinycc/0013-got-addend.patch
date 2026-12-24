@@ -1,0 +1,28 @@
+A name of the GOT with another addend than -4
+
+The linker read the GOT at a fixed distance from the end of an instruction
+with no constant. cmpq $0, NAME@GOTPCREL(%rip), the usual test of GCC and
+clang for a weak function, has a constant of one byte, and the addend -5.
+The test read one byte of the next entry too, so the code could call a
+function that is not there.
+
+--- a/x86_64-link.c
++++ b/x86_64-link.c
+@@ -298,7 +298,7 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
+         case R_X86_64_GOTPCRELX:
+         case R_X86_64_REX_GOTPCRELX:
+             add32le(ptr, s1->got->sh_addr - addr +
+-                         get_sym_attr(s1, sym_index, 0)->got_offset - 4);
++                         get_sym_attr(s1, sym_index, 0)->got_offset + rel->r_addend);
+             break;
+         case R_X86_64_GOTPC32:
+             add32le(ptr, s1->got->sh_addr - addr + rel->r_addend);
+@@ -315,7 +315,7 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
+                     && sym->st_shndx != SHN_UNDEF)
+                     write64le(s1->got->data + attr->got_offset,
+                               sym->st_value - s1->tls_end);
+-                add32le(ptr, s1->got->sh_addr + attr->got_offset - addr - 4);
++                add32le(ptr, s1->got->sh_addr + attr->got_offset - addr + rel->r_addend);
+             }
+             break;
+         case R_X86_64_GOT32:

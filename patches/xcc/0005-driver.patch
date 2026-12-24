@@ -1,0 +1,591 @@
+diff --git a/src/util/util.c b/src/util/util.c
+index c35e85aa60..535a60acb9 100644
+--- a/src/util/util.c
++++ b/src/util/util.c
+@@ -20,7 +20,7 @@ static inline ssize_t getline(char **lineptr, size_t *n, FILE *stream) {
+ #endif
+ 
+ int isalnum_(int c) {
+-  return isalnum(c) || c == '_';
++  return isalnum(c) || c == '_' || c == '$';
+ }
+ 
+ int isutf8first(int c_) {
+@@ -317,12 +317,30 @@ void show_version(const char *exe, int arch) {
+ void error(const char *fmt, ...) {
+   va_list ap;
+   va_start(ap, fmt);
++  fprintf(stderr, "error: ");
+   vfprintf(stderr, fmt, ap);
+   va_end(ap);
+   fprintf(stderr, "\n");
+   exit(1);
+ }
+ 
++// A warning about a part of the program that does not work: on stderr, and in
++// the file BEAM_COM_CC_NOTES, because a build tool can hide stderr.
++void note(const char *fmt, ...) {
++  const char *path = getenv("BEAM_COM_CC_NOTES");
++  FILE *files[] = {stderr, path != NULL ? fopen(path, "a") : NULL};
++  for (int i = 0; i < 2; ++i) {
++    if (files[i] == NULL)
++      continue;
++    va_list ap;
++    va_start(ap, fmt);
++    vfprintf(files[i], fmt, ap);
++    va_end(ap);
++  }
++  if (files[1] != NULL)
++    fclose(files[1]);
++}
++
+ void show_error_line(const char *line, const char *p, int len) {
+   fprintf(stderr, "%s\n", line);
+   size_t pos = p - line;
+diff --git a/src/util/util.h b/src/util/util.h
+index 706de8d3e4..fdc79dd793 100644
+--- a/src/util/util.h
++++ b/src/util/util.h
+@@ -47,6 +47,7 @@ void show_version(const char *exe, int arch);
+ 
+ _Noreturn void error(const char *fmt, ...);
+ 
++void note(const char *fmt, ...);
+ void show_error_line(const char *line, const char *p, int len);
+ 
+ bool is_im8(int64_t x);
+diff --git a/src/wcc/wcc.c b/src/wcc/wcc.c
+index 2efda48d77..60803840af 100644
+--- a/src/wcc/wcc.c
++++ b/src/wcc/wcc.c
+@@ -36,15 +36,21 @@ enum SourceType {
+ typedef struct {
+   Table *exports;
+   Vector *lib_paths;
+-  Vector *defines;
++  Vector *predefs;
++  Vector *defines;  // NAME, NAME=VALUE, or -NAME for -U
++  Vector *includes;  // -include
+   Vector *sources;
+   const char *root;
++  bool long64;  // -mlong64
+   const char *ofn;
+   const char *entry_point;
+   enum OutType out_type;
+   enum SourceType src_type;
+   uint32_t stack_size;
+   bool nodefaultlibs, nostdlib, nostdinc;
++  bool shared;
++  bool depend, depend_phony;  // -MMD, -MP
++  const char *depend_file, *depend_target;  // -MF, -MT
+ 
+   WasmLinkerOptions linker_opts;
+ } Options;
+@@ -86,8 +92,8 @@ static bool add_lib(Vector *lib_paths, const char *fn, Vector *sources) {
+ 
+ // search 'wlibXXX.a' from library paths.
+ static const char *search_library(Vector *lib_paths, const char *libname) {
+-  char libfn[128];  // TODO: Avoid overflow.
+-  snprintf(libfn, sizeof(libfn), "wlib%s.a", libname);
++  char libfn[128];
++  snprintf(libfn, sizeof(libfn), "lib%s.a", libname);
+ 
+   for (int i = 0; i < lib_paths->len; ++i) {
+     const char *dir = lib_paths->data[i];
+@@ -112,6 +118,7 @@ static void init_compiler(void) {
+   set_fixnum_size(FX_SHORT, 2, 2);
+   set_fixnum_size(FX_INT,   4, 4);
+   set_fixnum_size(FX_LONG,  4, 4);
++  set_fixnum_size(FX_LONG64, 8, 8);
+   set_fixnum_size(FX_LLONG, 8, 8);
+   set_fixnum_size(FX_ENUM,  4, 4);
+ 
+@@ -164,14 +171,12 @@ static const char *output_wasm_obj(const char *src, const char *ofn, Options *op
+   FILE *ofp;
+   const char *outfn = NULL;
+   if (out_type >= OutExecutable) {
+-    char template[] = "/tmp/xcc-XXXXXX.o";
+-    int obj_fd = mkstemps(template, 2);
+-    if (obj_fd == -1) {
+-      perror("Failed to open output file");
+-      exit(1);
+-    }
+-    char *tmpfn = strdup(template);
+-    ofp = fdopen(obj_fd, "wb");
++    // Next to the output: each system can write there.
++    const char *base = ofn != NULL ? ofn : "a";
++    size_t len = strlen(base) + 32;
++    char *tmpfn = malloc_or_die(len);
++    snprintf(tmpfn, len, "%s.%d-%d.o", base, (int)getpid(), remove_on_exit.len);
++    ofp = fopen(tmpfn, "wb");
+     outfn = tmpfn;
+     vec_push(&remove_on_exit, tmpfn);
+   } else {
+@@ -181,7 +186,7 @@ static const char *output_wasm_obj(const char *src, const char *ofn, Options *op
+     ofp = fopen(outfn, "wb");
+   }
+   if (ofp == NULL) {
+-    error("Cannot open output file");
++    error("Cannot open output file: %s", outfn);
+   } else {
+     emit_wasm(ofp, opts->linker_opts.import_module_name, exports, decls);
+     assert(compile_error_count == 0);
+@@ -190,6 +195,51 @@ static const char *output_wasm_obj(const char *src, const char *ofn, Options *op
+   return outfn;
+ }
+ 
++// -MMD: a rule of make for the files that the object comes from.
++static void write_path(FILE *fp, const char *path) {
++  for (; *path != '\0'; ++path) {
++    if (*path == ' ' || *path == '#')
++      fputc('\\', fp);
++    if (*path == '$')
++      fputc('$', fp);
++    fputc(*path, fp);
++  }
++}
++
++static void write_depend(const char *src, const char *outfn, Options *opts) {
++  const char *fn = opts->depend_file != NULL ? opts->depend_file : change_ext(outfn, "d");
++  FILE *fp = fopen(fn, "w");
++  if (fp == NULL)
++    error("Cannot open file: %s", fn);
++  if (opts->depend_target != NULL)
++    fputs(opts->depend_target, fp);
++  else
++    write_path(fp, outfn);
++  fputc(':', fp);
++  const char *own = JOIN_PATHS(opts->root, "include/");
++  Vector *headers = new_vector();
++  for (int i = 0; i < pp_files->len; ++i) {
++    const char *file = pp_files->data[i];
++    bool found = strncmp(file, own, strlen(own)) == 0 || strcmp(file, src) == 0;
++    for (int j = 0; !found && j < headers->len; ++j)
++      found = strcmp(headers->data[j], file) == 0;
++    if (!found)
++      vec_push(headers, file);
++  }
++  fputc(' ', fp);
++  write_path(fp, src);
++  for (int i = 0; i < headers->len; ++i) {
++    fputs(" \\\n  ", fp);
++    write_path(fp, headers->data[i]);
++  }
++  fputc('\n', fp);
++  for (int i = 0; opts->depend_phony && i < headers->len; ++i) {
++    write_path(fp, headers->data[i]);
++    fputs(":\n", fp);
++  }
++  fclose(fp);
++}
++
+ int compile_csource(const char *src, const char *ofn, Vector *obj_files, Options *opts) {
+   FILE *ppout;
+   enum OutType out_type = opts->out_type;
+@@ -202,10 +252,25 @@ int compile_csource(const char *src, const char *ofn, Vector *obj_files, Options
+ 
+   init_preprocessor(ppout);
+ 
++  // The files of the preprocessor, for -MMD.
++  pp_files = new_vector();
++  for (int i = 0; i < opts->predefs->len; ++i)
++    define_macro(opts->predefs->data[i]);
++  if (!opts->nostdinc) {
++    const char *predef = JOIN_PATHS(opts->root, "include/wcc_predef.h");
++    if (is_file(predef))
++      do_preprocess(predef);
++  }
++  // -D and -U, in their order.
+   for (int i = 0; i < opts->defines->len; ++i) {
+     const char *def = opts->defines->data[i];
+-    define_macro(def);
++    if (def[0] == '-')
++      undef_macro(def + 1, def + strlen(def));
++    else
++      define_macro(def);
+   }
++  for (int i = 0; i < opts->includes->len; ++i)
++    do_preprocess(opts->includes->data[i]);
+ 
+   do_preprocess(src);
+   if (out_type == OutPreprocess) {
+@@ -240,6 +305,8 @@ int compile_csource(const char *src, const char *ofn, Vector *obj_files, Options
+     return 3;
+ 
+   vec_push(obj_files, outfn);
++  if (opts->depend && out_type == OutObject)
++    write_depend(src, outfn, opts);
+   return 0;
+ }
+ 
+@@ -253,11 +320,15 @@ static void parse_linker_options(const char *arg, WasmLinkerOptions *lopts) {
+     OPT_ALLOW_UNDEFINED,
+     OPT_EXPORT_ALL,
+     OPT_EXPORT_TABLE,
++    OPT_GC_SECTIONS,
++    OPT_NO_GC_SECTIONS,
+   };
+   static const struct option kOptions[] = {
+     {"-allow-undefined", no_argument, OPT_ALLOW_UNDEFINED},
+     {"-export-all", no_argument, OPT_EXPORT_ALL},
+     {"-export-table", no_argument, OPT_EXPORT_TABLE},
++    {"-gc-sections", no_argument, OPT_GC_SECTIONS},
++    {"-no-gc-sections", no_argument, OPT_NO_GC_SECTIONS},
+ 
+     {NULL},
+   };
+@@ -277,6 +348,10 @@ static void parse_linker_options(const char *arg, WasmLinkerOptions *lopts) {
+       case OPT_EXPORT_TABLE:
+         lopts->export_table = true;
+         break;
++      case OPT_GC_SECTIONS:
++      case OPT_NO_GC_SECTIONS:
++        lopts->no_gc_sections = kOptions[i].val == OPT_NO_GC_SECTIONS;
++        break;
+       }
+       return;
+     }
+@@ -307,8 +382,33 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+     OPT_STD,
+     OPT_PEDANTIC,
+     OPT_MMD,
++    OPT_MP,
++    OPT_MF,
++    OPT_MT,
++    OPT_SHARED,
++    OPT_INCLUDE,
++    OPT_IGNORE,
++    OPT_NO_WARNINGS,
++    OPT_MACHINE,
+   };
+   static const struct option kOptions[] = {
++    {"shared", no_argument, OPT_SHARED},  // A NIF library
++    {"include", required_argument, OPT_INCLUDE},  // A file before each source
++    {"iquote", required_argument, 'I'},
++    {"MMD", no_argument, OPT_MMD},
++    {"MD", no_argument, OPT_MMD},
++    {"MP", no_argument, OPT_MP},
++    {"MF", required_argument, OPT_MF},
++    {"MT", required_argument, OPT_MT},
++    {"MQ", required_argument, OPT_MT},
++    {"pthread", no_argument, OPT_IGNORE},
++    {"pipe", no_argument, OPT_IGNORE},
++    {"static", no_argument, OPT_IGNORE},
++    {"traditional-cpp", no_argument, OPT_IGNORE},
++    {"w", no_argument, OPT_NO_WARNINGS},
++    {"s", no_argument, OPT_IGNORE},
++    {"rdynamic", no_argument, OPT_IGNORE},
++    {"m", optional_argument, OPT_MACHINE},  // -msse4.2: for another CPU
+     {"c", no_argument},  // Output .o
+     {"E", no_argument},  // Output preprocess result
+     {"I", required_argument},  // Add include path
+@@ -319,6 +419,7 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+     {"D", required_argument},  // Define macro
+     {"U", required_argument},  // Undefine macro
+     {"C", no_argument},  // Do not discard comments
++    {"B", required_argument},  // The directory of include/ and lib/
+     {"o", required_argument},  // Specify output filename
+     {"x", required_argument},  // Specify code type
+     {"e", required_argument},  // Export names
+@@ -341,12 +442,11 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+     {"W", optional_argument},
+ 
+     // Suppress warnings
+-    {"O", required_argument, OPT_OPTIMIZE},
+-    {"g", required_argument, OPT_DEBUGINFO},
++    {"O", optional_argument, OPT_OPTIMIZE},
++    {"g", optional_argument, OPT_DEBUGINFO},
+     {"ansi", no_argument, OPT_ANSI},
+     {"std", required_argument, OPT_STD},
+     {"pedantic", no_argument, OPT_PEDANTIC},
+-    {"MMD", no_argument, OPT_MMD},
+ 
+     {NULL},
+   };
+@@ -371,6 +471,9 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+     case OPT_DUMP_VERSION:
+       show_version(NULL, -1);
+       exit(0);
++    case 'B':
++      opts->root = optarg;
++      break;
+     case 'o':
+       opts->ofn = optarg;
+       break;
+@@ -409,16 +512,11 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+       break;
+     case 'U':
+       {
+-        Vector *defines = opts->defines;
+-        for (int i = 0; i < defines->len; ++i) {
+-          const char *str = defines->data[i];
+-          char *end = strchr(str, '=');
+-          size_t len = end != NULL ? (size_t)(end - str) : strlen(str);
+-          if (strncmp(str, optarg, len) == 0 && optarg[len] == '\0') {
+-            vec_remove_at(defines, i);
+-            break;
+-          }
+-        }
++        StringBuffer sb;
++        sb_init(&sb);
++        sb_append(&sb, "-", NULL);
++        sb_append(&sb, optarg, NULL);
++        vec_push(opts->defines, sb_to_string(&sb));
+       }
+       break;
+     case 'C':
+@@ -512,10 +610,8 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+ 
+     case 'W':
+       if (optarg != NULL) {
+-        if (strcmp(optarg, "error") == 0) {
+-          cc_flags.warn_as_error = true;
+-          break;
+-        }
++        if (strcmp(optarg, "error") == 0)
++          break;  // The warnings of wcc are not those of the author's compiler.
+         if (strcmp(optarg, "all") == 0) {
+           // Assume all members are bool.
+           for (bool *p = (bool*)&cc_flags.warn; p < (bool*)(&cc_flags.warn + 1); ++p)
+@@ -534,9 +630,7 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+         fprintf(stderr, "Warning: missing argument for -W\n");
+         break;
+       }
+-      if (strcmp(optarg, "error") == 0) {
+-        cc_flags.warn_as_error = true;
+-      } else if (!parse_wopt(optarg, opt == 'W')) {
++      if (!parse_wopt(optarg, opt == 'W')) {
+         // Silently ignored.
+         // fprintf(stderr, "Warning: unknown option for -W: %s\n", optarg);
+       }
+@@ -547,9 +641,35 @@ static void parse_options(int argc, char *argv[], Options *opts) {
+     case OPT_ANSI:
+     case OPT_STD:
+     case OPT_PEDANTIC:
+-    case OPT_MMD:
++    case OPT_IGNORE:
+       // Silently ignored.
+       break;
++    case OPT_MACHINE:
++      // As the option of GCC for MIPS. The others are for another CPU.
++      if (optarg != NULL && (strcmp(optarg, "long64") == 0 || strcmp(optarg, "long32") == 0))
++        opts->long64 = strcmp(optarg, "long64") == 0;
++      break;
++    case OPT_NO_WARNINGS:
++      cc_flags.no_warnings = true;
++      break;
++    case OPT_MMD:
++      opts->depend = true;
++      break;
++    case OPT_MP:
++      opts->depend_phony = true;
++      break;
++    case OPT_MF:
++      opts->depend_file = optarg;
++      break;
++    case OPT_MT:
++      opts->depend_target = optarg;
++      break;
++    case OPT_SHARED:
++      opts->shared = true;
++      break;
++    case OPT_INCLUDE:
++      vec_push(opts->includes, optarg);
++      break;
+     }
+   }
+ }
+@@ -577,9 +697,9 @@ static int do_link(Vector *obj_files, Options *opts) {
+   return 1;
+ #else
+   if (!opts->nostdlib)
+-    add_lib(opts->lib_paths, "wcrt0.a", obj_files);
++    add_lib(opts->lib_paths, opts->shared ? "crt1-reactor.o" : "crt1-command.o", obj_files);
+   if (!opts->nodefaultlibs && !opts->nostdlib)
+-    add_lib(opts->lib_paths, "wlibc.a", obj_files);
++    add_lib(opts->lib_paths, "libc.a", obj_files);
+ 
+   const char *outfn = opts->ofn != NULL ? opts->ofn : "a.wasm";
+ 
+@@ -619,11 +739,18 @@ static bool do_compile1(char *src, Options *opts, Vector *obj_files) {
+       UNUSED(search_library);
+       vec_push(obj_files, src);
+ #else
+-      const char *path = search_library(opts->lib_paths, optarg);
++      // The C library has the functions of these.
++      static const char *const kInLibc[] = {"c", "m", "pthread", "dl", "rt", "util", "crypt"};
++      const char *lib = src + 2;
++      for (int i = 0; i < (int)ARRAY_SIZE(kInLibc); ++i) {
++        if (strcmp(lib, kInLibc[i]) == 0)
++          return true;
++      }
++      const char *path = search_library(opts->lib_paths, lib);
+       if (path != NULL) {
+         vec_push(obj_files, path);
+       } else {
+-        fprintf(stderr, "%s: library not found\n", optarg);
++        fprintf(stderr, "error: no library -l%s for WebAssembly\n", lib);
+         // ++error_count;
+         return false;
+       }
+@@ -647,7 +774,7 @@ static bool do_compile1(char *src, Options *opts, Vector *obj_files) {
+ 
+   switch (st) {
+   case UnknownSource:
+-    fprintf(stderr, "Unknown source type: %s\n", src);
++    fprintf(stderr, "error: %s is not C code\n", src);
+     return false;  // exit
+   case Clanguage:
+     {
+@@ -680,6 +807,19 @@ static int do_compile(Options *opts) {
+   if (opts->out_type < OutExecutable)
+     return 0;
+ 
++  if (opts->shared) {
++    // The library of a NIF: erl_nif.h gives these functions
++    // (docs/NIFS.md of BEAM.com).
++    static const char *const kExports[] = {
++      "_initialize", "nif_init", "erl_nif_wasm_malloc", "erl_nif_wasm_free", "erl_nif_wasm_chdir",
++    };
++    for (int i = 0; i < (int)ARRAY_SIZE(kExports); ++i) {
++      const Name *name = alloc_cname(kExports[i]);
++      table_put(opts->exports, name, (void*)name);
++    }
++    opts->entry_point = "";
++    opts->linker_opts.stub_undefined = true;
++  }
+   if (opts->entry_point == NULL) {
+     opts->entry_point = "_start";
+   }
+@@ -694,7 +834,12 @@ static int do_compile(Options *opts) {
+ }
+ 
+ int main(int argc, char *argv[]) {
+-#if defined(__wasm)
++  if (argc >= 3 && strcmp(argv[1], "-ar") == 0)
++    return ar_main(argc - 2, argv + 2);
++
++#if defined(WCC_ROOT)
++  const char *root = WCC_ROOT;
++#elif defined(__wasm)
+   const char *root = "/usr";
+ #else
+   const char *root = dirname(strdup(argv[0]));
+@@ -704,14 +849,17 @@ int main(int argc, char *argv[]) {
+   }
+ #endif
+ 
+-  Vector *defines = new_vector();
++  Vector *predefs = new_vector();
+   static const char *kPredefinedMacros[] = {
++    "__wasm__",
++    "__wasm32__",
++    "__wasi__",
+     "__XCC",
+     "__ILP32__",
+     "__wasm",
+     "__wasm32",
+     "__STDC__",
+-    "__STDC_VERSION__=199901L",
++    "__STDC_VERSION__=201710L",
+     "__SIZEOF_POINTER__=4",
+     "__SIZEOF_INT__=4",
+     "__SIZEOF_LONG__=4",
+@@ -732,12 +880,14 @@ int main(int argc, char *argv[]) {
+ #endif
+   };
+   for (size_t i = 0; i < ARRAY_SIZE(kPredefinedMacros); ++i)
+-    vec_push(defines, kPredefinedMacros[i]);
++    vec_push(predefs, kPredefinedMacros[i]);
+ 
+   Options opts = {
+     .exports = alloc_table(),
+     .lib_paths = new_vector(),
+-    .defines = defines,
++    .predefs = predefs,
++    .defines = new_vector(),
++    .includes = new_vector(),
+     .sources = new_vector(),
+     .root = root,
+     .ofn = NULL,
+@@ -753,6 +903,10 @@ int main(int argc, char *argv[]) {
+     },
+   };
+   parse_options(argc, argv, &opts);
++  if (opts.long64) {
++    cc_flags.long64 = JOIN_PATHS(opts.root, "include/");
++    vec_push(opts.predefs, "__WCC_LONG64__");
++  }
+ 
+   if (opts.sources->len == 0) {
+     fprintf(stderr, "No input files\n\n");
+@@ -761,7 +915,8 @@ int main(int argc, char *argv[]) {
+   }
+ 
+   if (!opts.nostdinc) {
+-    add_inc_path(INC_AFTER, JOIN_PATHS(root, "include"));
++    add_inc_path(INC_AFTER, JOIN_PATHS(opts.root, "include"));
++    add_inc_path(INC_AFTER, JOIN_PATHS(opts.root, "erl"));
+   }
+ 
+   VERBOSES("### Exports\n");
+@@ -772,7 +927,7 @@ int main(int argc, char *argv[]) {
+   VERBOSES("\n");
+ 
+   if (opts.out_type >= OutExecutable) {
+-    vec_push(opts.lib_paths, JOIN_PATHS(root, "lib"));
++    vec_push(opts.lib_paths, JOIN_PATHS(opts.root, "lib"));
+   }
+ 
+   atexit(remove_tmp_files);
+diff --git a/src/wcc/wcc.h b/src/wcc/wcc.h
+index 68e06f403f..ef7b088b95 100644
+--- a/src/wcc/wcc.h
++++ b/src/wcc/wcc.h
+@@ -18,7 +18,7 @@ typedef struct Type Type;
+ typedef struct VarInfo VarInfo;
+ typedef struct Vector Vector;
+ 
+-#define DEFAULT_STACK_SIZE  (8 * 1024)
++#define DEFAULT_STACK_SIZE  (1024 * 1024)
+ #define STACK_ALIGN         (16)
+ 
+ #define I32_SIZE  (4)  //sizeof(int32_t)
+@@ -113,7 +113,7 @@ static inline int get_func_type_index(const Type *type) {
+   return getsert_func_type_index(type, false);
+ }
+ 
+-void modify_ast_for_setjmp(int n);
++void modify_ast_for_setjmp(Stmt **pstmt);
+ 
+ // gen_wasm
+ extern DataStorage *curcodeds;
+@@ -215,14 +215,27 @@ TableInfo *getsert_indirect_function_table(void);
+ 
+ void write_wasm_header(FILE *ofp);
+ 
++typedef struct SetjmpInfo {
++  Expr *call;
++  struct GotoLabel *label;
++} SetjmpInfo;
++
+ typedef struct FuncExtra {
+   FuncInfo *finfo;
+   DataStorage *code;
+   Vector *reloc_code;  // <RelocInfo*>
+-  int setjmp_count;
++  VarInfo *dispatch_pc;  // Not NULL: the function uses the dispatch loop for goto.
++  Vector *setjmps;  // <SetjmpInfo*>, or NULL.
++  VarInfo *jmp_value, *jmp_env, *jmp_frame;  // See traverse_setjmp.c.
+   size_t offset;  // from code section top (exclude section size).
+ } FuncExtra;
+ 
++TagInfo *register_longjmp_tag(void);
++void gen_tag_index(TagInfo *ti);
++int get_label_position(const struct GotoLabel *label);
++
++int ar_main(int argc, char *argv[]);
++
+ Expr *get_sp_var(void);
+ unsigned char to_wtype(const Type *type);
+ /// Whether this global variable put on data section.

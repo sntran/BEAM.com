@@ -18,18 +18,21 @@
 %% that the WebAssembly runtime reads, and no native program.
 -module(beam_com_build).
 
--export([run/1, allow/2, check_target/1, split_dir/1, temp_dir/1, executable/0]).
+-export([run/1, missing_nifs/0, allow/2, check_target/1, split_dir/1, temp_dir/1, new_dir/2, executable/0,
+         build_env/1]).
 
 -ifdef(TEST).
 -export([default_output/1, base_apps/1, base/1, script/1, app_dir/1,
          select_apps/3, app_files/1, release/5, relocate/2, with_dirs/1,
-         parents/1, keep/2, slashes/2, generate/2, native/2,
+         parents/1, keep/3, nif_libs/1, slashes/2, generate/2, native/2,
          base_kind/1, check_base/2,
-         tool/2, main/3, with_main/2, priv_files/1, extract/3, hash/1,
+         tool/2, main/3, with_main/2, priv_files/1, extract/3, hash/1, platform_file/1,
+         platform_apps/1, nif_platforms/1, nif_edge/1, app_names/1, deps/2, copy_priv/2,
          without_docs/3,
          with_extract/2, compile_all/2, first_names/1, mix_release/3, why/1,
-         install_dep/3,
-         programs/1, release_programs/2, release_extract/3, boot_extract/5]).
+         install_dep/3, elixir_make/4,
+         programs/1, release_programs/2, release_extract/3, boot_extract/5,
+         env_lines/2, boot_env/3, release_boot_env/5, project_boot_env/2]).
 -endif.
 
 -include_lib("kernel/include/file.hrl").
@@ -40,28 +43,14 @@
 
 %% Opts: input, apps, and optionally output. root (the zip, "/zip") and
 %% exe (the path of this executable) are for the tests.
-%% --page: OUTPUT is a directory, a static site that runs the app in the
-%% browser: OUTPUT/app.com (the native file) and the page of the
-%% WebAssembly runtime (beam_com_wasm:write_site/5).
-run(#{page := true} = Opts) ->
-    maps:get(target, Opts, none) =:= ?WASM andalso
-        throw({error, "--page writes a site with a native app.com, not with --target wasm32", []}),
-    maps:get(edge, Opts, true) =:= false andalso
-        throw({error, "--page needs the edge part of app.com: not with --no-edge", []}),
-    Dir = case Opts of
-              #{output := O} -> string:trim(slashes(O, os:type()), trailing, "/\\");
-              _ -> throw({error, "--page needs -o DIR, the directory of the site", []})
-          end,
-    filelib:is_regular(Dir) andalso
-        throw({error, "~ts: a file; --page writes a directory", [Dir]}),
-    ok = filelib:ensure_path(Dir),
-    run((maps:remove(page, Opts))#{output => filename:join(Dir, "app.com"), site => Dir});
 run(#{input := Input0, apps := ExtraApps} = Opts0) ->
+    _ = persistent_term:erase({?MODULE, missing_nifs}),
     Wasm0 = maps:get(target, Opts0, none) =:= ?WASM,
     Wasm0 andalso maps:get(edge, Opts0, true) =:= false andalso
         throw({error, "--no-edge is for native files, not for --target wasm32", []}),
-    Opts = edge_file(Opts0),
-    check_edge_only(Opts),
+    Opts1 = edge_file(Opts0),
+    check_edge_only(Opts1),
+    Opts = Opts1#{build_env => build_env(Opts1)},
     Input = string:trim(slashes(Input0, os:type()), trailing, "/\\"),
     Output = slashes(maps:get(output, Opts, default_output(Input)), os:type()),
     Root = maps:get(root, Opts, ?ROOT),
@@ -83,6 +72,11 @@ build_dir(Input, Output, Opts, ExtraApps, Base, Root) ->
         {true, Rel} -> beam_com_wasm:write(Output, Rel, Opts#{root => Root});
         {false, Rel} -> release_exe(Input, Output, Opts, Rel, Root)
     end.
+
+%% The packages of the last build that have no NIF because a download
+%% failed (elixir_make/4). A later build can give them their NIF.
+missing_nifs() ->
+    persistent_term:get({?MODULE, missing_nifs}, []).
 
 %% A Mix project that only Mix can build (beam_com_mix:reasons/1), or
 %% any Mix project with --tool mix-release: Mix makes its release in a
@@ -141,7 +135,9 @@ mix_release(Input, Output, Opts) ->
             io:format("~ts: Mix gets the deps of ~ts and makes its release (~ts)~n",
                       [beam_com:name(), Input, why(Reasons)]),
             Out = temp_dir("mix_release"),
-            {Out, beam_com_mix:release(Input, #{out => Out})}
+            {Out, beam_com_mix:release(Input, #{out => Out,
+                                                nif_platforms => nif_platforms(Opts),
+                                                nif_edge => nif_edge(Opts)})}
     end.
 
 %% The options of the build (and the escript of mix.exs) that only the
@@ -186,10 +182,36 @@ check_edge_only(_Opts) ->
 
 build_input(Input, Output, Opts, ExtraApps, Base, Root) ->
     DepsLib = temp_dir("deps"),
+    %% The precompiled NIFs of the packages: a program of -o gets the
+    %% build of each platform, and runs on each system (beam_com_rustler:
+    %% platforms/1).
+    beam_com_rustler:platforms(nif_platforms(Opts)),
+    beam_com_cc:edge(nif_edge(Opts)),
     try build(Input, Output, Opts, ExtraApps, Base, Root, DepsLib)
     after
+        beam_com_rustler:platforms(host),
+        beam_com_cc:edge(none),
         [code:del_path(P) || P <- code:get_path(), lists:prefix(DepsLib, P)],
         file:del_dir_r(DepsLib)
+    end.
+
+%% The precompiled NIFs of a build: all, the build of each platform (a
+%% program of -o), or host, the build of the computer only (the run of a
+%% project, and a file for WebAssembly).
+nif_platforms(#{target := ?WASM}) -> host;
+nif_platforms(Opts) -> maps:get(nif_platforms, Opts, all).
+
+%% The C code for WebAssembly (beam_com_cc:edge/1): wanted for a file or a
+%% directory of only the edge, optional for the edge part of a program of
+%% -o, and none for the run of a project (nif_platforms is host then) or
+%% when the program has no edge part.
+nif_edge(#{target := ?WASM}) -> wanted;
+nif_edge(#{edge_only := true}) -> wanted;
+nif_edge(Opts) ->
+    case maps:get(edge, Opts, true) andalso maps:get(nif_platforms, Opts, all) =:= all
+        andalso beam_com_wasm:edge_runtime(maps:get(root, Opts, ?ROOT)) =/= none of
+        true -> optional;
+        false -> none
     end.
 
 build(Input, Output, Opts, ExtraApps0, Base0, Root, DepsLib) ->
@@ -215,7 +237,9 @@ build(Input, Output, Opts, ExtraApps0, Base0, Root, DepsLib) ->
     %% The priv directories that must be real files (beam_com_script).
     Extract = extract(App, [D || #{name := N} = D <- Deps, lists:member(N, Apps0)],
                       maps:get(extract_priv, Opts, [])),
-    Apps = case Extract =/= [] andalso not lists:member(beam_com_script, Apps0) of
+    %% beam_com_script also sets the variables of --env (boot_env/3).
+    Script = Extract =/= [] orelse (maps:get(build_env, Opts, []) =/= [] andalso not Wasm),
+    Apps = case Script andalso not lists:member(beam_com_script, Apps0) of
                true -> select_apps(App, ExtraApps ++ [beam_com_script], Base);
                false -> Apps0
            end,
@@ -259,17 +283,17 @@ zip_app_files(Dir) ->
         filelib:is_regular(F), Rel <- [lists:nthtail(Len, filename:split(F))],
         {ok, Data} <- [read_file(F)]].
 
-write_exe(Output, Opts, App, Apps, Kept, DepFiles, Release, Base0, Root, Exec) ->
+write_exe(Output, Opts, App, Apps, Kept, DepFiles, Release0, Base0, Root, Exec) ->
+    {Release, Originals} = project_boot_env(Release0, maps:get(build_env, Opts, [])),
     {ok, Bin} = base(Opts),
     Files = app_files(App) ++ DepFiles ++ Release ++ without_docs(Kept, Base0, Root),
-    Keep = keep(Kept, Base0),
+    Keep = keep(Kept, Base0, nif_libs(Files, Opts)),
     Rel = #{name => atom_to_list(maps:get(name, App)), vsn => maps:get(vsn, App), kind => beam_com},
-    Edge = edge(Files, [], Bin, Keep, Rel, Opts, Root),
+    Edge = edge(Files, Originals, Bin, Keep, Rel, Opts, Root),
     Data = output_data(Bin, Keep, with_dirs(Files ++ sandbox_files(Opts)) ++ Edge, Edge, Exec,
                        Opts),
     write_output(Output, Data, mode(Opts)),
-    summary(Output, Data, Rel, Apps, Edge, Opts),
-    site(Opts, Rel, Files, Edge, Root).
+    summary(Output, Data, Rel, Apps, Edge, Opts).
 
 %% A release directory: the new file has the applications of the release,
 %% and the applications of the zip of beam.com that the release names but
@@ -288,12 +312,15 @@ release_exe(Dir, Output, Opts, #{name := Name, vsn := Vsn, kind := Kind, files :
     ZipDirs = ["lib/" ++ atom_to_list(A) ++ "-" ++ V ++ "/" || {A, V} <- InZip],
     Own = [F || {P, _} = F <- Files0, not lists:prefix("tmp/", P),
                 not lists:any(fun(D) -> lists:prefix(D, P) end, ZipDirs)],
-    Extract = release_extract(Own, maps:get(extract_priv, Opts, []), Dir),
+    Extract = release_extract(Own, maps:get(extract_priv, Opts, []) ++ platform_apps(Own), Dir),
     %% The boot script calls beam_com_script, from the zip of beam.com.
-    Script = [beam_com_script || Extract =/= [], not lists:keymember(beam_com_script, 1, InZip)],
+    Env = maps:get(build_env, Opts, []),
+    Script = [beam_com_script || Extract =/= [] orelse Env =/= [],
+                                 not lists:keymember(beam_com_script, 1, InZip)],
     Kept = [A || {A, _} <- InZip] ++ Script,
     {Native0, Changed0} = native_release(Own, Kind, Rel),
-    {Native, Changed} = boot_extract(Native0, Changed0, Vsn, Extract, Base0),
+    {Native1, Changed1} = boot_extract(Native0, Changed0, Vsn, Extract, Base0),
+    {Native, Changed} = release_boot_env(Native1, Changed1, Vsn, Env, Base0),
     Kind =:= mix andalso env_warning(Dir, Vsn, Opts),
     %% The runtime reads the files of the release as they are, and
     %% tmp/run.runtime.config of a Mix release (beam_com_wasm:meta/1).
@@ -301,22 +328,12 @@ release_exe(Dir, Output, Opts, #{name := Name, vsn := Vsn, kind := Kind, files :
         ++ [F || {"tmp/" ++ _, _} = F <- Files0],
     {ok, Bin} = base(Opts),
     Files = Native ++ without_docs(Kept, Base0, Root),
-    Keep = keep(Kept, Base0),
+    Keep = keep(Kept, Base0, nif_libs(Files, Opts)),
     Edge = edge(Files, Originals, Bin, Keep, maps:with([name, vsn, kind], Rel), Opts, Root),
     Data = output_data(Bin, Keep, with_dirs(Files ++ sandbox_files(Opts)) ++ Edge, Edge,
                        release_programs(Dir, Native), Opts),
     write_output(Output, Data, mode(Opts)),
-    summary(Output, Data, Rel, [A || {A, _} <- RelApps], Edge, Opts),
-    site(Opts, Rel, Files, Edge, Root).
-
-%% --page: the page of the site, next to OUTPUT (DIR/app.com). The page
-%% runs the edge part of app.com: a file with none cannot run there.
-site(#{site := _}, _Rel, _Files, [], _Root) ->
-    throw({error, "--page: app.com has no edge part, so it cannot run in a web page", []});
-site(#{site := Dir} = Opts, #{name := Name}, Files, _Edge, Root) ->
-    beam_com_wasm:write_site(Dir, Name, Files, Root, maps:get(quiet, Opts, false));
-site(_Opts, _Rel, _Files, _Edge, _Root) ->
-    ok.
+    summary(Output, Data, Rel, [A || {A, _} <- RelApps], Edge, Opts).
 
 %% The applications of the .rel file of a release directory: [{App, Vsn}].
 rel_apps(Dir, Name, Vsn) ->
@@ -370,11 +387,12 @@ executable(File) ->
     end.
 
 %% --extract-priv for a release: [{App, Vsn, Hash, Executables}] of the
-%% applications that it names, as extract/3 gives them for the builder of
-%% a plain project. A release does not copy each priv with an executable
-%% file, as that builder does: a program of the zip runs as it is (docs/
-%% PROGRAMS.md), and a copy of a large priv (the static files of Phoenix)
-%% costs time and disk at the first start.
+%% applications that it names, and of the applications with a precompiled
+%% NIF that must be a real file (platform_apps/1), as extract/3
+%% gives them for the builder of a plain project. A release does not copy
+%% each priv with an executable file, as that builder does: a program of
+%% the zip runs as it is (docs/PROGRAMS.md), and a copy of a large priv
+%% (the static files of Phoenix) costs time and disk at the first start.
 release_extract(Files, Named, Dir) ->
     [release_extract_app(Files, App, Dir) || App <- lists:usort(Named)].
 
@@ -403,11 +421,7 @@ release_extract_app(Files, App, Dir) ->
 boot_extract(Files, Changed, _Vsn, [], _Base) ->
     {Files, Changed};
 boot_extract(Files, Changed, Vsn, Extract, Base) ->
-    Script = case Base of
-                 #{beam_com_script := #{vsn := V}} -> V;
-                 _ -> throw({error, "--extract-priv: ~ts has no beam_com_script", [beam_com:name()]})
-             end,
-    Ebin = "$ROOT/lib/beam_com_script-" ++ Script ++ "/ebin",
+    Ebin = script_ebin(Base, "--extract-priv"),
     Boot = "releases/" ++ Vsn ++ "/start.boot",
     Stdlib = {apply, {application, start_boot, [stdlib, permanent]}},
     Cmd = fun({progress, modules_loaded} = C) ->
@@ -423,6 +437,222 @@ boot_extract(Files, Changed, Vsn, Extract, Base) ->
                 (F) -> F
              end,
     {[Change(F) || F <- Files], lists:usort([Boot | Changed])}.
+
+%% The code path of beam_com_script in the zip of beam.com, for a boot
+%% script of a release (Option: the option that needs it).
+script_ebin(#{beam_com_script := #{vsn := V}}, _Option) ->
+    "$ROOT/lib/beam_com_script-" ++ V ++ "/ebin";
+script_ebin(_Base, Option) ->
+    throw({error, "~ts: ~ts has no beam_com_script", [Option, beam_com:name()]}).
+
+%% --env and --env-file in the boot script of a release:
+%% beam_com_script:env/1 (boot_env/3). The runtime of the edge part reads
+%% the boot as it was (Changed), and gets the variables from .release.json
+%% (beam_com_wasm:meta/1).
+release_boot_env(Files, Changed, _Vsn, [], _Base) ->
+    {Files, Changed};
+release_boot_env(Files, Changed, Vsn, Env, Base) ->
+    Ebin = script_ebin(Base, "--env"),
+    Boot = "releases/" ++ Vsn ++ "/start.boot",
+    {[case F of
+          {Boot, D} -> {Boot, boot_env(D, Env, Ebin)};
+          _ -> F
+      end || F <- Files],
+     lists:usort([Boot | Changed])}.
+
+%% --env and --env-file in the boot script of a project build (release/5,
+%% with beam_com_script). Returns the files, and the boot as it was for
+%% the edge part (the originals of edge/7).
+project_boot_env(Release, []) ->
+    {Release, []};
+project_boot_env(Release, Env) ->
+    Boots = [F || {P, _} = F <- Release, lists:suffix("/start.boot", P)],
+    {[case lists:member(F, Boots) of
+          true -> {P, boot_env(D, Env, none)};
+          false -> F
+      end || {P, D} = F <- Release],
+     Boots}.
+
+%% The boot script Data with the variables Env ([{Name, Value}]):
+%% beam_com_script:env/1 sets each one that the environment of the start
+%% does not have, at the place of with_env/2 (before the config providers
+%% of Elixir). Ebin: the code path of beam_com_script for a boot that does
+%% not load it (a release), or none.
+boot_env(Data, Env, Ebin) ->
+    {script, Id, Cmds0} = binary_to_term(iolist_to_binary(Data)),
+    Loaded = lists:any(fun({primLoad, Mods}) -> lists:member(beam_com_script, Mods);
+                          (_) -> false
+                       end, Cmds0),
+    Cmds = case Loaded orelse Ebin =:= none of
+               true ->
+                   Cmds0;
+               false ->
+                   lists:flatmap(fun({progress, modules_loaded} = C) ->
+                                         [{path, [Ebin]}, {primLoad, [beam_com_script]}, C];
+                                    (C) ->
+                                         [C]
+                                 end, Cmds0)
+           end,
+    term_to_binary({script, Id, with_env(Cmds, [{apply, {beam_com_script, env, [Env]}}])}).
+
+%% --env NAME=VALUE and --env-file[=FILE] (beam_com:build_options/2), as
+%% Deno: the variables of the program, [{Name, Value}], in the order of
+%% the first place of each name. The program gets each one that its
+%% environment does not have: natively, beam_com_script:env/1 in the boot;
+%% at the edge, the environment of .release.json, below the variables of
+%% the host (beam_com_wasm:meta/1).
+%% - A file has NAME=VALUE lines (env_lines/2). In one file, the first
+%%   line of a name wins.
+%% - A later file wins over an earlier file.
+%% - --env wins over the files, and the last --env of a name wins.
+build_env(#{build_env := Env}) ->
+    Env;
+build_env(Opts) ->
+    Files = [env_file(F) || F <- maps:get(env_files, Opts, [])],
+    FromFiles = lists:foldl(fun(Vars, Acc) -> merge_env(Acc, Vars) end, [], Files),
+    Given = [{check_env_name("--env", Name), Value} || {Name, Value} <- maps:get(env, Opts, [])],
+    lists:foldl(fun(Var, Acc) -> merge_env(Acc, [Var]) end, FromFiles, Given).
+
+%% Each variable of Vars in the place of the one of the same name in Acc,
+%% or at the end.
+merge_env(Acc, Vars) ->
+    lists:foldl(fun({Name, _} = Var, A) -> lists:keystore(Name, 1, A, Var) end, Acc, Vars).
+
+%% --env-file with no file: .env of the current directory, or of the first
+%% parent directory with one (as Deno).
+env_file(default) ->
+    {ok, Cwd} = file:get_cwd(),
+    case env_up(Cwd) of
+        none -> throw({error, "--env-file: no .env in ~ts or in a parent directory", [Cwd]});
+        File -> env_file(File)
+    end;
+env_file(File) ->
+    case file:read_file(File) of
+        {ok, Data} ->
+            %% In one file, the first line of a name wins.
+            lists:foldl(fun({Name, _} = Var, Acc) ->
+                                case lists:keymember(Name, 1, Acc) of
+                                    true -> Acc;
+                                    false -> Acc ++ [Var]
+                                end
+                        end, [], env_lines(File, Data));
+        {error, Reason} ->
+            throw({error, "--env-file ~ts: ~ts", [File, file:format_error(Reason)]})
+    end.
+
+env_up(Dir) ->
+    File = filename:join(Dir, ".env"),
+    case {filelib:is_regular(File), filename:dirname(Dir)} of
+        {true, _} -> File;
+        {false, Dir} -> none;
+        {false, Parent} -> env_up(Parent)
+    end.
+
+%% The variables of the text of an env file ([{Name, Value}], with each
+%% line of a name), as the dotenv files of Deno:
+%% - NAME=VALUE on each line, with "export " before it or not. A line that
+%%   is empty or starts with # is a comment.
+%% - A value in single quotes is as it is. A value in double quotes has
+%%   the escapes \n, \r, \t, \", \\ and \$. Text after the closing quote
+%%   can only be a comment.
+%% - A value with no quotes ends at a # after a space or a tab, with no
+%%   space at its ends.
+%% Caution: Deno replaces $NAME and ${NAME} in a value with no quotes or in
+%% double quotes, and beam.com does not. Such a value is an error, so the
+%% same file does not give two values: put it in single quotes.
+env_lines(File, Data0) ->
+    Data = case Data0 of
+               <<16#EF, 16#BB, 16#BF, Rest/binary>> -> Rest;
+               _ -> Data0
+           end,
+    Text = case unicode:characters_to_list(Data) of
+               L when is_list(L) -> L;
+               _ -> throw({error, "--env-file ~ts: not UTF-8 text", [File]})
+           end,
+    Lines = string:split(Text, "\n", all),
+    lists:append([env_line({File, N}, string:trim(L, both, " \t\r"))
+                  || {N, L} <- lists:zip(lists:seq(1, length(Lines)), Lines)]).
+
+env_line(_At, "") ->
+    [];
+env_line(_At, "#" ++ _) ->
+    [];
+env_line(At, "export" ++ [C | Rest]) when C =:= $\s; C =:= $\t ->
+    env_line(At, string:trim(Rest, leading, " \t"));
+env_line({File, N} = At, Line) ->
+    case string:split(Line, "=") of
+        [Name, Rest] ->
+            Where = lists:flatten(io_lib:format("~ts:~b", [File, N])),
+            [{check_env_name(Where, string:trim(Name, trailing, " \t")), env_value(At, Rest)}];
+        _ ->
+            throw({error, "~ts:~b: not NAME=VALUE", [File, N]})
+    end.
+
+env_value(At, Raw) ->
+    case string:trim(Raw, leading, " \t") of
+        [$' | Rest] ->
+            case string:split(Rest, "'") of
+                [Value, After] -> after_quote(At, After), Value;
+                _ -> env_error(At, "no closing quote")
+            end;
+        [$" | Rest] ->
+            double_quoted(At, Rest, []);
+        _ ->
+            no_expand(At, string:trim(unquoted(Raw, []), both, " \t"))
+    end.
+
+unquoted([C, $# | _], Acc) when C =:= $\s; C =:= $\t -> lists:reverse(Acc);
+unquoted([C | Rest], Acc) -> unquoted(Rest, [C | Acc]);
+unquoted([], Acc) -> lists:reverse(Acc).
+
+double_quoted(At, [$\\, C | Rest], Acc) ->
+    E = case C of
+            $n -> "\n";
+            $r -> "\r";
+            $t -> "\t";
+            _ when C =:= $"; C =:= $\\; C =:= $$ -> [C];
+            _ -> [$\\, C]
+        end,
+    double_quoted(At, Rest, lists:reverse(E, Acc));
+double_quoted(At, [$" | After], Acc) ->
+    after_quote(At, After),
+    lists:reverse(Acc);
+double_quoted(At, [$$, C | _], _Acc) when C =:= ${; C =:= $_; C >= $A, C =< $Z;
+                                          C >= $a, C =< $z ->
+    no_expand(At, [$$, C]);
+double_quoted(At, [C | Rest], Acc) ->
+    double_quoted(At, Rest, [C | Acc]);
+double_quoted(At, [], _Acc) ->
+    env_error(At, "no closing quote").
+
+after_quote(At, After) ->
+    case string:trim(After, leading, " \t") of
+        "" -> ok;
+        "#" ++ _ -> ok;
+        _ -> env_error(At, "text after the closing quote")
+    end.
+
+no_expand(At, Value) ->
+    case re:run(Value, "\\$[A-Za-z_{]", [unicode]) of
+        nomatch -> Value;
+        _ -> env_error(At, "beam.com does not replace $NAME: put this value in single quotes")
+    end.
+
+env_error({File, N}, Text) ->
+    throw({error, "~ts:~b: ~ts", [File, N, Text]}).
+
+%% A name of letters, digits and _, not a variable of the runtime: the
+%% boot sets these, and the host reads them before the boot.
+check_env_name(Where, Name) ->
+    Upper = string:uppercase(Name),
+    re:run(Name, "^[A-Za-z_][A-Za-z0-9_]*$", [unicode]) =:= nomatch andalso
+        throw({error, "~ts: ~ts is not a name of letters, digits and _", [Where, Name]}),
+    Runtime = lists:any(fun(P) -> lists:prefix(P, Upper) end, ["RELEASE_", "ERL_", "BEAM_", "WASM_HOST"])
+        orelse lists:member(Upper, ["ROOTDIR", "BINDIR", "EMU", "PROGNAME"]),
+    Runtime andalso
+        throw({error, "~ts: ~ts is a variable of the runtime: set it where the program runs",
+               [Where, Name]}),
+    Name.
 
 %% The start script of a Mix release runs releases/VSN/env.sh, and a
 %% native file has no start script: a warning when env.sh has a line that
@@ -490,7 +720,7 @@ kept_data(Name, Root) ->
     end.
 
 %% --target wasm32 with -o FILE.com: the entries that the WebAssembly
-%% runtime reads (lib/, releases/ and .wasm/, see app-com.js of wasm_host)
+%% runtime reads (lib/, releases/ and .wasm/, see app.com.js of wasm_host)
 %% and the licenses, in a zip with no native program before them.
 output_data(Bin, Keep, New, Edge, _Exec, #{edge_only := true}) ->
     Edge =:= [] andalso
@@ -1057,7 +1287,40 @@ extract(App, Deps, Named) ->
             "priv directory", [Name, Name]}) || Name <- Named, not HasPriv(Name)],
     [{N, V, hash(Priv), Exec}
      || #{name := N, vsn := V, priv := Priv, priv_exec := Exec} <- All,
-        Priv =/= [], Exec =/= [] orelse lists:member(N, Named)].
+        Priv =/= [], Exec =/= [] orelse lists:member(N, Named)
+            orelse lists:any(fun({F, _}) -> platform_file(F) end, Priv)].
+
+%% A file of the build of a platform of a precompiled NIF, in a folder
+%% beam_com-PLATFORM (beam_com_rustler:platforms/1). The program copies
+%% such a priv directory at its start: dyld on Apple silicon loads only a
+%% real file, and the copy has only the build of the computer
+%% (beam_com_script:extract/2).
+platform_file(File) ->
+    lists:any(fun(D) -> lists:prefix("beam_com-", D) end,
+              tl(lists:reverse(filename:split(File)))).
+
+%% The applications of the files of a release whose priv directories must
+%% be real files for the load of a NIF: the builds of a platform of a
+%% precompiled NIF (platform_file/1), or a dylib of macOS (dylib/2). The
+%% run of a project has only the build of the computer, with no folder of
+%% a platform.
+platform_apps(Files) ->
+    lists:usort([list_to_atom(App)
+                 || {"lib/" ++ P, D} <- Files,
+                    [AppVsn, "priv/" ++ F] <- [string:split(P, "/")],
+                    platform_file(F) orelse dylib(F, D),
+                    [App, _Vsn] <- [string:split(AppVsn, "-", trailing)]]).
+
+%% A NIF library of macOS: a Mach-O file of 64 bits of the type MH_DYLIB
+%% (6) or MH_BUNDLE (8). dyld loads only a real file.
+dylib(File, Data) ->
+    lists:member(filename:extension(File), [".so", ".dylib"]) andalso
+        case iolist_to_binary(Data) of
+            <<16#FEEDFACF:32/little, _Cpu:64, Type:32/little, _/binary>> ->
+                Type =:= 6 orelse Type =:= 8;
+            _ ->
+                false
+        end.
 
 hash(Priv) ->
     Data = [[F, 0, integer_to_list(byte_size(D)), 0, D] || {F, D} <- lists:sort(Priv)],
@@ -1231,7 +1494,9 @@ rebar_dir(Dir, Options) ->
                                           {modules, [M || {M, _} <- Beams]}),
                            {vsn, Vsn}),
     PrivDir = filename:join(Dir, "priv"),
-    {Priv, PrivExec} = priv_files(PrivDir),
+    {Priv0, PrivExec} = priv_files(PrivDir),
+    Priv = lists:ukeymerge(1, lists:ukeysort(1, beam_com_cc:nifs(Name, Dir, Options)),
+                           lists:ukeysort(1, Priv0)),
     Config = [{File, Data}
               || File <- ["sys.config", "vm.args"],
                  {ok, Data} <- [file:read_file(
@@ -1290,16 +1555,27 @@ mix_dir(Dir, Options) ->
     AppTop = filename:join(Top, lists:flatten(io_lib:format("~ts-~ts", [Name, Vsn]))),
     Out = filename:join(AppTop, "ebin"),
     ok = filelib:ensure_path(Out),
+    %% The priv directory of the source, as Mix makes it in the build
+    %% path: code can read a file of priv while it compiles (the mix
+    %% task rustler.new of rustler reads its templates then).
+    copy_priv(filename:join(Dir, "priv"), filename:join(AppTop, "priv")),
     %% The NIF files of the package in beam.com (beam_com_make), in its
     %% priv directory before its code compiles: vix loads its NIF then.
-    NifFiles = beam_com_make:nif_files(Name, Vsn),
+    NifFiles = case beam_com_make:nif_files(Name, Vsn) of
+                   [] -> beam_com_cc:nifs(Name, Dir, Options);
+                   Found -> Found
+               end,
     [begin
          P = filename:join([AppTop, "priv", F]),
          ok = filelib:ensure_dir(P),
          ok = file:write_file(P, D)
      end || {F, D} <- NifFiles],
+    %% A package of elixir_make with a precompiled NIF and no NIF in
+    %% beam.com: its precompiled NIF, before its code compiles (vix calls
+    %% its NIF then), as the compiler elixir_make of Mix gets it.
+    NifFiles =:= [] andalso elixir_make(Name, Dir, filename:join(AppTop, "priv"), Options),
     true = code:add_patha(Out),
-    Beams = try
+    {Beams, Made} = try
                 Report = case Options of
                              #{dep := true} -> [];
                              _ -> [report_warnings]
@@ -1313,37 +1589,130 @@ mix_dir(Dir, Options) ->
                  || {M, B} <- ErlBeams],
                 ExFiles = lists:append([filelib:wildcard(filename:join([Dir, P, "**", "*.ex"]))
                                         || P <- ExPaths]),
-                ErlBeams ++ beam_com_elixir:in_project(
-                              Dir, fun() -> beam_com_elixir:compile(ExFiles, Out, Dir) end)
+                ExBeams = beam_com_elixir:in_project(
+                            Dir, fun() -> beam_com_elixir:compile(ExFiles, Out, Dir) end),
+                %% The files in the priv directory of the application
+                %% after the compile: the NIF files of beam.com, the
+                %% precompiled NIF of elixir_make, and the files that the
+                %% code wrote while it compiled (the precompiled NIF that
+                %% rustler_precompiled gets, beam_com_rustler).
+                {ErlBeams ++ ExBeams, priv_files(filename:join(AppTop, "priv"))}
             after
                 code:del_path(Out),
-                file:del_dir_r(Top)
+                file:del_dir_r(Top),
+                %% The package rustler replaces the module Rustler of
+                %% beam.com while it compiles.
+                beam_com_rustler:own_rustler()
             end,
     Get = fun(K, D) -> proplists:get_value(K, AppConf, D) end,
-    Apps = case Get(applications, undefined) of
-               undefined -> [kernel, stdlib, elixir] ++ Get(extra_applications, []) ++ DepApps;
-               Explicit -> [kernel, stdlib, elixir] ++ Explicit
-           end,
+    {Apps, Optional} = app_names(case Get(applications, undefined) of
+                                     undefined -> Get(extra_applications, []) ++ DepApps;
+                                     Explicit -> Explicit
+                                 end),
     Props = [{description, atom_to_list(Name)},
              {vsn, Vsn},
              {modules, [M || {M, _} <- Beams]},
              {registered, Get(registered, [])},
-             {applications, lists:usort(Apps)},
+             {applications, lists:usort([kernel, stdlib, elixir] ++ Apps)},
              {included_applications, Get(included_applications, [])},
              {env, Get(env, [])}]
+        ++ [{optional_applications, lists:usort(Optional)} || Optional =/= []]
         ++ [{mod, M} || M <- [Get(mod, undefined)], M =/= undefined],
     PrivDir = filename:join(Dir, "priv"),
-    {Priv0, PrivExec} = priv_files(PrivDir),
+    {Priv0, PrivExec0} = priv_files(PrivDir),
     %% A package with NIF files in beam.com (a NIF library in
-    %% WebAssembly, or native NIF objects): its files, as the make of
-    %% beam.com copies them.
-    Priv = Priv0 ++ [F || {N, _} = F <- NifFiles, not lists:keymember(N, 1, Priv0)],
+    %% WebAssembly, or native NIF objects), or a precompiled NIF: the
+    %% files of the priv directory of the application, as the make of
+    %% beam.com copies them. A file of the source wins.
+    {MadePriv, MadeExec} = Made,
+    Priv = lists:foldl(fun({N, _} = F, Acc) ->
+                               case lists:keymember(N, 1, Acc) of
+                                   true -> Acc;
+                                   false -> Acc ++ [F]
+                               end
+                       end, Priv0, MadePriv ++ NifFiles),
+    PrivExec = lists:usort(PrivExec0 ++ [N || N <- MadeExec, not lists:keymember(N, 1, Priv0)]),
     Config = case maps:get(dep, Options, false) of
                  true -> [];
                  false -> [{"sys.config", C} || C <- [beam_com_elixir:sys_config(Dir)], C =/= none]
              end,
     #{name => Name, vsn => Vsn, props => Props, beams => Beams,
       priv => Priv, priv_exec => PrivExec, config => Config, script => false}.
+
+%% The applications of :applications or :extra_applications of mix.exs:
+%% each one an atom, or {App, optional} or {App, required} (Elixir 1.15).
+%% {Apps, Optional}: Mix writes an optional application in the
+%% applications and in the optional_applications of the .app file.
+app_names(List) ->
+    {[case A of {N, _} -> N; N -> N end || A <- List],
+     [N || {N, optional} <- List]}.
+
+%% A copy of the files of the directory From (a priv directory) in To,
+%% with their modes. Nothing when From is not a directory.
+copy_priv(From, To) ->
+    [begin
+         Target = filename:join(To, F),
+         ok = filelib:ensure_dir(Target),
+         {ok, _} = file:copy(filename:join(From, F), Target),
+         case file:read_file_info(filename:join(From, F)) of
+             {ok, #file_info{mode = Mode}} -> _ = file:change_mode(Target, Mode);
+             {error, _} -> ok
+         end
+     end || F <- filelib:wildcard("**", From), filelib:is_regular(filename:join(From, F))],
+    ok.
+
+%% The NIF of the dependency Name (Dir: its source) into Priv, when its
+%% mix.exs has the compiler elixir_make, and beam.com links no NIF of the
+%% package: the precompiled NIF (beam_com_elixir:precompiled_nif/2), else
+%% the library that the make in beam.com makes (beam_com_cc). The same
+%% make is for a package with a Makefile and its own compiler in mix.exs.
+%% A failure gives a warning: the module of the NIF then fails at its
+%% load, with the error of load_nif/2. After a failed download with no
+%% library of the make, Name is in missing_nifs/0.
+elixir_make(Name, Dir, Priv, #{dep := true} = Options) ->
+    Config = beam_com_elixir:mix_config(Dir),
+    Compilers = proplists:get_value(compilers, Config, []),
+    Linked = lists:keymember(Name, 1, beam_com_make:linked_nifs()),
+    case is_list(Compilers) andalso lists:member(elixir_make, Compilers) of
+        _ when Linked; Compilers =:= [] ->
+            ok;
+        true ->
+            case beam_com_elixir:precompiled_nif(Dir, Priv) of
+                ok ->
+                    ok;
+                none ->
+                    _ = make_nif(Name, Dir, Priv, Options),
+                    ok;
+                {Error, Text} ->
+                    io:format(standard_error, "~ts: warning: ~p: no precompiled NIF: ~ts~n",
+                              [beam_com:name(), Name, Text]),
+                    case make_nif(Name, Dir, Priv, Options) of
+                        [] when Error =:= download ->
+                            persistent_term:put({?MODULE, missing_nifs}, missing_nifs() ++ [Name]);
+                        _ ->
+                            ok
+                    end
+            end;
+        false ->
+            _ = beam_com_elixir:has_c_makefile(Dir) andalso make_nif(Name, Dir, Priv, Options),
+            ok
+    end;
+elixir_make(_Name, _Dir, _Priv, _Options) ->
+    ok.
+
+%% The names of the libraries that the make in beam.com made, in Priv.
+make_nif(Name, Dir, Priv, Options) ->
+    case os:getenv("BEAM_COM_CC") =/= "0" andalso beam_com_elixir:make_config(Dir) of
+        #{} = What ->
+            [begin
+                 P = filename:join(Priv, F),
+                 ok = filelib:ensure_dir(P),
+                 ok = file:write_file(P, D),
+                 F
+             end || {F, D} <- beam_com_cc:nifs(Name, Dir, Options#{make => What})];
+        _ ->
+            []
+    end.
 
 app_file(Dir) ->
     Files = filelib:wildcard(filename:join([Dir, "src", "*.app.src"]))
@@ -1520,12 +1889,18 @@ select_apps(#{name := Name, props := Props, beams := Beams}, Extra, Base) ->
                [beam_com:name(), Mod, M, beam_com:name()])
      || {Mod, M} <- lists:usort(Imports), not is_map_key(M, Index),
         not lists:member(M, Preloaded)],
-    Roots = [kernel, stdlib] ++ deps(Props) ++ Extra ++ Called,
+    Roots = [kernel, stdlib] ++ deps(Props, Base) ++ Extra ++ Called,
     closure(lists:usort(Roots) -- [Name], Base, Name, []).
 
 deps(Props) ->
     proplists:get_value(applications, Props, [])
         ++ proplists:get_value(included_applications, Props, []).
+
+%% deps/1 without the optional applications that are not in Base: the
+%% application starts without them, as OTP starts it.
+deps(Props, Base) ->
+    deps(Props) -- [A || A <- proplists:get_value(optional_applications, Props, []),
+                         not is_map_key(A, Base)].
 
 closure([], _Base, _Name, Done) ->
     lists:reverse(Done);
@@ -1536,7 +1911,7 @@ closure([App | Rest], Base, Name, Done) ->
         false ->
             case Base of
                 #{App := #{props := Props}} ->
-                    closure((deps(Props) -- [Name]) ++ Rest, Base, Name,
+                    closure((deps(Props, Base) -- [Name]) ++ Rest, Base, Name,
                             [App | Done]);
                 _ ->
                     throw({error, "the application ~p is not in beam.com",
@@ -1682,20 +2057,73 @@ has_code(Dbgi) ->
 %% except the releases, .args, and the applications that the release
 %% does not use. Of the applications, only ebin/ and priv/ are needed.
 %% Each program keeps lib/beam_com_reload, the reload of new code that
-%% beam.com starts (docs/PROGRAMS.md).
-keep(Apps, Base) ->
+%% beam.com starts (docs/PROGRAMS.md). The libraries of the NIFs (nif/)
+%% stay only when NifLibs is true, and only nif/macos/ when it is macos
+%% (nif_libs/2).
+keep(Apps, Base, NifLibs) ->
     Dirs = ["lib/" ++ atom_to_list(A) ++ "-" ++ maps:get(vsn, maps:get(A, Base))
             ++ "/" || A <- Apps],
     fun("lib/") -> true;
        ("lib/beam_com_reload/" ++ _) -> true;
        ("lib/" ++ _ = Name) ->
             lists:any(fun(Dir) -> keep_app_file(Dir, Name) end, Dirs);
+       ("nif/") -> NifLibs =/= false;
+       ("nif/macos/" ++ _) -> NifLibs =/= false;
+       ("nif/" ++ _) -> NifLibs =:= true;
        ("releases/" ++ _) -> false;
        (".args") -> false;
        (".allow") -> false;
        (".programs") -> false;
        (_) -> true
     end.
+
+%% The program keeps the libraries of nif/ of the zip of beam.com: a
+%% program of "beam.com INPUT" (the option nif_libs of beam_com:run/1)
+%% can load a NIF from a file at run time, as a dependency of
+%% Mix.install/2. A program of -o keeps them when a shared object of Linux
+%% of its files needs libstdc++.so.6, and its folder does not have one.
+%% The loader of the NIFs of Linux then takes the libstdc++.so.6 of
+%% nif/CPU (c_src/cosmo/beam_com_nif_so.c). Else macos when a file is a
+%% dylib of macOS for arm64: only nif/macos/ stays, the helper dylib of
+%% dyld (c_src/cosmo/beam_com_nif_macho.c). Else false.
+nif_libs(_Files, #{nif_libs := true}) ->
+    true;
+nif_libs(Files, _Opts) ->
+    nif_libs(Files).
+
+nif_libs(Files) ->
+    Lib = "libstdc++.so.6",
+    Own = [filename:dirname(P) || {P, _} <- Files, is_list(P), filename:basename(P) =:= Lib],
+    Cxx = lists:any(fun({P, D}) when is_list(P) ->
+                            Name = filename:basename(P),
+                            Name =/= Lib andalso so_name(Name)
+                                andalso not lists:member(filename:dirname(P), Own)
+                                andalso needs_lib(iolist_to_binary(D), list_to_binary(Lib));
+                       (_) ->
+                            false
+                    end, Files),
+    Dylib = lists:any(fun({P, D}) when is_list(P) -> arm64_dylib(iolist_to_binary(D));
+                         (_) -> false
+                      end, Files),
+    if Cxx -> true;
+       Dylib -> macos;
+       true -> false
+    end.
+
+%% A Mach-O dylib for arm64: MH_MAGIC_64, CPU_TYPE_ARM64 and MH_DYLIB.
+arm64_dylib(<<16#feedfacf:32/little, 16#0100000c:32/little, _:32, 6:32/little, _/binary>>) ->
+    true;
+arm64_dylib(_) ->
+    false.
+
+%% NAME.so, or NAME.so.N with numbers.
+so_name(Name) ->
+    re:run(Name, "\\.so(\\.[0-9]+)*$", [{capture, none}, unicode]) =:= match.
+
+needs_lib(<<16#7f, "ELF", _/binary>> = Bin, Lib) ->
+    binary:match(Bin, Lib) =/= nomatch;
+needs_lib(_, _) ->
+    false.
 
 keep_app_file(Dir, Name) ->
     case lists:prefix(Dir, Name) of

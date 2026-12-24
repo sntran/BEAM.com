@@ -1,0 +1,37 @@
+A long double argument after another one
+
+The conversion of a double or a float to a long double must first save the
+value in the register st0. It gave save_reg() the class RC_ST0 and not the
+register TREG_ST0, so it saved nothing, and the next argument of a call took
+the value: fmodl(x, y) of two doubles gave a NaN. The code for an argument
+also took each value from the FPU two times: fstpt does it, and vpop() did it
+again.
+
+--- a/x86_64-gen.c
++++ b/x86_64-gen.c
+@@ -1497,6 +1497,7 @@ void gfunc_call(int nb_args)
+                 o(0x7cdb); /* fstpt 0(%rsp) */
+                 g(0x24);
+                 g(0x00);
++                vtop->r = VT_CONST; /* fstpt popped it: vpop() must not */
+ 		break;
+ 
+ 	    case VT_FLOAT:
+@@ -2470,7 +2471,7 @@ void gen_cvt_ftof(int t)
+             o(0x5a0f); /* cvtps2pd */
+             o(0xc0 + REG_VALUE(vtop->r)*9);
+         } else if (tbt == VT_LDOUBLE) {
+-            save_reg(RC_ST0);
++            save_reg(TREG_ST0);
+             /* movss %xmm0,-0x10(%rsp) */
+             o(0x110ff3);
+             o(0x44 + REG_VALUE(vtop->r)*8);
+@@ -2486,7 +2487,7 @@ void gen_cvt_ftof(int t)
+             o(0x5a0f66); /* cvtpd2ps */
+             o(0xc0 + REG_VALUE(vtop->r)*9);
+         } else if (tbt == VT_LDOUBLE) {
+-            save_reg(RC_ST0);
++            save_reg(TREG_ST0);
+             /* movsd %xmm0,-0x10(%rsp) */
+             o(0x110ff2);
+             o(0x44 + REG_VALUE(vtop->r)*8);

@@ -10,6 +10,8 @@ defmodule BeamComElixirTest do
 
   import ExUnit.CaptureIO
 
+  alias BeamCom.ArtefactFixture
+
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -167,6 +169,73 @@ defmodule BeamComElixirTest do
       assert {:error, ~c"~ts: ~ts", [_, text]} = catch_throw(:beam_com_elixir.mix_config(d))
       assert text =~ "VERSION"
       assert {:ok, cwd} == :file.get_cwd()
+    end
+
+    # A package of elixir_make with a precompiled NIF (vix): the builder of
+    # a plain Mix project gets the file as the compiler elixir_make does.
+    test "precompiled_nif/2: none, and the error of an elixir_make with no Artefact", %{
+      dir: dir
+    } do
+      none = :filename.join(dir, ~c"none")
+
+      write(
+        none,
+        ~c"mix.exs",
+        "defmodule NoneNif.MixProject do\n  use Mix.Project\n" <>
+          "  def project, do: [app: :none_nif, version: \"0.1.0\"]\nend\n"
+      )
+
+      priv = :filename.join(none, ~c"priv")
+      assert :none == :beam_com_elixir.precompiled_nif(none, priv)
+
+      pre = :filename.join(dir, ~c"pre")
+
+      write(
+        pre,
+        ~c"mix.exs",
+        "defmodule PreNif.MixProject do\n  use Mix.Project\n" <>
+          "  def project, do: [app: :pre_nif, version: \"0.1.0\",\n" <>
+          "    make_precompiler: {:nif, PreNif.Precompiler}]\nend\n"
+      )
+
+      # The test project has no elixir_make.
+      refute Code.ensure_loaded?(ElixirMake.Artefact)
+
+      assert {:error, "the elixir_make of the project has no ElixirMake.Artefact"} ==
+               :beam_com_elixir.precompiled_nif(pre, :filename.join(pre, ~c"priv"))
+
+      refute :filelib.is_dir(:filename.join(pre, ~c"priv"))
+    end
+
+    # A later download can work, but not when the server does not have the
+    # file for us.
+    test "precompiled_nif/2: a failed download", %{dir: dir} do
+      pre = ArtefactFixture.package(:filename.join(dir, ~c"pre"), :pre_nif)
+      priv = :filename.join(pre, ~c"priv")
+
+      for {kind, answer} <- [
+            {:download, ArtefactFixture.status(504, ~c"Gateway Time-out")},
+            {:download, ArtefactFixture.status(500, ~c"Internal Server Error")},
+            {:download, ArtefactFixture.status(429, ~c"Too Many Requests")},
+            {:download, ArtefactFixture.status(408, ~c"Request Timeout")},
+            {:download, {:error, {:failed_connect, [{:to_address, {~c"example.com", 443}}]}}},
+            {:download, {:error, :timeout}},
+            {:error, ArtefactFixture.status(404, ~c"Not Found")},
+            {:error, ArtefactFixture.status(410, ~c"Gone")},
+            {:error, ArtefactFixture.status(403, ~c"Forbidden")}
+          ] do
+        {:error, text} = failed = ArtefactFixture.failed(answer)
+        ArtefactFixture.load(failed)
+        assert {kind, text} == :beam_com_elixir.precompiled_nif(pre, priv)
+        refute :filelib.is_dir(priv)
+      end
+
+      ArtefactFixture.load({:ok, "a library"})
+      assert :ok == :beam_com_elixir.precompiled_nif(pre, priv)
+      assert {:ok, "a library"} == :file.read_file(:filename.join(priv, ~c"nif.so"))
+      # The next one comes from the cache of elixir_make.
+      ArtefactFixture.load(ArtefactFixture.failed({:error, :timeout}))
+      assert :ok == :beam_com_elixir.precompiled_nif(pre, priv)
     end
 
     test "the deps of mix.exs" do

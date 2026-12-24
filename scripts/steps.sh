@@ -26,27 +26,31 @@
 #   scripts/steps.sh part_keys      the keys of the parts of this build
 #
 # Environment:
-#   OTP_VERSION      OTP git tag without "OTP-" (default 29.1.2)
-#   COSMOCC_VERSION  cosmocc release to download (default 4.0.2-patched.6:
+#   OTP_VERSION      OTP git tag without "OTP-" (default 29.2)
+#   COSMOCC_VERSION  cosmocc release to download (default 4.0.2-patched.9:
 #                    the cosmocc of github.com/sntran/cosmopolitan, with
 #                    the changes of its PATCHES.md). For another release,
 #                    give COSMOCC_URL and COSMOCC_SHA256 too
-#   OPENSSL_VERSION  OpenSSL git tag without "openssl-" (default 4.0.3)
+#   OPENSSL_VERSION  OpenSSL git tag without "openssl-" (default 4.0.4)
 #   SQLITE           0: leave out SQLite (the esqlite NIF, linked into
 #                    beam.com, and the esqlite application in the zip;
 #                    default 1)
-#   SQLITE_VERSION   SQLite version (default 3.53.4), and SQLITE_YEAR, the
+#   SQLITE_VERSION   SQLite version (default 3.54.1), and SQLITE_YEAR, the
 #                    year directory of its download on sqlite.org (2026)
-#   EXQLITE_VERSION  Version of the hex.pm package exqlite (default 0.41.0),
+#   EXQLITE_VERSION  Version of the hex.pm package exqlite (default 0.43.0),
 #                    whose NIF is linked into beam.com (for ecto_sqlite3),
 #                    with the SQLite of esqlite. Only with SQLITE=1 and
 #                    ELIXIR=1.
 #   BCRYPT_ELIXIR_VERSION  Version of the hex.pm package bcrypt_elixir
-#                    (default 3.3.2), whose NIF is linked into beam.com (for
-#                    phx.gen.auth). Only with ELIXIR=1.
+#                    (default 4.0.0), whose NIF is linked into beam.com (for
+#                    phx.gen.auth). The default also serves 3.3.2, which
+#                    has the same NIF code (nif_same_code). Only with
+#                    ELIXIR=1.
 #   ARGON2_ELIXIR_VERSION  Version of the hex.pm package argon2_elixir
-#                    (default 4.1.3), whose NIF is linked into beam.com (for
-#                    phx.gen.auth --hashing-lib argon2). Only with ELIXIR=1.
+#                    (default 5.0.0), whose NIF is linked into beam.com (for
+#                    phx.gen.auth --hashing-lib argon2). The default also
+#                    serves 4.1.3, which has the same NIF code. Only with
+#                    ELIXIR=1.
 #   NIFS_OMIT        The default NIFs to leave out, separated by spaces:
 #                    exqlite, bcrypt_elixir, argon2_elixir (default none).
 #   EXTRA_NIFS       More hex.pm packages whose NIFs are linked (a custom
@@ -69,6 +73,22 @@
 #                    transforms), gif (GIF save), avif (AVIF read and
 #                    write; about 12 MB), svg (SVG load with resvg; needs
 #                    rustup). See scripts/libvips.sh.
+#   LIBSTDCXX        0: leave out the libstdc++.so.6 of GCC (nif/x86_64/ and
+#                    nif/aarch64/ in the zip, about 1.8 MB). A precompiled
+#                    NIF of C++ for Linux needs it when its package does not
+#                    give it (docs/NIFS.md; default 1).
+#   LIBSTDCXX_VERSION  The version of the packages libstdc++6-amd64-cross
+#                    and libstdc++6-arm64-cross of Ubuntu (default
+#                    16.2.0-8ubuntu1cross1, GCC 16.2). For another
+#                    version, give LIBSTDCXX_AMD64_SHA256 and
+#                    LIBSTDCXX_ARM64_SHA256 too.
+#   TINYCC           0: leave out the C compiler and the make of the C code
+#                    of NIFs (lib/beam_com/priv/cc/ in the zip, about 2.4 MB;
+#                    docs/NIFS.md, "C code of a project"; default 1).
+#   XCC              0: leave out the C compiler that makes WebAssembly, for
+#                    the edge (lib/beam_com/priv/cc/wcc in the zip, about
+#                    1.1 MB). It needs TINYCC=1, for its make (default: the
+#                    value of WASM).
 #   WASM             1: link WebAssembly (WAMR) into beam.com, and put the
 #                    wasm application in the zip (default 1)
 #   WAMR_VERSION     WAMR git tag without "WAMR-" (default 2.4.5)
@@ -126,38 +146,38 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-OTP_VERSION=${OTP_VERSION:-29.1.2}
-COSMOCC_VERSION=${COSMOCC_VERSION:-4.0.2-patched.6}
-OPENSSL_VERSION=${OPENSSL_VERSION:-4.0.3}
+OTP_VERSION=${OTP_VERSION:-29.2}
+COSMOCC_VERSION=${COSMOCC_VERSION:-4.0.2-patched.9}
+OPENSSL_VERSION=${OPENSSL_VERSION:-4.0.4}
 EMSDK_VERSION=${EMSDK_VERSION:-6.0.10}
 # The pins of the sources of the default versions: the commit of each
 # git tag (a tag can move), and the SHA-256 of each download (a release
 # asset can change). For another version, give its pin too.
-OTP_COMMIT=${OTP_COMMIT:-d199a49a01a2079afb6f2c5c9ae047cd4555e68d}
-COSMOCC_SHA256=${COSMOCC_SHA256:-f1cd25177bcd56e2669b57bdb58fb166a54e13055e61908257e53e3928fb7e03}
+OTP_COMMIT=${OTP_COMMIT:-4a11817e5a5d17296c59884a4639e6e81ea56da3}
+COSMOCC_SHA256=${COSMOCC_SHA256:-5f0085245cf28d0623d2a72b0440b625607bc4e9e0e5e69b57e3f8ab5e0192f2}
 COSMOCC_URL=${COSMOCC_URL:-https://github.com/sntran/cosmopolitan/releases/download/$COSMOCC_VERSION/cosmocc-$COSMOCC_VERSION.zip}
-OPENSSL_COMMIT=${OPENSSL_COMMIT:-af1775b60dfa141a4ad762585052cabeb9f37e9e}
+OPENSSL_COMMIT=${OPENSSL_COMMIT:-17b1bb350226597ba99c8670164dc63576f0d715}
 EMSDK_COMMIT=${EMSDK_COMMIT:-a2b92777574c2feda07994cd4f1079a3dfc151f8}
 SQLITE=${SQLITE:-1}
 # esqlite (Apache-2.0), with the SQLite amalgamation (public domain) of
 # sqlite.org instead of the older copy in esqlite.
-ESQLITE_COMMIT=${ESQLITE_COMMIT:-5c8d590d8eb70de17dd2c64dfc7502f4fd2fcba8}
-SQLITE_VERSION=${SQLITE_VERSION:-3.53.4}
+ESQLITE_COMMIT=${ESQLITE_COMMIT:-40ade34f481070ea99a2fd83a9e11d22c98085c9}
+SQLITE_VERSION=${SQLITE_VERSION:-3.54.1}
 SQLITE_YEAR=${SQLITE_YEAR:-2026}
-SQLITE_SHA256=${SQLITE_SHA256:-1e71ddf93849c6a6ecf58b827c0692073d2dd7ee40196158068f7b29f422e87d}
+SQLITE_SHA256=${SQLITE_SHA256:-0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9}
 # The NIFs of Elixir packages (with the SHA-256 of the hex.pm tarball).
 # The tools of Elixir compile these packages without a C compiler (see
 # src/beam_com/beam_com_make.erl).
-EXQLITE_VERSION=${EXQLITE_VERSION:-0.41.0}
-EXQLITE_SHA256=${EXQLITE_SHA256:-a7e9b6bed529ab72aa07ed2a925ac109c27e6877a7a8af252361c396a4192855}
-BCRYPT_ELIXIR_VERSION=${BCRYPT_ELIXIR_VERSION:-3.3.2}
-BCRYPT_ELIXIR_SHA256=${BCRYPT_ELIXIR_SHA256:-471be5151874ae7931911057d1467d908955f93554f7a6cd1b7d804cac8cef53}
-ARGON2_ELIXIR_VERSION=${ARGON2_ELIXIR_VERSION:-4.1.3}
-ARGON2_ELIXIR_SHA256=${ARGON2_ELIXIR_SHA256:-7c295b8d8e0eaf6f43641698f962526cdf87c6feb7d14bd21e599271b510608c}
+EXQLITE_VERSION=${EXQLITE_VERSION:-0.43.0}
+EXQLITE_SHA256=${EXQLITE_SHA256:-aa9996f5f582b01f641076632a03bfe139655606b2ba2c86bf528656adf22a5a}
+BCRYPT_ELIXIR_VERSION=${BCRYPT_ELIXIR_VERSION:-4.0.0}
+BCRYPT_ELIXIR_SHA256=${BCRYPT_ELIXIR_SHA256:-7c0673d36990424109895199410af9fe793343be4749455c1381c77dd3796730}
+ARGON2_ELIXIR_VERSION=${ARGON2_ELIXIR_VERSION:-5.0.0}
+ARGON2_ELIXIR_SHA256=${ARGON2_ELIXIR_SHA256:-a505f1a586a1a1d0d111fc7a48edb83a63b485103ec997a1d5796fb80a255378}
 PICOSAT_ELIXIR_VERSION=${PICOSAT_ELIXIR_VERSION:-0.2.3}
 PICOSAT_ELIXIR_SHA256=${PICOSAT_ELIXIR_SHA256:-f76c9db2dec9d2561ffaa9be35f65403d53e984e8cd99c832383b7ab78c16c66}
-VIX_VERSION=${VIX_VERSION:-0.42.0}
-VIX_SHA256=${VIX_SHA256:-c4c92051653859dc5219f553a93fa777d63525ee961c48e16e9f61fed02472ee}
+VIX_VERSION=${VIX_VERSION:-0.44.0}
+VIX_SHA256=${VIX_SHA256:-8f7500548b419acf64331b7a873c0c43b1d24c8d4c97e5f05c23afb65b6ace2d}
 VIX_PARTS=${VIX_PARTS:-}
 NIFS_OMIT=${NIFS_OMIT:-}
 for p in $NIFS_OMIT; do
@@ -166,14 +186,25 @@ for p in $NIFS_OMIT; do
         *) echo "Not a default NIF in NIFS_OMIT: $p (exqlite, bcrypt_elixir or argon2_elixir)" >&2; exit 1 ;;
     esac
 done
-RUSTY_CSV_VERSION=${RUSTY_CSV_VERSION:-0.4.6}
-RUSTY_CSV_SHA256=${RUSTY_CSV_SHA256:-db9967f0889b9b967a9a1d084fcfbac56c1b0f09cb1faa84b6405e9450f6e059}
-EX_PDFIUM_VERSION=${EX_PDFIUM_VERSION:-0.6.0}
-EX_PDFIUM_SHA256=${EX_PDFIUM_SHA256:-a4f57f4074050e0062b1e80dc39db1fe8a5d9c5eb15928b0211939813c3b3f63}
+RUSTY_CSV_VERSION=${RUSTY_CSV_VERSION:-0.5.0}
+RUSTY_CSV_SHA256=${RUSTY_CSV_SHA256:-501faed837cbed16fd41d305b4f9a7354d775c3388423f9f0c1df4f09dc5e58c}
+EX_PDFIUM_VERSION=${EX_PDFIUM_VERSION:-0.7.0}
+EX_PDFIUM_SHA256=${EX_PDFIUM_SHA256:-c2497163ddc091dd0d2540dd3ac94b48c87acd425994aa2cdc75f692391fa1df}
 # More packages whose NIFs are linked (custom builds), from the list of
 # hex_nif_recipe(): for example "picosat_elixir". Only with ELIXIR=1.
 EXTRA_NIFS=${EXTRA_NIFS:-}
+# The libstdc++.so.6 of GCC for the NIFs of C++ (stage_libstdcxx), with
+# the SHA-256 of each package of Ubuntu. Caution: a new version needs a
+# new list of the source in scripts/libstdcxx_source.sh, for the releases.
+LIBSTDCXX=${LIBSTDCXX:-1}
+LIBSTDCXX_VERSION=${LIBSTDCXX_VERSION:-16.2.0-8ubuntu1cross1}
+LIBSTDCXX_AMD64_SHA256=${LIBSTDCXX_AMD64_SHA256:-c1700d8125ac402534ab1f88efa9258e98f3b4f8148e09b487523ca48e3cd41d}
+LIBSTDCXX_ARM64_SHA256=${LIBSTDCXX_ARM64_SHA256:-ff869a25039a2c2d53f6a4509dbdc9814f71a8441d000f59fde0adb5935ee5d2}
+# The C compiler for the C code of NIFs (stage_tcc, scripts/tcc_pins.sh).
+TINYCC=${TINYCC:-1}
 WASM=${WASM:-1}
+# The C compiler for the edge (stage_xcc, scripts/xcc_pins.sh).
+XCC=${XCC:-$WASM}
 WAMR_VERSION=${WAMR_VERSION:-2.4.5}
 WAMR_COMMIT=${WAMR_COMMIT:-25bd7eb63e828e4bd242cc9b38d260b4b31c6605}
 ELIXIR=${ELIXIR:-1}
@@ -190,6 +221,15 @@ DEBUG_INFO=${DEBUG_INFO:-0}
 OTP_DOCS=${OTP_DOCS:-0}
 REBAR3=${REBAR3:-0}
 BUILD=${BUILD:-$ROOT/build}
+# The commit of the source, for the line Commit of "beam.com --version":
+# HEAD of the git of ROOT, or empty in a tree with no .git of its own (not
+# the commit of a repository around it). CI checks out the commit of its
+# build. The step bundle writes it, so a new commit is a new key of that
+# step.
+if [ -z "${BEAM_COM_COMMIT+set}" ]; then
+    BEAM_COM_COMMIT=
+    [ ! -e "$ROOT/.git" ] || BEAM_COM_COMMIT=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
+fi
 COSMOCC=${COSMOCC:-$BUILD/cosmocc}
 WIN_ARM64=${WIN_ARM64:-1}
 CC=${CC:-cosmocc}
@@ -228,6 +268,12 @@ TIMER_WRAPS="-Wl,--wrap=NtSetTimerResolution"
 # SIGSYS on macOS and the BSD systems (c_src/cosmo/beam_com.c, C70 of
 # docs/UPSTREAM.md).
 EXEC_WRAPS="-Wl,--wrap=__sys_execve"
+# lseek() of a directory on FreeBSD and NetBSD, for readdir()
+# (c_src/cosmo/beam_com.c, C80 of docs/UPSTREAM.md).
+DIR_WRAPS="-Wl,--wrap=lseek"
+# The precision of the FPU in each thread on Windows (c_src/cosmo/beam_com.c,
+# C85 of docs/UPSTREAM.md).
+THREAD_WRAPS="-Wl,--wrap=pthread_create"
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 
 # The OTP applications in the zip. "beam.com INPUT -o OUTPUT" copies the ones that
@@ -560,6 +606,22 @@ check_openssl_asm() (
     done
 )
 
+# patch_applies FILE VERSION: 0 when the patch FILE applies to VERSION.
+# A patch can name the last minor version that it applies to, with a line
+# "Until: MAJOR.MINOR" in its text before the diff, when a later version
+# has the change. A version with a suffix (1.21.0-rc.0) counts as its
+# minor version (1.21).
+patch_applies() {
+    pa_until=$(sed -n -e '/^diff /q' -e '/^--- /q' -e 's/^Until: \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' "$1")
+    [ -n "$pa_until" ] || return 0
+    pa_v=${2%%-*}
+    pa_major=${pa_v%%.*}
+    pa_rest=${pa_v#*.}
+    pa_minor=${pa_rest%%.*}
+    [ "$pa_major" -lt "${pa_until%%.*}" ] ||
+        { [ "$pa_major" -eq "${pa_until%%.*}" ] && [ "$pa_minor" -le "${pa_until#*.}" ]; }
+}
+
 step_otp() {
     # A built tree with the key of this build, from the store. All its
     # files get the same time, so a file that a later step writes (the
@@ -588,6 +650,7 @@ step_otp() {
     if [ ! -f "$ERL_TOP/.beam_com_patched" ]; then
         log "Applying patches"
         for p in "$ROOT"/patches/otp/*.patch; do
+            patch_applies "$p" "$OTP_VERSION" || continue
             echo "  $p"
             git -C "$ERL_TOP" apply "$p"
         done
@@ -604,11 +667,20 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_fs.h "$ROOT"/c_src/cosmo/beam_com_seatbelt.c \
        "$ROOT"/c_src/cosmo/beam_com_seatbelt.h "$ROOT"/c_src/cosmo/beam_com_nif.c \
        "$ROOT"/c_src/cosmo/beam_com_nif.h "$ROOT"/c_src/cosmo/beam_com_nif_syms.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_so.c "$ROOT"/c_src/cosmo/beam_com_nif_macho.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_glibc.c "$ROOT"/c_src/cosmo/beam_com_nif_epoll.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_net.c "$ROOT"/c_src/cosmo/beam_com_nif_tty.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_iso.c "$ROOT"/c_src/cosmo/beam_com_ldbl.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_libc.h "$ROOT"/c_src/cosmo/beam_com_nif_cxx.h \
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
-       "$ROOT"/c_src/cosmo/beam_com_sock.h \
+       "$ROOT"/c_src/cosmo/beam_com_sock.h "$ROOT"/c_src/cosmo/beam_com_cc.c \
+       "$ROOT"/c_src/cosmo/beam_com_sh.c \
        "$ERL_TOP/erts/emulator/sys/unix/"
+    # beam_com_nif_so.c includes the shims of the Rust objects of the
+    # store as "../rust/cosmo_rust.c".
+    mkdir -p "$ERL_TOP/erts/emulator/sys/rust"
+    cp "$ROOT"/c_src/rust/cosmo_rust.c "$ERL_TOP/erts/emulator/sys/rust/"
     # The library of beam_com_sha1dc.c (sha1collisiondetection), which it
     # includes as sha1dc/sha1.c and sha1dc/ubc_check.c.
     mkdir -p "$ERL_TOP/erts/emulator/sys/unix/sha1dc"
@@ -664,7 +736,6 @@ step_configure() {
         erl_cv_clock_gettime_monotonic_high_resolution=CLOCK_MONOTONIC \
         $jit \
         --disable-kernel-poll \
-        --disable-esock \
         --disable-security-hardening-flags \
         --disable-pie \
         --disable-parallel-configure \
@@ -700,7 +771,7 @@ step_sqlite() {
             https://github.com/mmzeeman/esqlite.git "$ESQLITE_COMMIT"
         git -C "$ESQLITE" checkout -q FETCH_HEAD
     fi
-    # The amalgamation of SQLITE_VERSION: 3.53.4 is 3530400 in the name.
+    # The amalgamation of SQLITE_VERSION: 3.54.1 is 3540100 in the name.
     amalgamation=$(echo "$SQLITE_VERSION" | awk -F. '{printf "sqlite-amalgamation-%d%02d%02d00", $1, $2, $3}')
     if ! grep -q "define SQLITE_VERSION *\"$SQLITE_VERSION\"" "$ESQLITE/c_src/sqlite3/sqlite3.h"; then
         log "Downloading SQLite $SQLITE_VERSION"
@@ -1143,7 +1214,23 @@ hex_nifs() {
     use_exqlite && echo "exqlite $EXQLITE_VERSION"
     for p in $(hex_nif_packages); do
         echo "$p $(hex_nif_recipe "$p" | cut -d' ' -f1)"
+        for v in $(nif_same_code "$p"); do echo "$p $v"; done
     done
+    return 0
+}
+
+# nif_same_code NAME: the older versions of the package NAME whose NIF
+# code (c_src and its Makefile) is the same as the code of the default
+# version. beam_com_make accepts them for the linked NIF. phx.gen.auth
+# of Phoenix 1.8 asks for {:bcrypt_elixir, "~> 3.0"} and
+# {:argon2_elixir, "~> 4.0"}. bcrypt_elixir 4.0.0 and argon2_elixir
+# 5.0.0 only remove the dependency comeonin. Another version of the
+# package (a custom build) gets no older version.
+nif_same_code() {
+    case $1 in
+        bcrypt_elixir) [ "$BCRYPT_ELIXIR_VERSION" = 4.0.0 ] && echo 3.3.2 ;;
+        argon2_elixir) [ "$ARGON2_ELIXIR_VERSION" = 5.0.0 ] && echo 4.1.3 ;;
+    esac
     return 0
 }
 
@@ -1472,7 +1559,7 @@ step_files() {
     case $1 in
         toolchain|release) ;;
         openssl) echo "patches/openssl" ;;
-        otp) echo "patches/otp c_src/cosmo/*.c c_src/cosmo/*.h c_src/cosmo/sha1dc" ;;
+        otp) echo "patches/otp c_src/cosmo/*.c c_src/cosmo/*.h c_src/cosmo/sha1dc c_src/rust/cosmo_rust.c" ;;
         configure) echo "c_src/cosmo/erts_cosmo.h c_src/cosmo/noshared" ;;
         sqlite) echo "patches/esqlite" ;;
         nifs) echo "scripts/libvips.sh patches/libvips c_src/vips native/vips_resvg
@@ -1483,7 +1570,11 @@ step_files() {
         elixir) echo "patches/elixir" ;;
         multicall) echo "c_src/fd" ;;
         wasm_runtime) echo "wasm/erts c_src/erts_wasm c_src/wasm patches/otp patches/wamr" ;;
-        bundle) echo "src priv licenses c_src/cosmo/*.inetrc c_src/wasm/include LICENSE NOTICE" ;;
+        bundle) echo "src priv licenses c_src/cosmo/*.inetrc c_src/wasm/include LICENSE NOTICE
+                      scripts/nif_object.sh scripts/enif_dylib.sh c_src/cosmo/beam_com_enif_dylib.c
+                      scripts/tcc.sh scripts/tcc_pins.sh scripts/tcc_source.sh patches/tinycc c_src/tcc
+                      c_src/cosmo/beam_com_ldbl.c scripts/musl_headers.sh scripts/cxx_pins.sh
+                      scripts/xcc.sh scripts/xcc_pins.sh patches/xcc c_src/wcc" ;;
         *) echo "step_files: no step $1" >&2
            return 1 ;;
     esac
@@ -1839,7 +1930,8 @@ step_multicall() {
     objs="$objs $objdir/beam_com_watch.o $objdir/beam_com_agent.o $objdir/beam_com_net.o"
     objs="$objs $objdir/beam_com_fs.o $objdir/beam_com_pipe.o $objdir/beam_com_sha1dc.o"
     objs="$objs $objdir/beam_com_seatbelt.o $objdir/beam_com_nif.o $objdir/beam_com_nif_syms.o"
-    objs="$objs $objdir/beam_com_zipexec.o $objdir/beam_com_sock.o"
+    objs="$objs $objdir/beam_com_zipexec.o $objdir/beam_com_sock.o $objdir/beam_com_cc.o"
+    objs="$objs $objdir/beam_com_sh.o"
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR $objs
     rm -f "$ERL_TOP/bin/$t/beam.$FLAVOR"
     # The table of static NIFs depends on STATIC_NIFS, and make does not
@@ -1867,9 +1959,11 @@ step_multicall() {
     # and the wraps of PIPE_WRAPS (pipes on Windows) in beam_com_pipe.c,
     # and the wrap of SOCK_WRAPS (sockets on Windows) in beam_com_sock.c,
     # and the wrap of TIMER_WRAPS (the timer of Windows) in beam_com.c,
-    # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c.
+    # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c,
+    # and the wraps of DIR_WRAPS (lseek() of a directory) and of
+    # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c.
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR \
-        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $LIBC_WRAPS $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS" \
+        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $LIBC_WRAPS $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
         "STATIC_NIFS=$nifs" "$ERL_TOP/bin/$t/beam.$FLAVOR"
 }
 
@@ -1904,6 +1998,7 @@ step_elixir() {
     if [ ! -f "$src/.beam_com_patched" ]; then
         log "Applying the patches of Elixir"
         for p in "$ROOT"/patches/elixir/*.patch; do
+            patch_applies "$p" "$ELIXIR_VERSION" || continue
             echo "  $p"
             git -C "$src" apply "$p"
         done
@@ -1938,6 +2033,113 @@ check_omitted_apps() {
             esac
         done
     done
+}
+
+# The libstdc++.so.6 of GCC of each CPU, in the folder nif/CPU of the
+# stage (LIBSTDCXX=1). The loader of the NIFs of Linux finds a library
+# there when the folder of the NIF does not have it
+# (c_src/cosmo/beam_com_nif_so.c). The library comes from the packages of
+# Ubuntu for cross compilers (LIBSTDCXX_VERSION): the packages of the
+# native libstdc++6 of Ubuntu for amd64 can need AVX2.
+stage_libstdcxx() {
+    [ "$LIBSTDCXX" = 1 ] || return 0
+    d=$BUILD/libstdcxx-$LIBSTDCXX_VERSION
+    for a in "amd64 x86_64 $LIBSTDCXX_AMD64_SHA256" "arm64 aarch64 $LIBSTDCXX_ARM64_SHA256"; do
+        # shellcheck disable=SC2086 # the package, the CPU and the SHA-256
+        set -- $a
+        deb=libstdc++6-$1-cross_${LIBSTDCXX_VERSION}_all.deb
+        if [ ! -f "$d/$2/libstdc++.so.6" ]; then
+            log "Downloading $deb"
+            rm -rf "$d/$2" "$d/$2.tmp"
+            mkdir -p "$d/$2.tmp"
+            curl -fsSL --retry 3 --retry-all-errors -o "$d/$deb" \
+                "https://launchpad.net/ubuntu/+archive/primary/+files/$deb"
+            check_sha256 "$d/$deb" "$3" "$deb"
+            # dpkg-deb, or ar and zstd: the files of the package.
+            if command -v dpkg-deb > /dev/null; then
+                dpkg-deb --fsys-tarfile "$d/$deb"
+            else
+                ar p "$d/$deb" data.tar.zst | zstd -dc
+            fi | tar -x -C "$d/$2.tmp" "./usr/$2-linux-gnu/lib"
+            mkdir -p "$d/$2"
+            cp -L "$d/$2.tmp/usr/$2-linux-gnu/lib/libstdc++.so.6" "$d/$2/"
+            rm -rf "$d/$2.tmp" "$d/$deb"
+        fi
+        mkdir -p "$STAGE/nif/$2"
+        cp "$d/$2/libstdc++.so.6" "$STAGE/nif/$2/"
+    done
+}
+
+# The C compiler for the C code of NIFs, TinyCC (scripts/tcc.sh): one
+# program for each CPU, in lib/beam_com/priv/cc of the stage, with the make
+# of cosmocc. The compiler builds again only when its inputs change (the
+# stamp).
+stage_tcc() {
+    [ "$TINYCC" = 1 ] || return 0
+    d=$BUILD/tcc
+    inc="$ERL_TOP/erts/emulator/beam $ERL_TOP/erts/include/internal $ERL_TOP/erts/include"
+    for i in "$ERL_TOP"/erts/include/*-*-*; do
+        inc="$inc $i"
+    done
+    key=$(cat "$ROOT"/scripts/tcc*.sh "$ROOT/scripts/musl_headers.sh" "$ROOT"/patches/tinycc/* $(find "$ROOT/c_src/tcc" -type f | LC_ALL=C sort) \
+              "$ROOT/c_src/cosmo/beam_com_ldbl.c" \
+              "$ERL_TOP"/erts/emulator/beam/erl_nif*.h | sha256sum)
+    if [ "$(cat "$d/stamp" 2>/dev/null)" != "$key $COSMOCC_VERSION" ]; then
+        log "Building TinyCC"
+        rm -rf "$d/out"
+        sh "$ROOT/scripts/tcc.sh" "$COSMOCC" "$inc" "$d" "$d/out"
+        echo "$key $COSMOCC_VERSION" > "$d/stamp"
+    fi
+    mkdir -p "$STAGE/lib/beam_com/priv/cc"
+    cp -p "$d"/out/tcc-* "$COSMOCC/bin/make" "$STAGE/lib/beam_com/priv/cc/"
+    cp -Rp "$d/out/include" "$STAGE/lib/beam_com/priv/cc/"
+    # The file of the C++ compiler that beam.com downloads for C++ code
+    # (src/beam_com/beam_com_cxx.erl).
+    (
+        # shellcheck source=scripts/cxx_pins.sh
+        . "$ROOT/scripts/cxx_pins.sh"
+        cat > "$STAGE/lib/beam_com/priv/cc/cxx.term" <<X
+{url, "$CXX_URL/"}.
+{file, "x86_64", "cxx-$CXX_VERSION-x86_64.tar.zst", $CXX_SIZE_X86_64, "$CXX_SHA256_X86_64"}.
+{file, "aarch64", "cxx-$CXX_VERSION-aarch64.tar.zst", $CXX_SIZE_AARCH64, "$CXX_SHA256_AARCH64"}.
+X
+    )
+}
+
+# The C compiler for the edge, wcc of xcc with wasi-libc (scripts/xcc.sh),
+# in the same folder. It builds again only when its inputs change.
+stage_xcc() {
+    [ "$XCC" = 1 ] && [ "$TINYCC" = 1 ] || return 0
+    d=$BUILD/xcc
+    # The integer types of wasm32 come first (erl_int_sizes_config.h).
+    inc="$ROOT/c_src/wasm/include $ERL_TOP/erts/emulator/beam $ERL_TOP/erts/include"
+    key=$(cat "$ROOT"/scripts/xcc*.sh "$ROOT"/patches/xcc/* $(find "$ROOT/c_src/wcc" -type f | LC_ALL=C sort) \
+              "$ROOT/c_src/wasm/include/erl_int_sizes_config.h" "$ERL_TOP"/erts/emulator/beam/erl_nif*.h | sha256sum)
+    if [ "$(cat "$d/stamp" 2>/dev/null)" != "$key $COSMOCC_VERSION" ]; then
+        log "Building xcc"
+        rm -rf "$d/out"
+        sh "$ROOT/scripts/xcc.sh" "$COSMOCC" "$inc" "$d" "$d/out"
+        echo "$key $COSMOCC_VERSION" > "$d/stamp"
+    fi
+    mkdir -p "$STAGE/lib/beam_com/priv/cc"
+    cp -p "$d/out/wcc" "$STAGE/lib/beam_com/priv/cc/"
+}
+
+# The helper dylib of macOS for the NIF dylibs that dyld loads on Apple
+# silicon (scripts/enif_dylib.sh, c_src/cosmo/beam_com_enif_dylib.c), in
+# the folder nif/macos of the stage. With no clang or ld64.lld, beam.com
+# has no helper, and such a dylib does not load.
+stage_enif_dylib() {
+    mkdir -p "$STAGE/nif/macos"
+    rc=0
+    sh "$ROOT/scripts/enif_dylib.sh" "$ERL_TOP/erts/emulator/beam" \
+        "$STAGE/nif/macos/libbeam_com_enif.dylib" || rc=$?
+    case $rc in
+        0) ;;
+        2) log "Skipping the helper dylib of macOS: no clang or ld64.lld"
+           rmdir "$STAGE/nif/macos" ;;
+        *) exit "$rc" ;;
+    esac
 }
 
 step_bundle() {
@@ -2083,17 +2285,36 @@ step_bundle() {
     # client always checks the objects (beam_com_git).
     mkdir -p "$STAGE/lib/beam_com/ebin" "$STAGE/lib/beam_com_script-0.1.0/ebin"
     "$ERL_TOP/bin/erlc" -DBEAM_COM_SHA1DC -o "$STAGE/lib/beam_com/ebin" "$ROOT"/src/beam_com/*.erl
-    # The .app file gets the full version of OTP, and the Elixir packages
-    # whose NIFs are linked ([{exqlite, "0.41.0"}, ...]).
+    # The .app file gets the full version of OTP, the commit of the source
+    # and its date (YYYY-MM-DD, the date of the commit: the same commit
+    # gives the same text), and the Elixir packages whose NIFs are linked
+    # ([{exqlite, "0.43.0"}, ...]).
     nifs=$(hex_nifs | awk '{printf "%s{%s, \"%s\"}", (NR > 1 ? ", " : ""), $1, $2}')
+    commit_date=
+    case $BEAM_COM_COMMIT in
+        "") ;;
+        *[!0-9a-f]*)
+            echo "BEAM_COM_COMMIT is not a commit: $BEAM_COM_COMMIT" >&2
+            exit 1 ;;
+        *)
+            commit_date=$(git -C "$ROOT" show -s --format=%cs "$BEAM_COM_COMMIT" 2>/dev/null || true)
+            case $commit_date in
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+                *) commit_date= ;;
+            esac ;;
+    esac
     sed -e "s/{otp_version, \"\"}/{otp_version, \"$OTP_VERSION\"}/" \
+        -e "s/{commit, \"\"}/{commit, \"$BEAM_COM_COMMIT\"}/" \
+        -e "s/{commit_date, \"\"}/{commit_date, \"$commit_date\"}/" \
         -e "s/{nifs, \[\]}/{nifs, [$nifs]}/" \
         "$ROOT/src/beam_com/beam_com.app.src" \
         > "$STAGE/lib/beam_com/ebin/beam_com.app"
-    # The NIF libraries in WebAssembly of Elixir packages
-    # (scripts/lazy_html.sh), which beam_com_make copies.
     mkdir -p "$STAGE/lib/beam_com/priv"
-    cp -R "$ROOT/priv/nifs" "$STAGE/lib/beam_com/priv/"
+    stage_tcc
+    stage_xcc
+    # The NIF libraries in WebAssembly for the edge part of a program
+    # (scripts/lazy_html.sh, beam_com_wasm:with_nifs/2).
+    cp -R "$ROOT/priv/edge" "$STAGE/lib/beam_com/priv/"
     # The warning of --allow-net=*.DOMAIN (beam_com_build:net_shared/2).
     cp "$ROOT/priv/public_suffix_list.dat" "$STAGE/lib/beam_com/priv/"
     "$ERL_TOP/bin/erlc" -o "$STAGE/lib/beam_com_script-0.1.0/ebin" \
@@ -2143,6 +2364,10 @@ step_bundle() {
         -e "s|^Elixir [0-9][0-9.]* (|Elixir $ELIXIR_VERSION (|" \
         "$ROOT/NOTICE" > "$STAGE/licenses/NOTICE"
     cp "$ERL_TOP"/LICENSES/*.txt "$STAGE/licenses/otp/"
+    # The libstdc++ of GCC: the GPL 3.0 with the GCC Runtime Library
+    # Exception 3.1 (licenses/gpl-3.0.txt, licenses/gcc-exception-3.1.txt).
+    stage_libstdcxx
+    stage_enif_dylib
     # The NIF of ex_pdfium has PDFium and its third-party code: their
     # license texts, from scripts/pdfium.sh.
     if hex_nif_packages | grep -qw ex_pdfium; then
@@ -2177,8 +2402,12 @@ step_bundle() {
     # about 2 MB, and a program starts about 50 ms faster (a quarter of
     # its start time; see docs/BENCHMARKS.md). beam.com INPUT -o OUTPUT keeps the
     # entries as they are, so the programs get the same.
+    # The libraries of the NIFs (stage_libstdcxx), when the stage has them.
+    nif=
+    [ ! -d "$STAGE/nif" ] || nif=nif
+    # shellcheck disable=SC2086 # no word or the word nif
     (cd "$STAGE" &&
-     zip -q -r -9 "$OUT" bin lib licenses -x 'lib/kernel-*/ebin/*' -x 'lib/stdlib-*/ebin/*' &&
+     zip -q -r -9 "$OUT" bin lib licenses $nif -x 'lib/kernel-*/ebin/*' -x 'lib/stdlib-*/ebin/*' &&
      zip -q -r -0 "$OUT" lib/kernel-*/ebin lib/stdlib-*/ebin)
     ls -l "$OUT"
 }
@@ -2254,6 +2483,30 @@ step_test() {
     unzip -l "$OUT" | grep -q ' licenses/otp/MIT.txt$'
     unzip -l "$OUT" | grep -q ' licenses/sha1collisiondetection.txt$'
     unzip -l "$BUILD/hashsum.com" | grep -q ' licenses/LICENSE$'
+    for f in "$ROOT"/priv/edge/nifs/*/*.wasm; do
+        unzip -l "$OUT" | grep -q " lib/beam_com/${f#"$ROOT/"}\$"
+    done
+    # beam.com has the libstdc++ of GCC for the NIFs of C++, and a program
+    # with no NIF of C++ does not keep it (beam_com_build:keep/3).
+    if [ "$LIBSTDCXX" = 1 ]; then
+        unzip -l "$OUT" | grep -q ' nif/x86_64/libstdc++.so.6$'
+        unzip -l "$OUT" | grep -q ' nif/aarch64/libstdc++.so.6$'
+        unzip -l "$OUT" | grep -q ' licenses/gcc-exception-3.1.txt$'
+    fi
+    if [ "$TINYCC" = 1 ]; then
+        unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/tcc-x86_64$'
+        unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/tcc-aarch64$'
+        unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/make$'
+        unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/cxx.term$'
+        unzip -l "$OUT" | grep -q ' licenses/lgpl-2.1.txt$'
+    fi
+    if [ "$XCC" = 1 ] && [ "$TINYCC" = 1 ]; then
+        unzip -l "$OUT" | grep -q ' lib/beam_com/priv/cc/wcc$'
+    fi
+    if unzip -l "$BUILD/hashsum.com" | grep -q ' nif/\| lib/beam_com/priv/cc/'; then
+        echo "$BUILD/hashsum.com keeps nif/ of $OUT" >&2
+        exit 1
+    fi
     if [ "$WASM" = 1 ]; then
         "$OUT" "$ROOT/tests/programs/wasm_check.erl" -o "$BUILD/wasm_check.com"
         "$BUILD/wasm_check.com" | tee "$BUILD/test.out"
@@ -2324,6 +2577,10 @@ step_test() {
         # The loader of native NIF objects (c_src/cosmo/beam_com_nif.c),
         # with its test objects for both CPUs. tests/run.sh loads a NIF
         # object in a program on each system.
+        # The small shell for the Makefiles on Windows
+        # (c_src/cosmo/beam_com_sh.c), against the sh of this computer.
+        log "Checking the shell for Makefiles on Windows"
+        sh "$ROOT/tests/cosmo/sh_check.sh" "x86_64-unknown-cosmo-cc -O2 -Wall -Wextra" "$BUILD/sh_check"
         log "Checking the loader of native NIF objects"
         # A NIF_LIBC name of the table must not be an IFUNC symbol of the
         # libc (beam_com_nif_libc.h): its address breaks each call of it.
@@ -2359,6 +2616,140 @@ step_test() {
         fi
         cat "$BUILD/test.out"
         grep -q ': no no_such_function$' "$BUILD/test.out"
+        # The check of the precompiled NIF libraries of Linux and macOS
+        # (tests/cosmo/nif_so_check.c) builds: tests/run.sh loads such a
+        # library in beam.com (tests/programs/so_check.erl).
+        log "Building the check of the precompiled NIF libraries"
+        cosmocc -O2 -Wall -Wno-unused-function -I"$ERL_TOP/erts/emulator/beam" \
+            -c "$ROOT/tests/cosmo/nif_so_check.c" -o "$BUILD/nif_so_check.o"
+        cosmocc -O2 -I"$ERL_TOP/erts/emulator/beam" \
+            -c "$ROOT/tests/cosmo/nif_so_enif.c" -o "$BUILD/nif_so_enif.o"
+        cosmoc++ -o "$BUILD/nif_so_check.com" "$BUILD/nif_so_check.o" "$BUILD/nif_so_enif.o"
+        # A NIF library of Linux for aarch64 that changes x18 and x28
+        # (tests/cosmo/so_probe.c), in the mode of Windows of the loader:
+        # x18 stays the value of the program. On an aarch64 Linux host,
+        # or with qemu-aarch64.
+        sh "$ROOT/tests/cosmo/so_probe.sh" "$bin" "$BUILD"
+        # A NIF library of Linux in C++ with the libstdc++.so.6 of GCC in its
+        # folder (tests/cosmo/cxx_probe.sh), for each CPU with a g++ here.
+        # cxx: 262143 when each part of libstdc++ works.
+        sh "$ROOT/tests/cosmo/cxx_probe.sh" "$BUILD"
+        if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+            log "Checking the shims with a NIF library of Linux for x86_64"
+            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12 dl:7 locks:7; do
+                "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
+                grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
+                grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+            done
+            # raw: the raw system calls of Linux, with the trap of the
+            # other systems (BEAM_COM_NIF_SYSCALL=trap) also on Linux.
+            # ep and net: also with the epoll (BEAM_COM_NIF_EPOLL=poll) and
+            # the network functions (BEAM_COM_NIF_NET=shim) of the loader
+            # for the other systems.
+            for mode in : trap: :poll trap:poll; do
+                net=; [ "$mode" = : ] || net=shim
+                for probe in raw:31 raw2:524287 ep:9 ep_raw:9 ep2:4095 vm:127 fault:7 net:4095 tty:127; do
+                    BEAM_COM_NIF_SYSCALL=${mode%:*} BEAM_COM_NIF_EPOLL=${mode#*:} \
+                        BEAM_COM_NIF_NET=$net \
+                        "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
+                    grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
+                    grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+                done
+            done
+            # ie: the initial exec model of thread-local data (TPOFF64).
+            # Also with the stubs of Windows and macOS (BEAM_COM_NIF_FS=stub).
+            for mode in "" stub; do
+                for probe in ie:5 forms:4095; do
+                    BEAM_COM_NIF_FS=$mode "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_ie_x86_64.so" | tee "$BUILD/test.out"
+                    grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
+                    grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+                done
+            done
+            if [ -f "$BUILD/cxx_probe-x86_64/cxx_probe.so" ]; then
+                "$BUILD/nif_so_check.com" -c cxx "$BUILD/cxx_probe-x86_64/cxx_probe.so" | tee "$BUILD/test.out"
+                grep -q ': cxx: 262143$' "$BUILD/test.out"
+                grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+            fi
+        fi
+        case $(uname -s)-$(uname -m) in
+        Linux-aarch64|Linux-arm64) probe_run="$BUILD/nif_so_check.com" ;;
+        *)
+            qemu=$(command -v qemu-aarch64-static || command -v qemu-aarch64 || true)
+            probe_run=${qemu:+$qemu $BUILD/nif_so_check.aarch64.elf}
+            ;;
+        esac
+        if [ -n "$probe_run" ]; then
+            log "Checking the registers of a NIF library of Linux for aarch64"
+            # regs: x18 in the program; jump: setjmp(); sig: the signals of
+            # Linux; unwind: 1 + 10 when the slot of the personality routine
+            # has an enter stub + 100 when x18 comes back after each
+            # personality routine; mask: the mask of sigsetjmp(); deps: the
+            # libraries in the folder of the NIF; dl: dlopen(), dlsym() and
+            # dladdr() of these libraries; locks: the locks of an older g++.
+            for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0x6f mask:0x2 deps:0xc dl:0x7 locks:0x7; do
+                $probe_run -w -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
+                grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
+                grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+            done
+            # raw: the raw system calls of Linux (svc #0), as they are and
+            # with the trap of the other systems. ep and net: also with the
+            # functions of the loader for the other systems.
+            for mode in : trap: :poll trap:poll; do
+                net=; [ "$mode" = : ] || net=shim
+                for probe in 'raw:\(31\|0x1f\)' 'raw2:\(524287\|0x7ffff\)' 'ep:\(9\|0x9\)' 'ep_raw:\(9\|0x9\)' 'ep2:\(4095\|0xfff\)' 'vm:\(127\|0x7f\)' 'fault:\(7\|0x7\)' 'net:\(4095\|0xfff\)' 'tty:\(127\|0x7f\)'; do
+                    BEAM_COM_NIF_SYSCALL=${mode%:*} BEAM_COM_NIF_EPOLL=${mode#*:} \
+                        BEAM_COM_NIF_NET=$net \
+                        $probe_run -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
+                    grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
+                    grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+                done
+            done
+            # ie: the initial exec model of thread-local data (TLS_TPREL64),
+            # in the modes of Linux and of Windows.
+            for mode in "" -w; do
+                $probe_run $mode -c ie "$BUILD/so_probe_ie.so" | tee "$BUILD/test.out"
+                grep -q ': ie: \(5\|0x5\)$' "$BUILD/test.out"
+                grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+            done
+            # The C++ library, with the signed return addresses of the g++
+            # of Ubuntu, in the modes of Linux and of Windows.
+            if [ -f "$BUILD/cxx_probe-aarch64/cxx_probe.so" ]; then
+                for mode in "" -w; do
+                    $probe_run $mode -c cxx "$BUILD/cxx_probe-aarch64/cxx_probe.so" | tee "$BUILD/test.out"
+                    grep -q ': cxx: \(262143\|0x3ffff\)$' "$BUILD/test.out"
+                    grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+                done
+            fi
+        else
+            log "Skipping the check of the registers of aarch64: no aarch64 host or qemu-aarch64"
+        fi
+        # A small NIF of macOS with chained fixups (tests/cosmo/macho_probe.c)
+        # for the loader of dylibs (c_src/cosmo/beam_com_nif_macho.c), when
+        # the host has clang and ld64.lld. The check loads it with the CPU of
+        # the host.
+        ld64=$(command -v ld64.lld || command -v ld64.lld-18 || true)
+        case $(uname -m) in x86_64|amd64) probe_arch=x86_64 ;; aarch64|arm64) probe_arch=arm64 ;; *) probe_arch= ;; esac
+        if command -v clang > /dev/null && [ -n "$ld64" ] && [ -n "$probe_arch" ]; then
+            log "Checking the loader of dylibs of macOS with chained fixups"
+            clang -target "$probe_arch-apple-macos12" -O2 -fPIC -c "$ROOT/tests/cosmo/macho_probe.c" \
+                -o "$BUILD/macho_probe.o"
+            "$ld64" -arch "$probe_arch" -dylib -platform_version macos 12.0 12.0 -fixup_chains \
+                -undefined dynamic_lookup -o "$BUILD/macho_probe.so" "$BUILD/macho_probe.o" \
+                "$ROOT/tests/cosmo/macho_probe.tbd"
+            "$BUILD/nif_so_check.com" -c probe "$BUILD/macho_probe.so" | tee "$BUILD/test.out"
+            grep -q ': probe: 42006070$' "$BUILD/test.out"
+            grep -q ': probe: 42007070$' "$BUILD/test.out"
+            grep -q '^nif_so_check: ok$' "$BUILD/test.out"
+        else
+            log "Skipping the check of dylibs of macOS: no clang or ld64.lld"
+        fi
+        # The object of scripts/rust_link.sh keeps no COMDAT group, so a
+        # static NIF of Rust with C++ code (ex_pdfium) does not take the
+        # vtables of the other static NIFs (vix). See issue 234.
+        log "Checking the groups of an object of rust_link.sh"
+        sh "$ROOT/tests/cosmo/rust_link_check.sh" "$COSMOCC" "$BUILD/rust_link"
+        "$BUILD/rust_link/rust_link_check.com" | tee "$BUILD/test.out"
+        grep -q '^rust_link_check: ok$' "$BUILD/test.out"
     fi
 }
 
@@ -2377,6 +2768,11 @@ case $1 in
         shift
         write_keys "$@"
         exit 0 ;;
+    applies)
+        # "applies FILE VERSION": exit 0 when the patch FILE applies to
+        # VERSION (patch_applies).
+        patch_applies "$2" "$3"
+        exit $? ;;
     key)
         shift
         for s in "$@"; do

@@ -80,17 +80,69 @@ index 3218f67..1572b43 100644
  #  endif
  #endif
 diff --git a/erts/emulator/sys/common/erl_poll.c b/erts/emulator/sys/common/erl_poll.c
-index eac9926..a68088e 100644
+index eac9926..672af33 100644
 --- a/erts/emulator/sys/common/erl_poll.c
 +++ b/erts/emulator/sys/common/erl_poll.c
-@@ -2108,6 +2108,13 @@ ERTS_POLL_EXPORT(erts_poll_init)(int *concurrent_updates)
+@@ -71,6 +71,11 @@
+  * the version of select() that does not place a limit on the fd_set.
+  */
+ #  define _DARWIN_UNLIMITED_SELECT
++#elif defined(__COSMOPOLITAN__)
++/* BEAM.com: the fd sets of macOS, which grow with the largest fd, also
++ * with Cosmopolitan. erts_poll_init() keeps max_fds at FD_SETSIZE when
++ * select() refuses nfds above FD_SETSIZE (C78 of docs/UPSTREAM.md). */
++#  define _DARWIN_UNLIMITED_SELECT
+ #endif
+ 
+ /*
+@@ -152,7 +157,17 @@ typedef struct {
+ }ERTS_fd_set;
+ 
+ #  define ERTS_FD_ZERO(fds)	memset((fds)->ptr, 0, (fds)->sz)
++#ifdef __COSMOPOLITAN__
++/* Cosmopolitan has no NFDBITS and no fd_mask. A set has the size of one
++ * fd_set or more: the select() of Cosmopolitan copies one fd_set, and
++ * clears one fd_set on Windows. */
++#  define ERTS_FD_SIZE(n)						\
++    MAX(sizeof(fd_set),							\
++	(((n)+8*sizeof(unsigned long)-1)/(8*sizeof(unsigned long)))	\
++	* sizeof(unsigned long))
++#else
+ #  define ERTS_FD_SIZE(n)	((((n)+NFDBITS-1)/NFDBITS)*sizeof(fd_mask))
++#endif
+ 
+ static ERTS_INLINE void ERTS_FD_CLR(int fd, ERTS_fd_set *fds)
+ {
+@@ -2071,6 +2086,19 @@ ERTS_POLL_EXPORT(erts_poll_max_fds)(void)
+  * --- Initialization --------------------------------------------------------
+  */
+ 
++#if defined(__COSMOPOLITAN__) && ERTS_POLL_USE_SELECT && defined(FD_SETSIZE)
++/* BEAM.com: 1 when select() takes nfds above FD_SETSIZE. The set has no fd,
++ * and the call does not wait. */
++static int
++select_takes_large_sets(void)
++{
++    unsigned long set[FD_SETSIZE / (8 * sizeof(unsigned long)) + 1];
++    struct timeval tv = {0, 0};
++    memset(set, 0, sizeof(set));
++    return select(FD_SETSIZE + 1, (fd_set *) set, NULL, NULL, &tv) >= 0;
++}
++#endif
++
+ void
+ ERTS_POLL_EXPORT(erts_poll_init)(int *concurrent_updates)
+ {
+@@ -2108,6 +2136,15 @@ ERTS_POLL_EXPORT(erts_poll_init)(int *concurrent_updates)
          max_fds = 24576;
      }
  
 +#if defined(__COSMOPOLITAN__) && ERTS_POLL_USE_SELECT && defined(FD_SETSIZE)
-+    /* sysconf(_SC_OPEN_MAX) fails with EINVAL on Windows. With select(),
-+     * FD_SETSIZE is the limit anyway. */
-+    if (max_fds < 0)
++    /* sysconf(_SC_OPEN_MAX) fails with EINVAL on Windows. The fd sets grow
++     * with the largest fd, but select() takes nfds above FD_SETSIZE only in
++     * a libc with C78 of docs/UPSTREAM.md, and never on Windows. There,
++     * FD_SETSIZE is the limit. */
++    if (max_fds < 0 || (max_fds > FD_SETSIZE && !select_takes_large_sets()))
 +        max_fds = FD_SETSIZE;
 +#endif
 +

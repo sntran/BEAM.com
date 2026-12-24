@@ -46,9 +46,9 @@ permissions:
   contents: read
 
 env:
-  OTP_VERSION: "29.1.2"
-  COSMOCC_VERSION: "4.0.2-patched.6"
-  OPENSSL_VERSION: "4.0.3"
+  OTP_VERSION: "29.2"
+  COSMOCC_VERSION: "4.0.2-patched.9"
+  OPENSSL_VERSION: "4.0.4"
   EMSDK_VERSION: "6.0.10"
 
 # The Linux jobs name their image (ubuntu-26.04), not ubuntu-latest: that
@@ -227,6 +227,23 @@ jobs:
           path: build/wasm-runtime
           key: wasm-runtime-${{ env.OTP_VERSION }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.WASM_RUNTIME_INPUTS }}
 
+      # clang and ld64.lld build the helper dylib of macOS for the NIF
+      # dylibs that dyld loads (scripts/enif_dylib.sh), and the probe of
+      # the loader of dylibs in the step test.
+      - name: Install clang and lld
+        run: |
+          for try in 1 2; do
+            sudo timeout 120 apt-get update -q &&
+              sudo timeout 600 apt-get install -y -q -o Acquire::Retries=3 --no-install-recommends \
+                clang lld &&
+              break
+            echo "Try $try to install clang and lld failed."
+            [ "$try" = 2 ] && exit 1
+            sleep 10
+          done
+          clang --version | head -n 1
+          command -v ld64.lld || ls /usr/bin/ld64.lld*
+
       - name: Build
         run: build/cosmocc/bin/make
 
@@ -291,6 +308,162 @@ jobs:
             tests/programs/win_arm64/hello.c
           cp build/cosmocc/bin/ape-arm64.exe build/ape-arm64.exe
           zip -qj build/win_arm64_check.com build/ape-arm64.exe tests/programs/win_arm64/hello.txt
+          # The probe of x18 and tpidr_el0 on Windows on ARM64, for the
+          # loader of the precompiled NIF libraries of Linux.
+          build/cosmocc/bin/cosmocc -mcosmo -O2 -o build/win_arm64_regs.com \
+            tests/programs/win_arm64/regs.c
+          zip -qj build/win_arm64_regs.com build/ape-arm64.exe
+          # A NIF library of Linux for aarch64 that changes x18 and x28, its
+          # build for x86_64, the libraries that they need, and the probe
+          # of the initial exec model (tests/cosmo/so_probe.sh):
+          # tests/run.sh and tests/run.ps1 load the build of the CPU.
+          sh tests/cosmo/so_probe.sh build/cosmocc/bin build
+
+      # A NIF library of Linux in C++ for x86_64 and aarch64, each with the
+      # libstdc++.so.6 of its g++ in its folder (tests/cosmo/cxx_probe.sh):
+      # tests/run.sh and tests/run.ps1 load the build of the CPU. The g++
+      # for aarch64 comes from the Ubuntu archives, with time limits. The
+      # runner has the libstdc++ of Ubuntu for x86-64-v3 (AVX2), so the
+      # probe gets the one of the cross package, for each x86_64 CPU: a VM
+      # of the job test can have no AVX2.
+      - name: Build the C++ probe
+        if: matrix.out == 'beam.com'
+        run: |
+          for try in 1 2; do
+            sudo timeout 120 apt-get update -q &&
+              sudo timeout 600 apt-get install -y -q -o Acquire::Retries=3 --no-install-recommends \
+                g++-aarch64-linux-gnu libstdc++6-amd64-cross &&
+              break
+            echo "Try $try to install the cross packages failed."
+            [ "$try" = 2 ] && exit 1
+            sleep 10
+          done
+          LIBSTDCXX_x86_64=/usr/x86_64-linux-gnu/lib/libstdc++.so.6 sh tests/cosmo/cxx_probe.sh build
+          test -f build/cxx_probe-x86_64/cxx_probe.so
+          test -f build/cxx_probe-aarch64/cxx_probe.so
+
+      # The program of -o of the Mix project with eight packages that have
+      # a NIF: it has the precompiled NIFs of each platform. The jobs test
+      # and test-bsd run it on each system (tests/run.sh, tests/run.ps1).
+      - name: Build the program of the NIF packages
+        if: matrix.out == 'beam.com'
+        run: |
+          for try in 1 2 3; do
+            timeout 900 build/beam.com tests/programs/nif_deps_check -o build/nif_deps_check.com &&
+              break
+            echo "Try $try to build the program failed."
+            [ "$try" = 3 ] && exit 1
+            sleep $((try * 20))
+          done
+          for p in x86_64-linux aarch64-linux aarch64-darwin; do
+            unzip -l build/nif_deps_check.com | grep -q "beam_com-$p/" || [ "$p" = x86_64-linux ] || {
+              echo "No build for $p in the program."
+              exit 1
+            }
+          done
+          build/nif_deps_check.com | tee build/nif_deps_check.out
+          grep -q '^nif_deps_check: 8 of 8 work$' build/nif_deps_check.out
+
+      # The C++ compiler that beam.com downloads for C++ code (docs/NIFS.md,
+      # "C++ code"): the files of the prerelease cxx, or new ones when a
+      # branch changes them. The jobs test and test-bsd use them, and the
+      # job edge publishes them.
+      - name: Get the C++ compiler
+        if: matrix.out == 'beam.com'
+        run: sh scripts/cxx_files.sh build/cosmocc build/cxx/work build/cxx/out
+
+      - name: Upload the C++ compiler
+        if: matrix.out == 'beam.com'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: cxx
+          path: build/cxx/out/cxx-*.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+
+      # The programs of -o of three projects with C and C++ code
+      # (docs/NIFS.md, "C code of a project"), one with port_specs and plain
+      # C files, one with Makefiles, and one with C++: the compilers in
+      # beam.com make the libraries of both CPUs, and the ones in
+      # WebAssembly for the edge part. The jobs test and test-bsd run them on
+      # each system. PATH has no compiler and no make.
+      - name: Build the programs of the C code
+        if: matrix.out == 'beam.com'
+        run: |
+          tools=$RUNNER_TEMP/tools
+          mkdir -p "$tools"
+          for t in awk basename cat chmod cp cut dirname env expr find grep head id ln ls mkdir mv \
+              pwd rm sed sh sort tail touch tr uname wc; do
+            ln -s "$(type -P "$t")" "$tools/$t"
+          done
+          # shellcheck source=/dev/null
+          . scripts/cxx_pins.sh
+          for name in c_src_check c_make_check cxx_src_check; do
+            main=
+            [ "$name" != c_src_check ] || main="--main c_src_check"
+            for try in 1 2 3; do
+              # env -i: the Makefile of brotli reads the variable OUT, which
+              # this job sets.
+              # shellcheck disable=SC2086 # main: no word, or two
+              timeout 600 env -i HOME="$HOME" PATH="$tools" \
+                BEAM_COM_CXX="$PWD/build/cxx/out/cxx-$CXX_VERSION-x86_64.tar.zst" \
+                build/beam.com "tests/programs/$name" $main \
+                -o "build/$name.com" > build/c_code.out 2>&1 && break
+              cat build/c_code.out
+              echo "Try $try to build $name.com failed."
+              [ "$try" = 3 ] && exit 1
+              sleep $((try * 20))
+            done
+            cat build/c_code.out
+            # C++ code has no build for the edge.
+            skip='^$'
+            [ "$name" != cxx_src_check ] || skip='for WebAssembly'
+            if grep 'is not compiled' build/c_code.out | grep -v "$skip"; then
+              exit 1
+            fi
+            unzip -l "build/$name.com" > build/c_code.out
+            case $name in
+              c_src_check) libs="point_nif lang_nif jump_nif jiffy b64fast" ;;
+              cxx_src_check) libs="cxx_nif wide_nif snappyer simdjsone lib/stringprep" ;;
+              *) libs="greet_nif brotli lz4 cmark sha3" ;;
+            esac
+            for lib in $libs; do
+              for cpu in x86_64 aarch64; do
+                grep -q "priv/$lib\.$cpu\.so$" build/c_code.out
+              done
+              [ "$name" = cxx_src_check ] || grep -q "priv/$lib\.wasm$" build/c_code.out
+            done
+            "build/$name.com" | tee build/c_code.out
+            grep -q "^$name: ok$" build/c_code.out
+          done
+
+      # The program of -o of a Mix project with 17 popular packages that
+      # have a precompiled NIF (tests/programs/nif_top_check). It has the
+      # builds of three platforms, about 530 MB, so it is an artifact of
+      # its own, kept for 3 days.
+      - name: Build the program of the popular NIF packages
+        if: matrix.out == 'beam.com'
+        run: |
+          for try in 1 2 3; do
+            timeout 1800 build/beam.com tests/programs/nif_top_check -o build/nif_top_check.com &&
+              break
+            echo "Try $try to build the program failed."
+            [ "$try" = 3 ] && exit 1
+            sleep $((try * 20))
+          done
+          ls -l build/nif_top_check.com
+          build/nif_top_check.com | tee build/nif_top_check.out
+          grep -q '^nif_top_check: 17 of 17 work$' build/nif_top_check.out
+
+      - name: Upload the program of the popular NIF packages
+        if: matrix.out == 'beam.com'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: nif_top_check.com
+          path: build/nif_top_check.com
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
 
       - name: Upload the check of the pipe writes
         if: matrix.out == 'beam.com'
@@ -298,11 +471,26 @@ jobs:
         with:
           name: pipe_check.com
           path: |
+            build/nif_deps_check.com
+            build/c_src_check.com
+            build/c_make_check.com
+            build/cxx_src_check.com
             build/pipe_check.com
             build/agent_check.com
             build/sock_check.com
             build/zipexec_check.com
             build/win_arm64_check.com
+            build/win_arm64_regs.com
+            build/so_probe.so
+            build/so_probe_x86_64.so
+            build/so_probe_ie.so
+            build/so_probe_ie_x86_64.so
+            build/libso_probe_dep.so
+            build/libso_probe_dep2.so
+            build/libso_probe_dep_x86_64.so
+            build/libso_probe_dep2_x86_64.so
+            build/cxx_probe-x86_64/
+            build/cxx_probe-aarch64/
             build/ape-arm64.exe
           if-no-files-found: error
 
@@ -313,84 +501,6 @@ jobs:
         with:
           name: ape-loader
           path: build/cosmocc/bin/ape-x86_64.elf
-          if-no-files-found: error
-
-      # The NIFs of the store as native NIF objects (docs/NIFS.md): the
-      # parts of vix, rusty_csv and ex_pdfium for the OTP of this build
-      # (their keys from scripts/steps.sh part_keys), and their objects
-      # from scripts/nif_object.sh, in the tree nifs/APP-VSN of a program
-      # (lib/beam_com/priv/nifs), with the license texts of a part
-      # (licenses-NAME, PDFium) in licenses/NAME, as the static build has
-      # them. parts.txt gives the files of each package, one line "PKG
-      # PREFIX/=DIR" for each directory, in the sequence of the packages,
-      # for scripts/assemble.erl. nif_needs.com (tests/cosmo/nif_needs.c)
-      # checks that the program has each name that the x86_64 objects
-      # need. The jobs test and test-bsd check the aarch64 objects, and
-      # run them (tests/run.sh). When the store has no part of a key (a
-      # recipe that changed), the step writes a warning, and there is no
-      # store_nifs.tar.gz. The NIF files of scripts/file_nifs.sh (the
-      # objects of a release of another project, such as tailwind.com)
-      # are parts too, with their file SOURCE.
-      - name: The NIF objects of the store
-        if: matrix.out == 'beam.com'
-        env:
-          PARTS_URL: https://github.com/${{ github.repository }}/releases/download/parts
-        run: |
-          out=build/store_nifs
-          rm -rf "$out" build/store_nifs.tar.gz
-          mkdir -p "$out/tree/nifs"
-          export EXTRA_NIFS="vix rusty_csv ex_pdfium" VIX_PARTS="avif gif icc svg"
-          sh scripts/steps.sh part_keys > "$out/keys"
-          sh scripts/steps.sh nif_recipes > "$out/recipes"
-          missing=
-          for p in $EXTRA_NIFS; do
-            set -- $(awk -v p="$p" '$1 == p' "$out/recipes")
-            vsn=$2 lib=$3 file=$4
-            key=$(awk -v n="nif-$p" '$1 == n { print $2 }' "$out/keys")
-            mkdir -p "$out/$p"
-            if [ -n "$key" ] && curl -fsSL --retry 3 -o "$out/$p.tar.xz" "$PARTS_URL/nif-$p-$key.tar.xz"; then
-              tar -xJf "$out/$p.tar.xz" -C "$out/$p"
-              sh scripts/nif_object.sh build/cosmocc "$lib" "$out/$p" "$out/tree/nifs/$p-$vsn" "$file"
-              echo "$p lib/beam_com/priv/nifs/$p-$vsn/=nifs/$p-$vsn" >> "$out/parts"
-              for l in "$out/$p"/licenses-*; do
-                [ -d "$l" ] || continue
-                name=${l##*/licenses-}
-                mkdir -p "$out/tree/licenses/$name"
-                cp "$l"/* "$out/tree/licenses/$name/"
-                echo "$p licenses/$name/=licenses/$name" >> "$out/parts"
-              done
-            else
-              echo "::warning::The store has no part nif-$p-$key: no native NIF object of $p"
-              missing=1
-            fi
-          done
-          for p in $(sh scripts/file_nifs.sh names); do
-            if line=$(sh scripts/file_nifs.sh fetch "$p" "$out/tree"); then
-              echo "$line" >> "$out/parts"
-            else
-              echo "::warning::No NIF files of $p (scripts/file_nifs.sh)"
-              missing=1
-            fi
-          done
-          if [ -z "$missing" ]; then
-            # cosmocc also writes nif_needs.aarch64.elf: the .com file has
-            # both CPUs, so only it goes into the tree.
-            build/cosmocc/bin/cosmocc -O2 -Wno-unused-function -I build/otp/erts/emulator/beam \
-              -o "$out/nif_needs.com" tests/cosmo/nif_needs.c
-            cp "$out/nif_needs.com" "$out/tree/nif_needs.com"
-            LC_ALL=C sort -s -k1,1 "$out/parts" > "$out/tree/parts.txt"
-            cat "$out/tree/parts.txt"
-            find "$out/tree/nifs" -name '*.x86_64.o' -exec "$out/tree/nif_needs.com" {} +
-            tar -czf build/store_nifs.tar.gz -C "$out/tree" .
-            find "$out/tree" -type f -exec ls -l {} +
-          fi
-
-      - name: Upload the NIF objects of the store
-        if: matrix.out == 'beam.com' && hashFiles('build/store_nifs.tar.gz') != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: store_nifs
-          path: build/store_nifs.tar.gz
           if-no-files-found: error
 
       - name: Test
@@ -461,6 +571,22 @@ jobs:
         with:
           path: build/wasm/openssl
           key: ${{ steps.cache_openssl_for_webassembly.outputs.cache-primary-key }}
+
+  # The parts of the custom builds (custom-build-parts.yml): a build with
+  # vix, ex_pdfium and rusty_csv, which makes each part that the store does
+  # not have from this commit, and checks it. The native NIF objects of the
+  # parts go to the artifact store_nifs (scripts/store_nifs.sh), which the
+  # test jobs and edge-parts read. So a pull request that changes a part
+  # has its objects checked on each system before the merge. This job
+  # writes nothing to the store or to the caches: only
+  # custom-build-caches.yml on main does.
+  parts:
+    name: Parts
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.run == '' }}
+    uses: ./.github/workflows/custom-build-parts.yml
+    with:
+      store_nifs: true
 
   # The unit tests (the step unit) on the beam.com of the job build, in
   # their own job: the jobs that need the build do not wait for them.
@@ -612,9 +738,10 @@ jobs:
             tls_check.com
           if-no-files-found: error
 
-  # The static site of --page (DIR with app.com, docs/WORKERS.md): the
-  # workflow for the apps of users (pages-app.yml) builds two examples with
-  # the beam.com of this run, and does not publish them.
+  # The static site of --target wasm32 (DIR/page, with release.bin,
+  # docs/WORKERS.md): the workflow for the apps of users (pages-app.yml)
+  # builds two examples with the beam.com of this run, and does not publish
+  # them.
   pages-app:
     name: Build the site of ${{ matrix.name }}
     needs: build
@@ -712,6 +839,38 @@ jobs:
           sh bin/beam.com --nif-modules hashsum.com "$RUNNER_TEMP/nifs" < /dev/null | grep -q '(0 NIF libraries'
           grep -q 'export default {};' "$RUNNER_TEMP/nifs/nifs.js"
 
+      # A Mix project with lazy_html and exqlite as main dependencies: the
+      # same lines natively and at the edge, where lazy_html has the NIF
+      # library in WebAssembly of beam.com, and the host runs the SQL.
+      - name: A program with NIF packages of Hex
+        run: |
+          sh bin/beam.com tests/programs/edge_deps_check -o edge_deps_check.com
+          sh ./edge_deps_check.com | tee edge_deps_check.txt
+          grep -q '^edge_deps_check: ok$' edge_deps_check.txt
+          sh bin/beam.com --nif-modules edge_deps_check.com "$RUNNER_TEMP/edge_nifs" < /dev/null | grep -q '(1 NIF libraries'
+          sh bin/beam.com tests/programs/edge_deps_check -o "$RUNNER_TEMP/edge_deps" --target wasm32 > /dev/null
+          node tests/host/boot_app_com.mjs "$RUNNER_TEMP/edge_deps" edge_deps_check.com --sql --expect 'edge_deps_check: ok'
+          # The other version of lazy_html that beam.com has for the edge.
+          cp -r tests/programs/edge_deps_check "$RUNNER_TEMP/edge_deps_16"
+          rm -rf "$RUNNER_TEMP/edge_deps_16/mix.lock" "$RUNNER_TEMP/edge_deps_16/_build" "$RUNNER_TEMP/edge_deps_16/deps"
+          sed -i 's/{:lazy_html, "0.1.17"}/{:lazy_html, "0.1.16"}/' "$RUNNER_TEMP/edge_deps_16/mix.exs"
+          sh bin/beam.com "$RUNNER_TEMP/edge_deps_16" -o edge_deps_16.com
+          sh bin/beam.com "$RUNNER_TEMP/edge_deps_16" -o "$RUNNER_TEMP/edge_deps_16_wasm" --target wasm32 > /dev/null
+          grep -q '"lazy_html": {:hex, :lazy_html, "0.1.16"' "$RUNNER_TEMP/edge_deps_16/mix.lock"
+          node tests/host/boot_app_com.mjs "$RUNNER_TEMP/edge_deps_16_wasm" edge_deps_16.com --sql --expect 'edge_deps_check: ok'
+
+      # Two projects with C code (docs/NIFS.md, "C code of a project"): the
+      # same lines natively and at the edge, where beam.com compiled each
+      # NIF to WebAssembly. The second one is a file of only the edge part.
+      - name: Programs with C code
+        run: |
+          sh bin/beam.com tests/programs/c_src_check --main c_src_check -o c_src_check.com
+          sh ./c_src_check.com | grep '^c_src_check: ok$'
+          node tests/host/boot_app_com.mjs "$RUNNER_TEMP/wasm32" c_src_check.com --expect 'c_src_check: ok'
+          sh bin/beam.com --nif-modules c_src_check.com "$RUNNER_TEMP/c_nifs" < /dev/null | grep -q '(7 NIF libraries'
+          sh bin/beam.com tests/programs/c_make_check -o c_make_check.com --target wasm32
+          node tests/host/boot_app_com.mjs "$RUNNER_TEMP/wasm32" c_make_check.com --expect 'c_make_check: ok'
+
       # The npm package of this beam.com (package.json, and runtime/ of
       # scripts/npm.sh), as a user installs it: npx beam.com with a download
       # from a local server in place of the GitHub release, and hashsum.com
@@ -787,9 +946,9 @@ jobs:
           sh ../../bin/beam.com _build/prod/rel/phoenix_demo -o "$RUNNER_TEMP/phoenix_demo.com"
           ls -l "$RUNNER_TEMP/phoenix_demo.com"
 
-      # LiveViewTest parses HTML with lazy_html: the NIF library in
-      # WebAssembly of beam.com (docs/NIFS.md, "C++"), with no C++ compiler
-      # and no download of a native library.
+      # LiveViewTest parses HTML with lazy_html: its precompiled NIF library
+      # of C++ for Linux, with the libstdc++ of beam.com (docs/NIFS.md,
+      # "C++"), and no C++ compiler.
       - name: The tests of examples/phoenix_demo
         working-directory: examples/phoenix_demo
         env:
@@ -798,8 +957,8 @@ jobs:
           mix.com deps.get
           mix.com test
           ls -l _build/test/lib/lazy_html/priv
-          test -f _build/test/lib/lazy_html/priv/liblazy_html.wasm
-          test ! -e _build/test/lib/lazy_html/priv/liblazy_html.so
+          test -f _build/test/lib/lazy_html/priv/liblazy_html.so
+          test ! -e _build/test/lib/lazy_html/priv/liblazy_html.wasm
 
       - name: Run phoenix_demo.com natively
         run: |
@@ -831,7 +990,7 @@ jobs:
             mkdir -p "$app"
             for f in package.json worker.js wrangler.jsonc deno.json; do cp "examples/$name/$f" "$app/"; done
             cp "$RUNNER_TEMP/$name.com" "$app/app.com"
-            (cd "$app" && npm install --no-audit --no-fund "$RUNNER_TEMP"/beam.com-*.tgz wrangler@4.142.0 deno@2.9.6)
+            (cd "$app" && npm install --no-audit --no-fund "$RUNNER_TEMP"/beam.com-*.tgz wrangler@4.169.1 deno@2.9.6)
           done
           # The limits of the hosts (tests/programs/limits_check.erl), as the
           # Durable Object and as the stateless Worker: 504, 503, a new VM, the
@@ -906,7 +1065,7 @@ jobs:
 
   test:
     name: Run on ${{ matrix.name }}
-    needs: [build, example-release]
+    needs: [build, example-release, parts]
     strategy:
       fail-fast: false
       matrix:
@@ -927,10 +1086,14 @@ jobs:
     timeout-minutes: ${{ matrix.timeout || 25 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Only the artifacts of the jobs of needs. pages-app runs at the same
+      # time and uploads site-*: a download of all the artifacts found
+      # site-worker in the list, and then "No artifacts found for ID".
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           path: bin
           merge-multiple: true
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs,cxx}"
 
       - name: Run (Unix)
         if: runner.os != 'Windows'
@@ -996,7 +1159,7 @@ jobs:
   # Ubuntu archives did not answer (October 2026).
   test-bsd:
     name: Run on ${{ matrix.name }}
-    needs: [build, example-release]
+    needs: [build, example-release, parts]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
@@ -1012,10 +1175,14 @@ jobs:
           - { name: OpenBSD 7.3 through sh, vm: openbsd, runner: sh }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Only the artifacts of the jobs of needs. pages-app runs at the same
+      # time and uploads site-*: a download of all the artifacts found
+      # site-worker in the list, and then "No artifacts found for ID".
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           path: bin
           merge-multiple: true
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs,cxx}"
 
       # The packages of QEMU for the VM actions, with time limits: when the
       # Ubuntu archives do not answer, the job stops before its own limit,
@@ -1113,6 +1280,49 @@ jobs:
           cat bench.md
           { echo "### Benchmarks: ${{ matrix.name }}"; echo; cat bench.md; } >> "$GITHUB_STEP_SUMMARY"
 
+  # An experiment, not a gate: FreeBSD on arm64 runs the arm64 half of
+  # beam.com, a program of Linux, with its Linux layer
+  # (tests/freebsd_linux.sh). Cosmopolitan has no FreeBSD on arm64. The
+  # VM of aarch64 runs on QEMU with no KVM, so it is slow.
+  test-freebsd-arm64:
+    name: Try FreeBSD arm64 with its Linux layer
+    needs: [build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          path: bin
+          merge-multiple: true
+          pattern: "beam.com"
+
+      # QEMU for aarch64, with time limits, as in the job test-bsd.
+      - name: Install QEMU
+        run: |
+          for try in 1 2; do
+            sudo timeout 120 apt-get update -q &&
+              sudo timeout 600 apt-get install -y -q -o Acquire::Retries=3 --no-install-recommends \
+                qemu-utils qemu-system-arm qemu-efi-aarch64 &&
+              exit 0
+            echo "Try $try to install QEMU failed."
+            sleep 10
+          done
+          exit 1
+
+      - name: Run on FreeBSD arm64
+        uses: vmactions/freebsd-vm@a2f9a41fa97f6848b8c3b791087dfcdaa5b473ff # v1
+        with:
+          arch: aarch64
+          run: |
+            ls -l bin
+            sh tests/freebsd_linux.sh bin
+            # Only the log matters: no copy of bin/ back from the VM.
+            status=$?
+            rm -rf bin
+            exit "$status"
+
   # Linux with a kernel that has no Landlock (issue 171), as the kernel of
   # Apple container: the kernel of the runner in a VM of QEMU (virtme-ng),
   # with an lsm= list that leaves out landlock. tests/run.sh sees the
@@ -1121,15 +1331,19 @@ jobs:
   # and the checkout is writable.
   test-no-landlock:
     name: Run on Linux x86_64 with no Landlock
-    needs: [build, example-release]
+    needs: [build, example-release, parts]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Only the artifacts of the jobs of needs. pages-app runs at the same
+      # time and uploads site-*: a download of all the artifacts found
+      # site-worker in the list, and then "No artifacts found for ID".
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           path: bin
           merge-multiple: true
+          pattern: "{beam.com,beam-emu.com,hello_go.wasm,pipe_check.com,nif_top_check.com,ape-loader,examples,store_nifs,cxx}"
 
       # QEMU with time limits, as in the job test-bsd. virtme-ng 1.42 from
       # its wheel, with its SHA-256, and its two dependencies from Ubuntu.
@@ -1280,6 +1494,18 @@ jobs:
           cd bin
           TAG=edge bash -eo pipefail "$RUNNER_TEMP/check.sh"
 
+      # The C++ compiler that this beam.com downloads, before beam.com
+      # itself. The prerelease cxx keeps each file (scripts/publish_cxx.sh).
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        if: steps.newest.outputs.newest == 'true'
+        with:
+          name: cxx
+          path: cxx
+
+      - name: Publish the C++ compiler
+        if: steps.newest.outputs.newest == 'true'
+        run: sh scripts/publish_cxx.sh cxx/cxx-*.tar.zst
+
       - name: Publish the prerelease edge
         if: steps.newest.outputs.newest == 'true'
         run: |
@@ -1346,10 +1572,9 @@ jobs:
           run-id: ${{ needs.reuse.outputs.run || github.run_id }}
           github-token: ${{ needs.reuse.outputs.run && github.token || '' }}
 
-      # The store can have no part of a key (a recipe that changed): then
-      # the run has no store_nifs, and the parts in the release stay.
+      # The job parts makes store_nifs in each run, also when a part is
+      # new: so each publish of edge has the objects of its own parts.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        continue-on-error: true
         with:
           name: store_nifs
           path: bin
@@ -1358,10 +1583,6 @@ jobs:
 
       - name: Cut the program into segments
         run: |
-          if [ ! -f bin/store_nifs.tar.gz ]; then
-            echo "::warning::No store_nifs in this run: the parts in the release stay"
-            exit 0
-          fi
           chmod +x bin/beam.com
           mkdir -p store parts
           tar -xzf bin/store_nifs.tar.gz -C store
@@ -1512,7 +1733,8 @@ jobs:
         needs.page.result == 'success' && needs.test.result == 'success' &&
         needs.test-bsd.result == 'success' && needs.test-no-landlock.result == 'success'))
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # The source of libstdc++ adds a download and an upload of 116 MB.
+    timeout-minutes: 20
     permissions:
       actions: read
       contents: write
@@ -1536,6 +1758,25 @@ jobs:
             identical | ahead) echo "the commit $GITHUB_SHA is on main" ;;
             *) echo "The commit $GITHUB_SHA of $TAG is not on main ($status)" >&2; exit 1 ;;
           esac
+
+      # The source of the libstdc++ of GCC in nif/ of beam.com: the Ubuntu
+      # source packages, with their SHA-256 (scripts/libstdcxx_source.sh).
+      # The release has them as assets (the GPL 3.0; see NOTICE). This step
+      # comes before the tag: a failed download publishes nothing.
+      - name: Get the source of libstdc++
+        run: |
+          sh scripts/libstdcxx_source.sh "$RUNNER_TEMP/libstdcxx-source" \
+            > "$RUNNER_TEMP/libstdcxx-source.txt"
+
+      # The source of the C compiler in beam.com, TinyCC (the LGPL 2.1; see
+      # NOTICE), as one more asset. git checks the content of the commit.
+      - name: Get the source of TinyCC
+        run: |
+          . scripts/tcc_pins.sh
+          name=tinycc-$TINYCC_COMMIT
+          sh scripts/tcc_source.sh "$RUNNER_TEMP/$name"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/libstdcxx-source/$name.tar.gz" "$name"
+          echo "$name.tar.gz" >> "$RUNNER_TEMP/libstdcxx-source.txt"
 
       # A token gives the files of another run (the tested run of reuse);
       # with no token, the files of this run.
@@ -1668,6 +1909,11 @@ jobs:
           - \`SHA256SUMS\`: check the files with \`sha256sum -c SHA256SUMS\`.
             To check where they come from: \`gh attestation verify beam.com
             --repo $GITHUB_REPOSITORY\`.
+          - \`gcc-16_*\` and \`gcc-16-cross_*\`: the source of the libstdc++
+            of GCC in \`nif/\` of \`beam.com\`, the Ubuntu source packages
+            (GPL 3.0 with the GCC Runtime Library Exception 3.1; see
+            \`licenses/NOTICE\` in the zip). The \`.dsc\` files hold the
+            SHA-256 of the other files.
 
           On Windows, copy the file to a name that ends with \`.exe\`.
           EOF
@@ -1677,12 +1923,14 @@ jobs:
               *-*) pre=--prerelease ;;
               *) pre= ;;
           esac
+          # The source of libstdc++ and of TinyCC (no space in the paths).
+          src=$(sed "s|^|$RUNNER_TEMP/libstdcxx-source/|" "$RUNNER_TEMP/libstdcxx-source.txt")
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             # A re-run: the release is there. Its notes stay.
-            gh release upload "$TAG" beam.com beam-emu.com "$tgz" SHA256SUMS \
+            gh release upload "$TAG" beam.com beam-emu.com "$tgz" SHA256SUMS $src \
               --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" beam.com beam-emu.com "$tgz" SHA256SUMS \
+            gh release create "$TAG" beam.com beam-emu.com "$tgz" SHA256SUMS $src \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $pre \
               --title "BEAM.com $TAG" --notes-file notes.md --generate-notes
           fi

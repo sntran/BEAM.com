@@ -7,25 +7,31 @@
 %% NIF), with the build directory of the package in MIX_APP_PATH
 %% (_build/dev/lib/APP). The NIFs of some packages are linked into
 %% beam.com (the env nifs of the beam_com application, which the
-%% step bundle of scripts/steps.sh sets: [{exqlite, "0.41.0"}, {bcrypt_elixir, "3.3.2"},
-%% {argon2_elixir, "4.1.3"}]). ERTS finds a
+%% step bundle of scripts/steps.sh sets: [{exqlite, "0.43.0"},
+%% {bcrypt_elixir, "4.0.0"}, {bcrypt_elixir, "3.3.2"}, {argon2_elixir, "5.0.0"},
+%% {argon2_elixir, "4.1.3"}]). A package can have more than one version: the
+%% next versions have the same NIF code as the first. ERTS finds a
 %% static NIF by the name of its module, before it opens the file that
 %% load_nif/2 gets, so these packages need no make and no C compiler:
 %%
-%%   - A package with a linked NIF, of the same version: nothing to do.
+%%   - A package with a linked NIF, of a version in the list: nothing to
+%%     do.
 %%   - A package with a linked NIF, of another version: an error (the NIF
 %%     functions of the two versions can be different).
 %%   - A package with NIF files in beam.com: the directory
 %%     priv/nifs/APP-VSN of beam_com holds files of the priv directory of
-%%     the package. They are a NIF library in WebAssembly (lazy_html,
-%%     scripts/lazy_html.sh), or native NIF objects (LIB.x86_64.o and
-%%     LIB.aarch64.o, a program assembled from parts, docs/NIFS.md). make
+%%     the package. They are a NIF library in WebAssembly, or native NIF
+%%     objects (LIB.x86_64.o and LIB.aarch64.o, in a program assembled
+%%     from parts, docs/NIFS.md). make
 %%     copies the files into the priv directory of the package, and
 %%     load_nif/2 then loads them. Of another version: an error. The
 %%     list of these packages comes from the directory, so a program
 %%     with more files in its zip needs no other build.
-%%   - Another package: the make of PATH (gmake or make) runs, with the
-%%     same arguments. Without make, an error.
+%%   - Another package: the make and the C compiler in beam.com make its
+%%     libraries (beam_com_cc:make/4). When that does not work (C++ code,
+%%     a library of the computer, Windows, or BEAM_COM_CC=0), the make of
+%%     PATH (gmake or make) runs, with the same arguments. Without make,
+%%     an error.
 %%
 %% elixir_make runs make for a package with a precompiled NIF only when
 %% the package is in the env force_build of elixir_make. Else it gets a
@@ -33,7 +39,7 @@
 %% tools of Elixir run force_build/0 at their start (beam_com.c).
 -module(beam_com_make).
 
--export([main/0, force_build/0, nif_files/2, nif_files/3, file_nifs/0, file_nifs/1,
+-export([main/0, name/0, force_build/0, nif_files/2, nif_files/3, file_nifs/0, file_nifs/1,
          priv/0, linked_nifs/0, nif_dirs/1, match_nifs/2, source_text/1, has_link/2,
          link_text/3]).
 
@@ -51,6 +57,7 @@ main() ->
             nifs => nifs(),
             file_nifs => file_nifs(Priv),
             priv => Priv,
+            cc => fun beam_com_cc:make/4,
             make => os:getenv("MAKE", "")},
     Status = try run(init:get_plain_arguments(), Env) of
                  ok -> 0;
@@ -77,32 +84,56 @@ run(Args, #{app_path := AppPath, cwd := Cwd, nifs := Nifs} = Env) ->
     end.
 
 run(Args, App, Nifs, #{cwd := Cwd} = Env) ->
-    case lists:keyfind(list_to_atom(App), 1, Nifs) of
-        {_, Vsn} ->
+    %% A package can have more than one entry: the first version is the
+    %% version of the source of the NIF, and the next versions have the
+    %% same NIF code (scripts/steps.sh, nif_same_code).
+    case [V || {A, V} <- Nifs, A =:= list_to_atom(App)] of
+        [Vsn | _] = Vsns ->
             case dep_version(Cwd) of
-                Other when is_list(Other), Other =/= Vsn ->
-                    throw({error, "~ts ~ts has a NIF, and ~ts has the NIF of ~ts ~ts "
-                           "(which it always uses). Use ~ts ~ts (in the deps of "
-                           "mix.exs: {:~ts, \"~ts\"})",
-                           [App, Other, name(), App, Vsn, App, Vsn, App, Vsn]});
+                Other when is_list(Other) ->
+                    case lists:member(Other, Vsns) of
+                        true -> ok;
+                        false ->
+                            throw({error, "~ts ~ts has a NIF, and ~ts has the NIF of ~ts ~ts "
+                                   "(which it always uses). Use ~ts ~ts (in the deps of "
+                                   "mix.exs: {:~ts, \"~ts\"})",
+                                   [App, Other, name(), App, Vsn, App,
+                                    lists:join(" or ", Vsns), App, Vsn]})
+                    end;
                 _ ->
                     %% "all" or "clean": the NIF is in beam.com.
                     ok
             end;
-        false ->
-            case find_make(maps:get(make, Env)) of
-                false ->
-                    throw({error, "~ts has C code (a NIF) that is not in ~ts, and there "
-                           "is no make in PATH. The NIFs in ~ts: ~ts",
-                           [App, name(), name(),
-                            case Nifs of
-                                [] -> "none";
-                                _ -> lists:join(", ", [[atom_to_list(A), " ", V]
-                                                       || {A, V} <- Nifs])
-                            end]});
-                Make ->
-                    {make, Make, Args}
+        [] ->
+            case c_code(App, Cwd, Args, Env) of
+                ok -> ok;
+                {error, Why} -> system_make(App, Args, Nifs, Why, Env)
             end
+    end.
+
+c_code(App, Cwd, Args, #{cc := Make, app_path := [_ | _] = AppPath}) ->
+    Make(list_to_atom(App), Cwd, Args, AppPath);
+c_code(_App, _Cwd, _Args, _Env) ->
+    {error, none}.
+
+system_make(App, Args, Nifs, Why, Env) ->
+    case find_make(maps:get(make, Env)) of
+        false when Why =/= none ->
+            throw({error, "the C code of ~ts, with the compiler in ~ts: ~ts (and there is no "
+                   "make in PATH)", [App, name(), Why]});
+        false ->
+            throw({error, "~ts has C code (a NIF) that is not in ~ts, and there "
+                   "is no make in PATH. The NIFs in ~ts: ~ts",
+                   [App, name(), name(),
+                    case Nifs of
+                        [] -> "none";
+                        _ -> lists:join(", ", [[atom_to_list(A), " ", V] || {A, V} <- Nifs])
+                    end]});
+        Make ->
+            Why =:= none orelse
+                io:format("~ts: make: the C code of ~ts, with the compiler in ~ts: ~ts. The make "
+                          "of PATH runs.~n", [name(), App, name(), Why]),
+            {make, Make, Args}
     end.
 
 %% A package with NIF files in beam.com (Vsns: the versions in
@@ -114,7 +145,6 @@ run(Args, App, Nifs, #{cwd := Cwd} = Env) ->
 %% makes the priv directory of a dep in the build path a link to the
 %% priv directory of its source (deps/APP/priv), and a write there
 %% changes the dep. Such a package gets an error, and no file changes.
-%% The Hex packages of today (lazy_html, vix) have no priv directory.
 file_nif(Args, App, Vsns, #{app_path := AppPath, cwd := Cwd, priv := Priv}) ->
     Vsn = case dep_version(Cwd) of
               Other when is_list(Other) ->
@@ -490,13 +520,18 @@ make_loop(Port) ->
     end.
 
 %% The name of beam.com for the messages. This program is a link named
-%% make to it (a script on macOS, which starts the file itself).
+%% make to it (a script on macOS, which starts the file itself, and a
+%% hard link make.exe on Windows, which does not name the file).
 name() ->
     case init:get_argument(beam_com_exe) of
         {ok, [[Exe | _] | _]} ->
             case file:read_link_all(Exe) of
                 {ok, Target} -> filename:rootname(filename:basename(Target)) ++ ".com";
-                {error, _} -> beam_com:name()
+                {error, _} ->
+                    case filename:rootname(filename:basename(Exe)) of
+                        "make" -> "beam.com";
+                        _ -> beam_com:name()
+                    end
             end;
         _ ->
             beam_com:name()

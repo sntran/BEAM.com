@@ -80,8 +80,8 @@ const types = {
 // GitHub Pages: a directory gives its index.html, a directory without "/"
 // is a redirect, a path of the site with no file gives 404.html of the site,
 // and another path outside the site is a 404.
-// failRelease: the next request of release.bin, or of app.com (a site of
-// --page), fails (the check of a failed boot).
+// failRelease: the next request of release.bin, or of app.com (a site that
+// starts main.js with the option app), fails (the check of a failed boot).
 let failRelease = false;
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');

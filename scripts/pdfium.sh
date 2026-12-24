@@ -19,9 +19,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=${BUILD:-$ROOT/build}
 COSMOCC=${COSMOCC:-$BUILD/cosmocc}
 SRC=${PDFIUM_SRC:-$BUILD/pdfium-src}
-# The version of pdfium-render 0.9.3 (pdfium_7881) and of ex_pdfium 0.6.0.
-PDFIUM_BRANCH=chromium/7881
-PDFIUM_COMMIT=91b9d569b34be4f38eed7b3c49b227356c3aadad
+# The version of pdfium-render 0.9.5 (pdfium_8125) and of ex_pdfium 0.7.0.
+PDFIUM_BRANCH=chromium/8125
+PDFIUM_COMMIT=43d55e429cf72c21e9a1e60475b50feefa16fda9
 DEPOT_TOOLS_COMMIT=bed65db1bb5d1022dab89cf62e7609b12084747b
 
 case $cpu in x64|arm64) ;; *) echo "pdfium.sh: CPU must be x64 or arm64" >&2; exit 1 ;; esac

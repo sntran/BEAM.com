@@ -173,9 +173,41 @@ defmodule BeamComTest do
       refute Map.has_key?(opts([~c"d", ~c"-o", ~c"d.com"]), :edge)
     end
 
-    test "--page: a site" do
-      assert %{page: true} = opts([~c"d", ~c"-o", ~c"site", ~c"--page"])
-      refute Map.has_key?(opts([~c"d", ~c"-o", ~c"d.com"]), :page)
+    test "--env and --env-file" do
+      assert %{
+               env: [{~c"A", ~c"1"}, {~c"B", ~c"x=y"}, {~c"C", ~c""}],
+               env_files: [:default, ~c"x.env"]
+             } =
+               opts([
+                 ~c"d",
+                 ~c"--env",
+                 ~c"A=1",
+                 ~c"--env=B=x=y",
+                 ~c"--env",
+                 ~c"C=",
+                 ~c"--env-file",
+                 ~c"--env-file=x.env"
+               ])
+
+      refute Map.has_key?(opts([~c"d"]), :env)
+
+      for v <- [~c"NOEQ", ~c"=x"] do
+        assert catch_throw(opts([~c"d", ~c"--env", v])) ==
+                 {:error, ~c"--env ~ts: not NAME=VALUE", [v]}
+      end
+
+      assert catch_throw(opts([~c"d", ~c"--env-file="])) ==
+               {:error, ~c"--env-file= needs a file", []}
+
+      assert catch_throw(opts([~c"d", ~c"--env"])) ==
+               {:error, ~c"option ~ts needs a value", [~c"--env"]}
+    end
+
+    test "--page: gone, a hint" do
+      assert catch_throw(opts([~c"d", ~c"-o", ~c"site", ~c"--page"])) ==
+               {:error,
+                ~c"there is no option --page: use \"~ts INPUT -o DIR --target wasm32\", and publish DIR/page",
+                [~c"beam.com"]}
     end
 
     test "the commands before 0.2: a hint (build)" do
@@ -347,6 +379,21 @@ defmodule BeamComTest do
       other = Path.join(dir, "beam-emu.com")
       File.write!(other, "beam.com 1")
       assert {false, _} = :beam_com.fresh(out, input, String.to_charlist(other))
+    end
+
+    # keep/3: after a failed download of a NIF, the next run builds again,
+    # also when the project gets the data of an older build again.
+    test "a build with a missing NIF does not stay", %{input: input, out: out, exe: exe} do
+      {false, inputs} = :beam_com.fresh(out, input, exe)
+      File.write!(out, "app")
+      assert "" == capture_io(:stderr, fn -> :ok = :beam_com.keep(out, inputs, []) end)
+      assert :beam_com.fresh(out, input, exe)
+
+      text = capture_io(:stderr, fn -> :ok = :beam_com.keep(out, inputs, [:adbc, :vix]) end)
+      assert text =~ "warning: the program has no NIF of adbc, vix, because the download failed"
+      assert {false, _} = :beam_com.fresh(out, input, exe)
+      # No FILE.inputs is there: no error.
+      capture_io(:stderr, fn -> assert :ok == :beam_com.keep(out, inputs, [:adbc]) end)
     end
 
     test "no executable, or no FILE.inputs that reads", %{input: input, out: out, exe: exe} do
@@ -561,29 +608,56 @@ defmodule BeamComTest do
       end
     end
 
+    test "the commit of the source from the .app file" do
+      commit = ~c"0123456789abcdef0123456789abcdef01234567"
+      {:ok, without} = output([~c"--version"])
+      refute without =~ "  Commit      :"
+      :ok = :application.set_env(:beam_com, :commit, commit)
+      :ok = :application.set_env(:beam_com, :commit_date, ~c"2026-12-06")
+
+      try do
+        {:ok, text} = output([~c"--version"])
+
+        assert text =~
+                 ~r/\A\S+ \S+\n  Commit      : #{commit} \(2026-12-06\)\n  Erlang\/OTP  : /
+
+        # A commit with no date (git could not read it): no date.
+        :ok = :application.set_env(:beam_com, :commit_date, ~c"")
+        {:ok, nodate} = output([~c"--version"])
+        assert nodate =~ "  Commit      : #{commit}\n"
+      after
+        :application.set_env(:beam_com, :commit, ~c"")
+        :application.set_env(:beam_com, :commit_date, ~c"")
+      end
+    end
+
     test "the linked NIFs of Elixir packages from the .app file" do
       {:ok, without} = output([~c"--version"])
       refute without =~ "Linked NIFs"
 
       :ok =
         :application.set_env(:beam_com, :nifs, [
-          {:exqlite, ~c"0.41.0"},
+          {:exqlite, ~c"0.43.0"},
+          {:bcrypt_elixir, ~c"4.0.0"},
           {:bcrypt_elixir, ~c"3.3.2"}
         ])
 
+      # A package with two versions of the same NIF code: one entry each.
       try do
         {:ok, text} = output([~c"--version"])
-        assert text =~ "  Linked NIFs : exqlite-0.41.0 bcrypt_elixir-3.3.2\n"
+
+        assert text =~
+                 "  Linked NIFs : exqlite-0.43.0 bcrypt_elixir-4.0.0 bcrypt_elixir-3.3.2\n"
       after
         :application.set_env(:beam_com, :nifs, [])
       end
     end
 
-    # The NIF files of priv/nifs of this repository: lazy_html in
-    # WebAssembly. A program assembled from parts adds its native objects.
+    # This repository and a release have no NIF files (priv/nifs). A
+    # program assembled from parts adds its own. beam.com has no lazy_html.
     test "the packages with NIF files in the zip" do
       {:ok, text} = output([~c"--version"])
-      assert text =~ ~r/^  NIF files   : .*lazy_html-0\.1\.13/m
+      refute text =~ "lazy_html"
     end
 
     test "--version with arguments" do

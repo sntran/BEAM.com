@@ -1,0 +1,104 @@
+load_nif/2: a linked NIF that is newer than its module
+
+beam.com links the NIF of esqlite. The NIF of esqlite 0.10 has two
+functions that the module esqlite3_nif of the older versions does not
+have, and its other functions are the same. load_nif/2 refuses a library
+with a function that the module does not have ("Function not found"), so
+one linked NIF could serve only one of the two groups of versions.
+
+A list in erl_nif.c names these functions. When the module does not have
+one of them, load_nif/2 leaves it out of the library. Only for a linked
+NIF: another NIF library, and another function, are as before.
+
+--- a/erts/emulator/beam/erl_nif.c
++++ b/erts/emulator/beam/erl_nif.c
+@@ -4562,13 +4562,14 @@
+ /*
+  * Allocate erl_module_nif and make a _modern_ copy of the lib entry.
+  */
+-static struct erl_module_nif* create_lib(const ErlNifEntry* src)
++/* BEAM.com: with copy_funcs, the library gets its own ErlNifFunc array. */
++static struct erl_module_nif* create_lib(const ErlNifEntry* src, int copy_funcs)
+ {
+     struct erl_module_nif* lib;
+     ErlNifEntry* dst;
+     Uint bytes = offsetof(struct erl_module_nif, _funcs_copy_);
+ 
+-    if (!AT_LEAST_VERSION(src, 2, 7))
++    if (copy_funcs || !AT_LEAST_VERSION(src, 2, 7))
+         bytes += src->num_of_funcs * sizeof(ErlNifFunc);
+ 
+     lib = erts_alloc(ERTS_ALC_T_NIF, bytes);
+@@ -4585,6 +4586,11 @@
+     }
+     if (AT_LEAST_VERSION(src, 2, 7)) {
+         dst->options = src->options;
++        if (copy_funcs) {
++            sys_memcpy(lib->_funcs_copy_, src->funcs,
++                       src->num_of_funcs * sizeof(ErlNifFunc));
++            dst->funcs = lib->_funcs_copy_;
++        }
+     } else {
+         /*
+          * Make a modern copy of the ErlNifFunc array
+@@ -4714,6 +4720,46 @@
+  * upgrade, a bad library), so that the loader frees the library. */
+ void (*erts_wasm_nif_close)(ErlNifEntry *entry) = NULL;
+ 
++/* BEAM.com: a linked NIF is of one version of its package, and a program
++ * can have an older version. The functions here are new in a version whose
++ * other functions are the same as before. A module of an older version
++ * loads the NIF without them. For another function that the module does
++ * not have, the load fails as before.
++ *
++ *   esqlite 0.10.0: finalize_query_statement/1 and load_extension/2
++ */
++static void drop_newer_nifs(ErlNifEntry* entry, const BeamCodeHeader* code_hdr)
++{
++    static const struct {
++        const char* module;
++        const char* name;
++        unsigned arity;
++    } newer[] = {
++        {"esqlite3_nif", "finalize_query_statement", 1},
++        {"esqlite3_nif", "load_extension", 2},
++    };
++    const int newer_len = sizeof(newer) / sizeof(newer[0]);
++    int i, j, n = 0;
++
++    for (i = 0; i < entry->num_of_funcs; i++) {
++        const ErlNifFunc* f = &entry->funcs[i];
++        Eterm f_atom;
++
++        for (j = 0; j < newer_len; j++) {
++            if (sys_strcmp(entry->name, newer[j].module) == 0
++                && sys_strcmp(f->name, newer[j].name) == 0
++                && f->arity == newer[j].arity)
++                break;
++        }
++        if (j == newer_len
++            || (erts_atom_get(f->name, sys_strlen(f->name), &f_atom, ERTS_ATOM_ENC_LATIN1)
++                && get_func_ix(code_hdr, f_atom, f->arity) >= 0)) {
++            entry->funcs[n++] = *f;
++        }
++    }
++    entry->num_of_funcs = n;
++}
++
+ Eterm erts_load_nif(Process *c_p, ErtsCodePtr I, Eterm filename, Eterm args)
+ {
+     static const char bad_lib[] = "bad_lib";
+@@ -4850,8 +4896,12 @@
+ 			     " match calling module '%T'", entry->name, mod_atom);
+     }
+     else {
+-        lib = create_lib(entry);
++        const int linked = is_static && wasm_entry == NULL; /* BEAM.com */
++
++        lib = create_lib(entry, linked);
+         entry = &lib->entry; /* Use a guaranteed modern lib entry from now on */
++        if (linked)
++            drop_newer_nifs(entry, this_mi->code_hdr);
+ 
+         lib->handle = handle;
+         erts_refc_init(&lib->refc, 2);  /* Erlang code + NIF code */

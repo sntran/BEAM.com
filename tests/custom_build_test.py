@@ -7,6 +7,7 @@ import hashlib
 import io
 import importlib.util
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -256,6 +257,161 @@ class CodeFlags(unittest.TestCase):
         self.assertEqual(cb.issue("")["debug_info"], False)
 
 
+
+class OpenSSLVersions(unittest.TestCase):
+    """The choice of the version of OpenSSL (OPENSSL_VERSIONS)."""
+
+    def test_the_default_is_in_the_table(self):
+        default = cb.defaults()
+        self.assertEqual(cb.OPENSSL_VERSIONS[default["OPENSSL_VERSION"]], default["OPENSSL_COMMIT"])
+        self.assertIn("3.5.10", cb.OPENSSL_VERSIONS)
+
+    def test_a_query_with_another_version(self):
+        env = inputs(["openssl_version: 3.5.10"])
+        self.assertEqual(env["INPUT_OPENSSL_VERSION"], "3.5.10")
+        settings = build_settings(["openssl_version: 3.5.10"])
+        self.assertEqual((settings["OPENSSL_VERSION"], settings["OPENSSL_COMMIT"]),
+                         ("3.5.10", cb.OPENSSL_VERSIONS["3.5.10"]))
+
+    def test_the_default_keeps_the_key(self):
+        # As VIX_PARTS: the default version is not in the settings, so the
+        # KEY of the builds of before stays the same.
+        default = cb.defaults()["OPENSSL_VERSION"]
+        for lines in (["hex: 1"], [f"openssl_version: {default}"]):
+            self.assertNotIn("OPENSSL_VERSION", build_settings(lines))
+        a = cb.key(build_settings(["hex: 1"]), "s")
+        b = cb.key(build_settings(["hex: 1", "openssl_version: 3.5.10"]), "s")
+        self.assertNotEqual(a, b)
+
+    def test_an_unknown_version_is_refused(self):
+        with self.assertRaisesRegex(SystemExit, "Not a version of OpenSSL"):
+            build_settings(["openssl_version: 3.0.1"])
+        with self.assertRaisesRegex(SystemExit, "Not a value"):
+            inputs(["openssl_version: 3.5;"])
+
+    def test_an_empty_input_is_the_default(self):
+        # A confirm link of before the choice sends no openssl_version.
+        env = dict(cb.URL_DEFAULTS, INPUT_URL="")
+        env.pop("INPUT_OPENSSL_VERSION")
+        self.assertNotIn("OPENSSL_VERSION", cb.settings(cb.dispatch(env)))
+
+    def test_an_issue_with_the_dropdown(self):
+        body = "### OpenSSL version\n\n3.5.10 (long-term support, until April 2030)\n"
+        self.assertEqual(cb.settings(cb.issue(body))["OPENSSL_VERSION"], "3.5.10")
+        self.assertNotIn("OPENSSL_VERSION", cb.settings(cb.issue("")))
+
+    def test_the_forms_and_the_envelopes_have_each_version(self):
+        root = os.path.join(HERE, "..")
+
+        def read(*path):
+            with open(os.path.join(root, *path)) as f:
+                return f.read()
+        page = read("priv", "seeds", "beam.com", "1-page.answer.eml")
+        template = read(".github", "ISSUE_TEMPLATE", "custom_build.yml")
+        default = cb.defaults()["OPENSSL_VERSION"]
+        for v in cb.OPENSSL_VERSIONS:
+            selected = " selected" if v == default else ""
+            self.assertIn(f'<option value="{v}"{selected}>{v}', page)
+            self.assertIn(f"        - {v} (", template)
+        self.assertIn(f"        - {default} (default)", template)
+        for name in ("2-request.eml", "3-confirm.eml", "4-start.eml"):
+            self.assertIn("\nopenssl_version: ^(?<openssl_version>|", read("priv", "seeds", "beam.com", name), name)
+        self.assertIn("&openssl_version=$openssl_version&", read("priv", "seeds", "beam.com", "2-request.email.eml"))
+        self.assertIn('name="openssl_version" value="$openssl_version"', read("priv", "seeds", "beam.com", "3-confirm.answer.eml"))
+        self.assertIn('"openssl_version": "$openssl_version"', read("priv", "seeds", "beam.com", "4-start.github.eml"))
+        for name in ("27-query-build.eml", "28-query.eml", "30-query-bad.eml",
+                     "32-query-refused.eml", "33-query-not-yet.eml", "34-query-page.eml"):
+            self.assertIn("|openssl_version|", read("priv", "seeds", "beam.com", name), name)
+        workflow = read(".github", "workflows", "custom-build.yml")
+        self.assertIn("INPUT_OPENSSL_VERSION: ${{ inputs.openssl_version }}", workflow)
+        self.assertNotIn("\n  OPENSSL_VERSION:", workflow.split("\njobs:\n", 1)[0])
+
+    def test_the_versions_workflow_has_each_version(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cb.main(["custom_build.py", "versions"])
+        data = cb.json.loads(out.getvalue())
+        others = [p["openssl"] for p in data["pairs"] if p["openssl"] != data["default_openssl"]]
+        self.assertEqual(sorted(others), sorted(v for v in cb.OPENSSL_VERSIONS if v != data["default_openssl"]))
+        self.assertTrue(all("openssl_commit" in p for p in data["pairs"]))
+
+
+class OtpElixirVersions(unittest.TestCase):
+    """The choice of the versions of Erlang/OTP and Elixir (OTP_VERSIONS and
+    ELIXIR_VERSIONS)."""
+
+    def read(self, *path):
+        with open(os.path.join(HERE, "..", *path)) as f:
+            return f.read()
+
+    def rule(self, name):
+        # The rule of a field of the ingress envelope 2-request.eml, as a
+        # Python regular expression.
+        line = [l for l in self.read("priv", "seeds", "beam.com", "2-request.eml").splitlines()
+                if l.startswith(name + ": ")][0]
+        return re.compile(line.split(": ", 1)[1].replace("(?<", "(?P<"))
+
+    def test_the_newest_versions_are_in_the_tables(self):
+        self.assertIn("29.2", cb.OTP_VERSIONS)
+        self.assertIn("29.1.3", cb.OTP_VERSIONS)
+        self.assertIn("1.21.0-rc.0", cb.ELIXIR_VERSIONS)
+
+    def test_a_query_and_an_issue_with_the_newest_versions(self):
+        settings = build_settings(["otp_version: 29.2", "elixir_version: 1.21.0-rc.0"])
+        self.assertEqual((settings["OTP_VERSION"], settings["OTP_COMMIT"]),
+                         ("29.2", cb.OTP_VERSIONS["29.2"]))
+        self.assertEqual((settings["ELIXIR_VERSION"], settings["ELIXIR_COMMIT"]),
+                         ("1.21.0-rc.0", cb.ELIXIR_VERSIONS["1.21.0-rc.0"]))
+        body = ("### Erlang/OTP version\n\n29.1.3\n\n"
+                "### Elixir version\n\n1.21.0-rc.0 (release candidate)\n")
+        settings = cb.settings(cb.issue(body))
+        self.assertEqual((settings["OTP_VERSION"], settings["ELIXIR_VERSION"]), ("29.1.3", "1.21.0-rc.0"))
+
+    def test_another_release_candidate_is_refused(self):
+        with self.assertRaisesRegex(SystemExit, "Not a version of Elixir"):
+            build_settings(["elixir_version: 1.21.0-rc.9"])
+
+    def test_the_rules_of_the_envelopes_take_each_version(self):
+        otp, elixir = self.rule("otp_version"), self.rule("elixir_version")
+        for v in cb.OTP_VERSIONS:
+            self.assertTrue(otp.fullmatch(v), v)
+        for v in cb.ELIXIR_VERSIONS:
+            self.assertTrue(elixir.fullmatch(v), v)
+        for v in ("1.21.0-rc", "1.21.0-beta.1", "1.21.0-rc.0;", "1.21.0-rc.100"):
+            self.assertFalse(elixir.fullmatch(v), v)
+        rules = [l for l in self.read("priv", "seeds", "beam.com", "2-request.eml").splitlines()
+                 if l.startswith("elixir_version: ")]
+        for name in ("3-confirm.eml", "4-start.eml"):
+            self.assertIn(rules[0], self.read("priv", "seeds", "beam.com", name), name)
+
+    def test_the_forms_have_each_version(self):
+        page = self.read("priv", "seeds", "beam.com", "1-page.answer.eml")
+        template = self.read(".github", "ISSUE_TEMPLATE", "custom_build.yml")
+        default = cb.defaults()
+        for table, name in ((cb.OTP_VERSIONS, "OTP_VERSION"), (cb.ELIXIR_VERSIONS, "ELIXIR_VERSION")):
+            for v in table:
+                selected = " selected" if v == default[name] else ""
+                self.assertIn(f'<option value="{v}"{selected}>{v}', page)
+                self.assertIn(f"        - {v}", template)
+            self.assertIn(f"        - {default[name]} (default)", template)
+
+    def test_a_patch_until_a_version(self):
+        # patch_applies of scripts/steps.sh: a line "Until: 1.20" in the
+        # text of a patch.
+        root = os.path.join(HERE, "..")
+
+        def applies(patch, version):
+            return subprocess.run(["sh", os.path.join(root, "scripts", "steps.sh"), "applies",
+                                   os.path.join(root, patch), version]).returncode == 0
+        lock = os.path.join("patches", "elixir", "0001-mix-lock-port-file.patch")
+        self.assertTrue(applies(lock, "1.20.5"))
+        self.assertTrue(applies(lock, "1.20.4"))
+        self.assertFalse(applies(lock, "1.21.0-rc.0"))
+        self.assertFalse(applies(lock, "2.0.0"))
+        for v in cb.OTP_VERSIONS:
+            self.assertTrue(applies(os.path.join("patches", "otp", "0001-cosmopolitan.patch"), v))
+
+
 class FormNames(unittest.TestCase):
     def test_a_get_of_the_form_gives_the_inputs_of_the_email_path(self):
         # The fields of 1-page.answer.eml, as a browser sends them, and the
@@ -333,15 +489,27 @@ class Release(unittest.TestCase):
 
     def test_today_does_not_count_a_sha256_file(self):
         now = datetime.datetime(2026, 11, 6, 12, tzinfo=datetime.timezone.utc)
-        cb.assets = lambda: [
+        cb.assets = lambda: [dict(a, browser_download_url="https://x/" + a["name"]) for a in [
             {"name": "beam-u.q.0123.com", "created_at": "2026-11-06T01:00:00Z"},
             {"name": "beam-u.q.0123.com.sha256", "created_at": "2026-11-06T01:00:00Z"},
             {"name": "beam-u.q.0123.com.json", "created_at": "2026-11-06T01:00:00Z"},
             {"name": "beam-u.q.0123.com.new", "created_at": "2026-11-06T01:00:00Z"},
             {"name": "beam-u.q.4567.20261106.txt", "created_at": "2026-11-06T02:00:00Z"},
             {"name": "beam-u.q.89ab.com", "created_at": "2026-11-05T23:00:00Z"},
-        ]
-        self.assertEqual(cb.today(now), 2)
+        ]]
+        self.assertEqual(cb.today(now, read=lambda url: b"{}"), 2)
+
+    def test_built_today_counts_people_and_rebuilds_apart(self):
+        now = datetime.datetime(2026, 11, 6, 12, tzinfo=datetime.timezone.utc)
+        day = "2026-11-06T01:00:00Z"
+        cb.assets = lambda: [
+            {"name": n, "created_at": day, "browser_download_url": f"https://x/{n}"}
+            for n in ("beam-u.q.0123.com", "beam-u.q.0123.com.json",
+                      "beam-u.q.4567.com", "beam-u.q.4567.com.json",
+                      "beam-0123456789abcdef.com")]
+        jsons = {"https://x/beam-u.q.0123.com.json": b'{"rebuild": true}',
+                 "https://x/beam-u.q.4567.com.json": b'{"rebuild": false}'}
+        self.assertEqual(cb.built_today(now, read=lambda url: jsons[url]), (2, 1))
 
 
 def asset(name, number, created="2026-11-06T01:00:00Z"):
@@ -352,9 +520,9 @@ def asset(name, number, created="2026-11-06T01:00:00Z"):
 class Saved(unittest.TestCase):
     """Keeps the functions and the variables that a test changes."""
     NAMES = ("upload", "replace", "asset_name", "assets", "release", "github", "facts",
-             "today", "source", "url_key", "stale_urls", "keep")
+             "today", "built_today", "source", "url_key", "stale_urls", "keep")
     VARIABLES = ("GITHUB_OUTPUT", "GITHUB_REPOSITORY", "GITHUB_SHA", "URL", "KEY",
-                 "INPUT_QUERY", "GITHUB_SERVER_URL")
+                 "INPUT_QUERY", "GITHUB_SERVER_URL", "INPUT_REBUILD", "GITHUB_RUN_NUMBER")
 
     def setUp(self):
         self.saved = {n: getattr(cb, n) for n in self.NAMES}
@@ -395,15 +563,44 @@ class Source(unittest.TestCase):
         with self.assertRaises(SystemExit):
             cb.source("commit", lambda *args: "100644 blob dd\tMakefile\n")
 
-    def test_the_paths_of_the_workflow_of_the_caches(self):
-        """A push starts custom-build-caches.yml when it changes a path of
-        source(), or custom_build.py."""
-        with open(os.path.join(HERE, "..", ".github", "workflows", "custom-build-caches.yml")) as f:
+    def test_the_workflow_of_the_caches_follows_the_tested_builds(self):
+        """custom-build-caches.yml starts after a build of main ("Build and
+        test BEAM.com"), not on a push, and builds the commit of the tag
+        edge: the ref of the rebuilds and of the FIFO."""
+        workflows = os.path.join(HERE, "..", ".github", "workflows")
+        with open(os.path.join(workflows, "custom-build-caches.yml")) as f:
             text = f.read()
-        block = text.split("    paths-ignore:\n", 1)[1].split("  schedule:", 1)[0]
-        found = [line.strip()[2:].strip('"') for line in block.splitlines()]
-        want = ["*.md"] + [p for n in cb.NOT_SOURCE for p in (n, n + "/**")]
-        self.assertEqual(found, want)
+        with open(os.path.join(workflows, "build.yml")) as f:
+            name = f.readline().strip()
+        self.assertEqual(name, "name: Build and test BEAM.com")
+        on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn('    workflows: ["Build and test BEAM.com"]\n', on)
+        self.assertIn("    branches: [main]\n", on)
+        self.assertNotIn("push:", on)
+        self.assertIn(f"git/ref/tags/{cb.TESTED_REF}", text)
+        self.assertEqual(cb.TESTED_REF, "edge")
+        with open(os.path.join(HERE, "..", "scripts", "beam-fifo.py")) as f:
+            self.assertIn(f'"GITHUB_REF": "{cb.TESTED_REF}"', f.read())
+
+    def test_the_parts_take_the_versions_of_the_commit_of_the_build(self):
+        """custom-build-parts.yml reads the versions of cosmocc, OpenSSL and
+        emsdk from the scripts/steps.sh of the commit that it builds, not
+        from its own env: custom-build-caches.yml runs the file of main for
+        the commit of edge, and the SHA-256 of cosmocc comes from that
+        commit."""
+        workflows = os.path.join(HERE, "..", ".github", "workflows")
+        with open(os.path.join(workflows, "custom-build-parts.yml")) as f:
+            text = f.read()
+        with open(os.path.join(HERE, "..", "scripts", "steps.sh")) as f:
+            steps = f.read()
+        head = text.split("\njobs:\n", 1)[0]
+        names = ("COSMOCC_VERSION", "OPENSSL_VERSION", "EMSDK_VERSION")
+        for name in names:
+            self.assertNotIn(f"  {name}:", head)
+            self.assertRegex(steps, rf"(?m)^{name}=\${{{name}:-[^}}]+}}$")
+        self.assertIn(f"for v in {' '.join(names)}; do", text)
+        self.assertLess(text.index("- name: The versions of the commit"),
+                        text.index("env.COSMOCC_VERSION"))
 
 
 class Put(Saved):
@@ -415,6 +612,7 @@ class Put(Saved):
         cb.asset_name = lambda: "beam-u.q.0123.com"
         os.environ.update(URL="q.0123", KEY="k" * 64, GITHUB_SHA="c" * 40, INPUT_QUERY="jit: 0&")
         os.environ.pop("GITHUB_OUTPUT", None)
+        os.environ.pop("INPUT_REBUILD", None)
         with tempfile.NamedTemporaryFile() as f:
             cb.put(f.name)
         self.assertEqual([s[0] for s in stored], [
@@ -422,7 +620,36 @@ class Put(Saved):
         self.assertEqual(stored[2][2], "application/json")
         self.assertEqual(cb.json.loads(stored[2][1]),
                          {"key": "k" * 64, "commit": "c" * 40, "query": "jit: 0&", "kept": "https://kept/x",
-                          "sha256": hashlib.sha256(b"").hexdigest()})
+                          "sha256": hashlib.sha256(b"").hexdigest(), "rebuild": False})
+        # A run with the input rebuild marks its file as a new build of the URL.
+        stored.clear()
+        os.environ["INPUT_REBUILD"] = "1"
+        with tempfile.NamedTemporaryFile() as f:
+            cb.put(f.name)
+        self.assertIs(cb.json.loads(stored[2][1])["rebuild"], True)
+
+
+class Queue(Saved):
+    def setUp(self):
+        super().setUp()
+        os.environ["GITHUB_RUN_NUMBER"] = "7"
+
+    def answer(self, method, path):
+        return {"workflow_runs": []}
+
+    def test_people_have_their_limit(self):
+        os.environ.pop("INPUT_REBUILD", None)
+        cb.built_today = lambda: (cb.DAILY - 1, cb.REBUILD_DAILY)
+        self.assertIsNone(cb.queue(sleep=lambda s: None))
+        cb.built_today = lambda: (cb.DAILY, 0)
+        self.assertEqual(cb.queue(sleep=lambda s: None), "daily_limit")
+
+    def test_the_rebuilds_have_their_limit(self):
+        os.environ["INPUT_REBUILD"] = "1"
+        cb.built_today = lambda: (cb.DAILY, cb.REBUILD_DAILY - 1)
+        self.assertIsNone(cb.queue(sleep=lambda s: None))
+        cb.built_today = lambda: (0, cb.REBUILD_DAILY)
+        self.assertEqual(cb.queue(sleep=lambda s: None), "daily_limit")
 
 
 class Replace(Saved):
@@ -504,6 +731,20 @@ class Urls(Saved):
             f"beam-u.only.zzz.com: no new build (Not NIFs that a build can use: zzz)\n"
             f"beam-u.q.{Q0}.com: no query in beam-u.q.{Q0}.com.json, so no new build\n"))
 
+    def test_the_oldest_file_first(self):
+        # The name sorts last, and the file is the oldest: its new build
+        # comes first, so a limit of each day does not leave it out.
+        q = "f" * 32
+        self.FACTS = dict(self.FACTS, **{
+            f"beam-u.q.{Q4}.com.json": {"key": "x", "query": "jit: 0&"},
+            f"beam-u.q.{q}.com.json": {"key": "x", "query": "jit: 1&"}})
+        found = [asset(f"beam-u.q.{Q4}.com", 1, "2026-11-29T13:00:00Z"),
+                 asset(f"beam-u.q.{Q4}.com.json", 2, "2026-11-29T13:00:00Z"),
+                 asset(f"beam-u.q.{q}.com", 3, "2026-11-18T05:00:00Z"),
+                 asset(f"beam-u.q.{q}.com.json", 4, "2026-11-18T05:00:00Z")]
+        self.assertEqual(cb.stale_urls(found, "text"),
+                         [(f"q.{q}", "jit: 1&"), (f"q.{Q4}", "jit: 0&")])
+
     def test_a_stale_query(self):
         self.FACTS = dict(self.FACTS, **{f"beam-u.q.{Q4}.com.json": {"key": "x", "query": "jit: 0&"}})
         found = [asset(f"beam-u.q.{Q4}.com", 1), asset(f"beam-u.q.{Q4}.com.json", 2)]
@@ -544,7 +785,7 @@ class Rebuild(Saved):
         cb.assets = lambda: []
         cb.source = lambda commit: "text"
         cb.stale_urls = lambda found, text: [("plus.vix", ""), ("q.0123", "jit: 0&")]
-        cb.today = lambda: 0
+        cb.built_today = lambda: (0, 0)
         self.polls = []
         self.time = [0]
 
@@ -570,8 +811,8 @@ class Rebuild(Saved):
         self.rebuild()
         dispatches = [cb.json.loads(c[2]) for c in self.calls if c[0] == "POST"]
         self.assertEqual(dispatches, [
-            {"ref": "main", "inputs": {"url": "plus.vix", "query": "", "rebuild": "1"}},
-            {"ref": "main", "inputs": {"url": "q.0123", "query": "jit: 0&", "rebuild": "1"}},
+            {"ref": "edge", "inputs": {"url": "plus.vix", "query": "", "rebuild": "1"}},
+            {"ref": "edge", "inputs": {"url": "q.0123", "query": "jit: 0&", "rebuild": "1"}},
         ])
         self.assertEqual(self.polls, [])
         # The second dispatch comes after the end of the first run.
@@ -579,10 +820,17 @@ class Rebuild(Saved):
         self.assertEqual(methods, ["POST", "GET", "GET", "GET", "POST", "GET"])
 
     def test_the_limit_of_each_day(self):
-        cb.today = lambda: cb.REBUILD_DAILY
+        cb.built_today = lambda: (0, cb.REBUILD_DAILY)
         self.rebuild()
         self.assertEqual(self.calls, [])
         self.assertIn("the other URLs wait for the next run", self.out.getvalue())
+
+    def test_the_builds_of_people_do_not_stop_the_rebuilds(self):
+        cb.built_today = lambda: (cb.DAILY, 0)
+        self.polls = [self.title("plus.vix", "completed", "success"),
+                      self.title("q.0123", "completed", "success")]
+        self.rebuild()
+        self.assertEqual([c[0] for c in self.calls].count("POST"), 2)
 
     def test_a_run_that_does_not_show(self):
         self.rebuild()

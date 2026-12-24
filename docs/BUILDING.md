@@ -7,7 +7,10 @@ for a custom build.
 ## Build
 
 You need Linux (x86_64), `git`, GNU make 4.3 or later, `perl`, `curl`,
-`zip` and `unzip`. The [`Makefile`](../Makefile) downloads the sources,
+`zip` and `unzip`. With `clang` and `ld64.lld` (the packages `clang` and
+`lld`), beam.com also gets the helper dylib for the NIF dylibs that dyld
+loads on Apple silicon (`scripts/enif_dylib.sh`); without them, it has no
+helper. The [`Makefile`](../Makefile) downloads the sources,
 applies the patches, builds a small OTP and makes `build/beam.com`:
 
 ```sh
@@ -20,13 +23,13 @@ build does not depend on the make of the host.
 
 The build downloads:
 
-- cosmocc 4.0.2-patched.6 (the compiler and Cosmopolitan Libc) of
+- cosmocc 4.0.2-patched.9 (the compiler and Cosmopolitan Libc) of
   [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
   official cosmocc 4.0.2 with the fixes of its
   [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md),
   the Windows layer of the aarch64 libc, and the loader
   `bin/ape-arm64.exe` of Windows on ARM64;
-- the source of Erlang/OTP 29.1.2, OpenSSL 4.0.3, SQLite 3.53.4,
+- the source of Erlang/OTP 29.2, OpenSSL 4.0.4, SQLite 3.54.1,
   esqlite, WAMR 2.4.5 and Elixir 1.20.5;
 - the hex.pm packages whose NIFs it links (exqlite, bcrypt_elixir and
   argon2_elixir), with a check of their SHA-256;
@@ -123,13 +126,20 @@ or rebar3. A custom build can have more, or less:
   Ash), `vix` (libvips, for the `image` package), `rusty_csv` (CSV, a
   NIF of Rust) and `ex_pdfium` (PDF documents with PDFium, a NIF of
   Rust). Only with `ELIXIR=1`.
+- `TINYCC=0`: leave out the C compiler and the make for the C code of
+  NIFs (about 2.4 MB; see "C code of a project" in [`NIFS.md`](NIFS.md)).
+  Such a `beam.com` also compiles no C++ code. The C++ compiler is not a
+  part of the build: `beam.com` downloads it ("The C++ compiler", below).
+- `XCC=0`: leave out the C compiler that makes WebAssembly for the edge
+  (about 1.1 MB; see "C code at the edge" in [`NIFS.md`](NIFS.md)). The
+  default is the value of `WASM`.
 - `FILE_NIFS="tailwind"` (the custom builds, `custom-build.yml`): the
   NIF files of a release of another project, not linked. The step "Add
   the NIF files" puts them into the zip of the new file with
   `scripts/assemble.erl`, after the step test. `scripts/file_nifs.sh` has
   the pins: the tag, the commit and the SHA-256 of each file. `tailwind`
-  is the NIF of tailwind.com 0.6.0 (`tailwind_nif`), for the git dep
-  `{:tailwind, github: "sntran/tailwind.com", tag: "v0.6.0"}` (or that
+  is the NIF of tailwind.com 0.6.2 (`tailwind_nif`), for the git dep
+  `{:tailwind, github: "sntran/tailwind.com", tag: "v0.6.2"}` (or that
   commit): see "The NIF files of beam.com" in [`NIFS.md`](NIFS.md). A
   new pin changes the KEY of a build, because `scripts/` is a source of
   the build.
@@ -192,8 +202,8 @@ or rebar3. A custom build can have more, or less:
     NimbleCSV. The NIF is native only.
   - `ex_pdfium` is a NIF of Rust with PDFium (pdfium-render with its
     feature `static`). `scripts/pdfium.sh` builds a static `libpdfium.a`
-    for each CPU with cosmocc. It checks out PDFium `chromium/7881` (the
-    version of pdfium-render 0.9.3) with depot_tools (about 2 GB), applies
+    for each CPU with cosmocc. It checks out PDFium `chromium/8125` (the
+    version of pdfium-render 0.9.5) with depot_tools (about 2 GB), applies
     `patches/pdfium` (P1 to P4 in [`UPSTREAM.md`](UPSTREAM.md)), and builds
     it with GCC and the C++ library of cosmocc. It has no V8, no XFA and
     no stack protector. The build takes about 5 to 10 minutes for each
@@ -226,7 +236,16 @@ or rebar3. A custom build can have more, or less:
   versions of the forms, with their commits. The workflow
   [`custom-build-versions.yml`](../.github/workflows/custom-build-versions.yml)
   builds and tests each pair of these versions. Add a version to a table
-  only after that workflow passes.
+  only after that workflow passes. A release candidate (for example
+  Elixir 1.21.0-rc.0) can be in a table; the forms name it as one.
+
+- `OPENSSL_VERSION=3.5.10 OPENSSL_COMMIT=...`: another version of OpenSSL
+  for the `crypto` NIF. 3.5 is the long-term support release of OpenSSL
+  (until 2030-04-08), and the default is the newest 4.0 release. The
+  patches of `patches/openssl` apply to both. `OPENSSL_VERSIONS` of
+  [`scripts/custom_build.py`](../scripts/custom_build.py) gives the
+  versions of the forms, and `custom-build-versions.yml` builds and tests
+  each one that is not the default.
 
 With `HEX=1 REBAR3=1`, a clone of a project, `mix.com deps.get` and
 `iex.com -S mix phx.server` work as with a normal Elixir installation.
@@ -238,6 +257,12 @@ issue (a download of the run, with a GitHub account, for 90 days), and
 closes the issue. A custom build has the WebAssembly runtime too
 (`--target wasm32`), and CI builds and runs a program with it before the
 answer. It is built from `main`, and the answer names the commit.
+
+Each other custom build (the form and the build URLs of mkfifo.com, and
+the new builds of the URLs) comes from the tag `edge`: the newest commit
+of `main` that passed all its tests, as the file `edge` does
+(`scripts/publish_edge.sh` moves the tag). A merge whose build fails
+changes no file. `beam.com --version` names the commit of a file.
 
 Without a GitHub account, use the form of
 [mkfifo.com/beam.com](https://mkfifo.com/beam.com?form). Download gives
@@ -270,7 +295,10 @@ client that is not a browser. The same bytes also stay in the prerelease
   refuses a request that leaves out an application that another one
   needs, before the build, and the email gives the reason.
 - One build runs at a time, in the sequence of the requests. At most 3
-  requests wait, and at most 10 new builds are made each day (UTC).
+  requests wait, and at most 10 new builds of requests are made each day
+  (UTC). A new query is a new build, so the limit is for all the requests
+  together. The new builds of the URLs after a change of the source have
+  a limit of their own (below).
 - Two requests with the same choices get the same file: the second one
   gets the link at once, with no build. The key of the file is the
   SHA-256 of the choices and of the source of the build (`source()` of
@@ -301,9 +329,17 @@ client that is not a browser. The same bytes also stay in the prerelease
     [`custom-build-caches.yml`](../.github/workflows/custom-build-caches.yml)
     builds a custom build with all the parts of `vix`, `ex_pdfium` and
     `rusty_csv`. It fills the store and these caches for the default
-    versions. It runs after a push that changes the source of a build,
-    and each day, because GitHub removes a cache that no run reads for 7
-    days. Then it builds the build URLs again (below).
+    versions, from the commit of the tag `edge`. It runs after each build
+    of `main` that passed, and each day, because GitHub removes a cache
+    that no run reads for 7 days. Then it builds the build URLs again
+    (below).
+  - The build and its checks are in
+    [`custom-build-parts.yml`](../.github/workflows/custom-build-parts.yml).
+    `build.yml` also runs it, in each run (the job Parts), with no write
+    to the store or to the caches. It makes each part that the store does
+    not have from the commit of the run. Thus a pull request that changes
+    a part has its native NIF objects checked on each system before the
+    merge (`scripts/store_nifs.sh`, and `tests/run.sh`).
   - A pull request only reads the caches, so its copies do not push out
     the caches of `main` from the 10 GB of the repository. The log of
     `custom-build-caches.yml` shows the use of the 10 GB and the largest
@@ -339,6 +375,7 @@ curl -fo beam.com 'https://mkfifo.com/beam.com?otp_version=29.1.2&apps+=mnesia&a
   | Field | Value |
   |---|---|
   | `otp_version` | A version of Erlang/OTP of `OTP_VERSIONS` of `scripts/custom_build.py`. |
+  | `openssl_version` | A version of OpenSSL of `OPENSSL_VERSIONS` of `scripts/custom_build.py`: `3.5.10` is the long-term support release. |
   | `elixir_version` | A version of Elixir of `ELIXIR_VERSIONS`. Empty, or `none`: no Elixir. |
   | `apps+` | More OTP applications, with commas (also `apps`). |
   | `apps-` | The default OTP applications to leave out, with commas: parsetools, asn1, public_key, ssl, inets, ssh, xmerl, runtime_tools, tools and syntax_tools (also `omit`, the older name). |
@@ -385,16 +422,19 @@ curl -fo beam.com 'https://mkfifo.com/beam.com?otp_version=29.1.2&apps+=mnesia&a
   names in the sequence of `sort`, each one time.
 - `NAME.json` next to the file of a URL holds the key of its build, the
   commit, the lines of its query, its SHA-256, and the URL of its kept
-  file (see [A fixed version of a build](#a-fixed-version-of-a-build)). After a push that changes the
-  source of a build, the job `urls` of `custom-build-caches.yml` builds
-  each URL again whose key changed, one at a time
-  (`custom_build.py rebuild-urls`):
+  file (see [A fixed version of a build](#a-fixed-version-of-a-build)). After a build of `main` that
+  passed, the job `urls` of `custom-build-caches.yml` builds each URL
+  again whose key changed, from the tag `edge`, one at a time, the oldest
+  file first (`custom_build.py rebuild-urls`):
   - The old file stays until the new build is ready. Then the new file
     replaces it, with its `.sha256` file. A request of the URL never
     waits for this build.
-  - The job starts a new build only while the release has fewer than 5
-    new builds of the day, so people always have 5 builds of the 10 of
-    each day. The run of the next day builds the other URLs.
+  - The job makes at most 20 new builds of the URLs each day, the URL
+    with the oldest file first. These builds do not count in the 10 new
+    builds of requests: the `NAME.json` of such a build has
+    `"rebuild": true`. Thus one run after a merge builds each URL again in
+    about one hour, while there are 20 URLs or fewer. With more, the run
+    of the next day builds the other URLs.
   - A new build that fails puts no mark, and the old file stays. The
     next run tries again.
   - A file of a query from before `NAME.json` has no lines of its query,
@@ -454,9 +494,9 @@ static NIF of them, and the builder gives the objects to the packages:
 A build URL does not name a version of BEAM.com. It names the choices,
 and the file of a URL can change:
 
-- After a push that changes the source of a build, a new build of
-  `main` replaces the file, with the same name
-  (`custom-build-caches.yml`).
+- After a merge that changes the source of a build, and after its build
+  of `main` passed, a new build of the tag `edge` replaces the file, with
+  the same name (`custom-build-caches.yml`).
 - The file goes away 30 days after its build, also when its key did not
   change. The next request then makes a new build. A new build of the
   same key does not have the same bytes.
@@ -506,7 +546,8 @@ one version:
   the attestation has no `.sha256` file and no attestation. Lock a new
   build.
 - One release holds each month, because GitHub permits 1,000 files in
-  one release. A month has at most 310 new builds.
+  one release. A month has at most 930 new builds: 10 of requests and 20
+  of the URLs each day.
 
 A release of BEAM.com also has files that stay, with `SHA256SUMS` and an
 attestation.
@@ -553,6 +594,35 @@ The build itself has no token.
   files (`nif_part_key`, `otp_part_key` and `elixir_part_key` in
   `scripts/steps.sh`): add a setting or a file that a step of a part
   starts to read.
+
+## The C++ compiler
+
+`beam.com` downloads a C++ compiler for the first C++ code of a project
+([`NIFS.md`](NIFS.md), "C++ code"). `scripts/cxx.sh` makes its two files,
+one for the computers of each CPU:
+
+- the clang of `cosmocc`, with only the half for the CPU of the computer
+  (`scripts/ape_half.py`), so the file has about 20 MB, not 45
+- libc++, libc++abi and the functions of compiler-rt for both CPUs,
+  compiled with that clang from the source of LLVM (with `patches/llvm`)
+- the headers of clang, libc++ and musl
+
+`scripts/cxx_pins.sh` has the versions, and the size and the SHA-256 of
+the two files. The build writes them into `beam.com`. The files are assets
+of the prerelease `cxx` of the repository. A file of it never changes,
+because each `beam.com` needs the file that it was made with. The job edge
+of CI puts new files there (`scripts/publish_cxx.sh`).
+
+To change the compiler:
+
+1. Change the script, a patch or a version, and count `CXX_VERSION` up.
+2. Run `sh scripts/cxx.sh build/cosmocc build/cxx/work build/cxx/out` (about
+   2 minutes, with `zstd` and `python3`), or push the branch: the job build
+   of CI prints the new values and stops.
+3. Put the values into `scripts/cxx_pins.sh`.
+
+To test it before the prerelease has the files, give the file to
+`beam.com` with `BEAM_COM_CXX=FILE`.
 
 ## The keys of the steps
 
@@ -616,7 +686,7 @@ app, use `app.com` and the npm package (see
 | `licenses/` | The license texts of the software in `beam.wasm`. Wrangler uploads them with the runtime (about 80 KB). |
 | `deno.js`, `deno.json`, `deno/` | The same runtime on Deno and Deno Deploy. |
 | `browser.js`, `browser/` | The same runtime in a web page. |
-| `page/` | A static site of the release, with its own `release.bin`. `--page` writes the site of an `app.com` (see "A static site for any app" in `WORKERS.md`). |
+| `page/` | A static site of the release, with its own `release.bin` (see "A static site for any app" in `WORKERS.md`). |
 
 The build also runs the release one time on this computer, to find the
 modules of its boot (`BEAM_COM_WASM_NATIVE_RUN=0` turns this off).

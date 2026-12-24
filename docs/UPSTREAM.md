@@ -8,8 +8,8 @@ Keep it up to date when a new problem or workaround comes.
 The groups, and the prefix of their ids: Cosmopolitan (C), WAMR (W),
 Erlang/OTP (O), Emscripten (EM), workerd and Cloudflare Workers (CF),
 V8 (V), websock_adapter (WS), Livebook (L), Elixir (EX), Elixir packages with
-NIFs (E), Blink (B), rustler (R), fine (F), wasi-libc (WL) and OpenSSL
-(SSL).
+NIFs (E), Blink (B), rustler (R), fine (F), wasi-libc (WL), TinyCC (T),
+LLVM (LL), xcc (XC) and OpenSSL (SSL).
 
 [`patches/README.md`](../patches/README.md) lists each patch file of
 BEAM.com, and the ids of the items that it is for.
@@ -25,7 +25,7 @@ An item that is not a problem now says so in a line
 **Status: obsolete** (the part that needed it is not in BEAM.com now) or
 **Status: fixed upstream**. No item has been sent upstream yet.
 
-BEAM.com uses cosmocc 4.0.2-patched.6 of
+BEAM.com uses cosmocc 4.0.2-patched.9 of
 [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
 official cosmocc 4.0.2 with one commit for each fix of its
 [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md).
@@ -180,7 +180,8 @@ and there is no `net/if_dl.h`.
 addresses (ERTS `inet_drv.c`, the `socket` NIF) does not compile.
 
 **Workaround in BEAM.com.** `#undef AF_LINK` in
-[`c_src/cosmo/erts_cosmo.h`](../c_src/cosmo/erts_cosmo.h), and `--disable-esock`.
+[`c_src/cosmo/erts_cosmo.h`](../c_src/cosmo/erts_cosmo.h). Thus
+`net:getifaddrs/0` gives no entry of the family `packet` or `link`.
 
 **Possible upstream fix.** Add `<net/if_dl.h>` with `struct sockaddr_dl`
 (BSD/XNU layout), or do not define `AF_LINK`.
@@ -357,7 +358,8 @@ That is a large change.
 `erts_poll_init(): Failed to get max number of files: einval`.
 
 **Workaround in BEAM.com.** In `erl_poll.c`, use `FD_SETSIZE` when
-`sysconf()` fails (the `select()` back-end has this limit anyway).
+`sysconf()` fails. On Windows, `select()` of Cosmopolitan has this limit
+(C78).
 
 **Possible upstream fix.** Return a fixed limit on Windows (for example
 the size of the Cosmopolitan fd table), as POSIX requires a value or -1
@@ -1317,7 +1319,9 @@ on each system, or a warning from cosmocc for `-fstack-protector*`.
 
 ### C45. Thread stacks with `MAP_GROWSDOWN` fail under Rosetta
 
-**Status:** 4.0.2.
+**Status:** 4.0.2. sntran/cosmopolitan 4.0.2-patched.8 fixes three faults
+of `slackmap()` (C45 of its `PATCHES.md`, sntran/tailwind.com issue 49).
+BEAM.com keeps the workaround below.
 
 **Symptom.** In a Linux container of Apple `container run --arch amd64`
 (Rosetta), an x86_64 ELF file of `--target x86_64-linux` stops with
@@ -2532,6 +2536,458 @@ run the SIGILL probes at each start.
 names (`.init.*`) only, and refuse or document a plain `.init` from
 another object.
 
+### C75. macOS: a wait with no deadline ends with `ETIMEDOUT` after 71.6 minutes
+
+**Status:** fixed in sntran/cosmopolitan 4.0.2-patched.7. Open in 4.0.2
+and in the branch master of 2026-11-19 (`libc/intrin/cosmo_futex.c`),
+macOS x86_64 and arm64. Issue 232.
+
+**Symptom.** On macOS arm64, an idle VM stopped 4,295 seconds (71.6
+minutes) after its start. `beam.com idle.exs` with
+`Process.sleep(:infinity)` printed 29 lines
+`pthread/ethr_event.c:523: Fatal error in wait__(): Connection timed out (60)`
+and one line
+`common/ethr_mutex.c:1378: Fatal error in ethr_cond_wait(): Connection timed out (60)`.
+Each thread that waited since the start, such as a dirty scheduler,
+called `abort()` at the same time. Then the crash report did not end
+(C76).
+
+**Cause.** On XNU, `cosmo_futex_wait()` gives `ulock_wait()` a relative
+timeout of 32 bits, in microseconds. For `ulock_wait()`, only the
+timeout 0 is no timeout.
+
+- For a wait with no deadline, the libc gave the timeout `-1u`. That
+  value is a timeout of 2^32 - 1 microseconds, and `ulock_wait()` gave
+  `ETIMEDOUT` after 71.6 minutes.
+- For a deadline of more than 2^32 - 1 microseconds, the libc gave `-1u`
+  too. The wait ended with `ETIMEDOUT` 71.6 minutes after its start,
+  before its deadline.
+
+On macOS arm64, `pthread_cond_wait()` gives that `ETIMEDOUT` to its
+caller. ERTS accepts only 0 and `EINTR` from a wait with no deadline
+(`wait__()` of `erts/lib_src/pthread/ethr_event.c`, and
+`ethr_cond_wait()`), and it calls `abort()` for each other result. On
+macOS x86_64, `pthread_cond_wait()` uses nsync, which waits again when
+no deadline passed. On both CPUs, `sem_wait()` stopped at an assert, and
+`pthread_join()` gave `EBUSY`.
+
+**Fix in sntran/cosmopolitan.** The commit "cosmo_futex: a wait does not
+end at 71.6 minutes on XNU (C75)": a wait with no deadline has the
+timeout 0. A wait with a longer deadline waits in parts: after
+`ETIMEDOUT`, it calculates the time that remains, and it waits again
+until the deadline. `fixes.com long` of `tool/cosmocc/check/fixes.c` is
+a check of 75 minutes, which the workflow of the fork runs on macOS by
+hand: `pthread_cond_wait()`, `sem_wait()` and `pthread_join()` must end
+only at their wake, and `pthread_cond_timedwait()` only at its deadline
+or at its wake. On macOS arm64 (the runner `macos-latest`):
+
+- With the libc of the official cosmocc 4.0.2, `pthread_cond_wait()`
+  gave `ETIMEDOUT` and `pthread_join()` gave `EBUSY` after 4,294,970 ms,
+  and then the program stopped.
+- With the fix, the three waits with no deadline ended with 0 at their
+  wake, after 4,405 seconds. `pthread_cond_timedwait()` gave `ETIMEDOUT`
+  at its deadline, after 4,350,002 ms.
+
+**Possible upstream fix.** The same change applies to master.
+
+### C76. macOS arm64: the crash report does not end, and the process uses each processor
+
+**Status:** fixed in sntran/cosmopolitan 4.0.2-patched.7. Open in 4.0.2
+and in the branch master of 2026-11-19 (`libc/log/oncrash_arm64.c`,
+`libc/log/oncrash_amd64.c`), each system. Issue 232.
+
+**Symptom.** On macOS arm64, with an `addr2line` on the `PATH` or in the
+variable `ADDR2LINE`, a VM that called `abort()` did not end. After the
+fault of C75, 30 threads called `abort()` at the same time: one thread
+waited in `AppendFileLine()`, each other thread used a whole processor
+(1,700% on 18 processors), and the process answered no request. A
+runner of GitHub (`macos-latest`) showed the fault with the build of the
+edge release and the `addr2line` of GNU Binutils 2.47:
+
+- `:erlang.halt(:abort)` did not end in 120 seconds, with no processor
+  load.
+- An idle VM that got `SIGABRT` 20 times was alive after 63 seconds,
+  with 18 threads in the loop of the lock.
+- With no `addr2line`, the VM ended at once with the status 134 in both
+  cases.
+
+**Cause.** The fault has two parts.
+
+1. On aarch64, the report runs `addr2line` for each frame
+   (`AppendFileLine()`): `vfork()`, `execve()`, a read of its output to
+   the end, and then `wait4()`. ERTS ignores `SIGCHLD`
+   (`erts_sys_unix_later_init()`), so the system removes a child at its
+   end. On XNU, a `wait4()` that waits at that time continues only when
+   the process has no other child, and a VM always has the child
+   `erl_child_setup`. The stack of the thread was `__oncrash` →
+   `__oncrash_impl` → `AppendFileLine` → `sys_wait4`, and the VM had no
+   `addr2line` child. A C program with 30 threads and the same
+   `addr2line` ended at once, because it does not ignore `SIGCHLD`.
+2. Only one thread at a time makes a crash report. `__oncrash()` kept
+   each other thread that crashed in a loop with no pause and no limit
+   (`SpinLock()`), for the lock of the report. With a thread that holds
+   the lock for good, the process never ends.
+
+The report of x86_64 starts `addr2line` only on Linux, so part 1 shows
+only on aarch64. Part 2 is on each system and each CPU.
+
+**Reproducer.** `tool/cosmocc/check/fixes.c` of the fork, check C76: 16
+threads call `abort()` at the same time in three programs. One has an
+`addr2line` that does not end. One ignores `SIGCHLD` and has another
+child. One sends its report to a pipe that is full. On macOS arm64,
+with the libc of the official cosmocc 4.0.2, each program used the
+processors until the alarm of the check ended it after 60 seconds. With
+the fix, the programs end in 5 seconds, in 74 ms, and in 10 seconds,
+with less than 100 ms of processor time each.
+
+**Fix in sntran/cosmopolitan.** The commit "Crash report: each wait of
+the report has a limit (C76)":
+
+- The report asks for the end of `addr2line` with `WNOHANG`, with pauses
+  of 1 ms.
+- `addr2line` has 5 seconds for all the frames of a report. Then the
+  report stops it, and the frames show their symbols.
+- A thread waits for the lock of the report with pauses of 10 ms, for 10
+  seconds at most. After that time, a signal other than `SIGTRAP` and
+  `SIGQUIT` ends the process with its default action.
+- On Windows on aarch64, the report starts no `addr2line`, as on x86_64.
+
+On macOS arm64, `vfork()` is `fork()`, and the child of a `fork()` of a
+process with threads can stop in the fork handlers of libSystem (C32).
+The limit of 5 seconds also ends such a child.
+
+**Use in BEAM.com.** `tests/run.sh` runs the abort check of
+`script_check.b.com` again with an `addr2line` in `ADDR2LINE`. With an
+older build, `BEAM_COM_CRASH_REPORTS=0` turns the report off: an
+`abort()` then ends the VM at once.
+
+**Possible upstream fix.** The same change applies to master.
+
+### C77. A COMDAT group stays after `objcopy` makes its symbol local
+
+**Status:** 4.0.2 (GNU ld and objcopy 2.42 of cosmocc). The GNU
+binutils of Linux do the same.
+
+**Symptom.** A custom build with `vix` (the part avif) and `ex_pdfium`
+crashed on x86_64 in an AVIF save of an image with alpha (issue 234):
+SIGSEGV at 0x70, in libheif. libheif encodes the alpha band as a second
+image, and an error text of that encode uses a `std::stringstream`. Its
+constructor wrote the address 0x10 as the vtable of its
+`std::basic_stringbuf<char>`: the vtable had the address 0, plus 16.
+
+**Cause.**
+
+- `scripts/rust_link.sh` makes the object of a NIF of Rust with `ld -r`.
+  Then `objcopy --keep-global-symbol` makes each other name local. The
+  NIF of ex_pdfium has the C++ code of `libpdfium.a`. C++ code has a
+  COMDAT group for each template and inline function. PDFium
+  `chromium/8125` has a group for the vtable of
+  `std::basic_stringbuf<char>`, and PDFium `chromium/7881` has none.
+- objcopy makes the symbol of the group local, but the group keeps its
+  name. The link of the program keeps the first group of each name, and
+  discards each later group of the same name. `custom_build.py` sorts
+  the NIFs, so `ex_pdfium.a` comes before `vix.a`.
+- The discarded groups of libheif held the only global definitions of
+  the vtable, which are weak. A weak symbol with no definition has the
+  address 0, and the link gives no error.
+- In the aarch64 half of the same file, the vtable has its correct
+  address, and the save works. The cause of this difference is not known.
+
+The native NIF object of ex_pdfium (`scripts/nif_object.sh`) had the same
+fault: `ld -r` with `libcxx.a` kept the groups of PDFium, and the object
+had 40 undefined weak names, such as functions of
+`std::basic_stringbuf<char>`.
+
+**Reproducer.** `tests/cosmo/rust_link_check.sh`: two C++ files that use
+the vtable of one template. The first goes through `rust_link.sh`, and
+the second comes after it in an archive. With the `rust_link.sh` of
+BEAM.com 11e6314, the program crashes with SIGSEGV.
+
+**Workaround in BEAM.com.** `scripts/rust_link.sh` gives `ld -r` the
+option `--force-group-allocation`. `ld -r` keeps one copy of each group
+of the crate, and puts its members into the usual sections. The object
+then has no group, and its local copies do not change the groups of the
+other objects. The script refuses an object with a group. With this
+object, the native NIF object of ex_pdfium has 3 undefined weak names:
+`gettid`, `__cxa_pure_virtual` and `__cxa_thread_atexit_impl`.
+
+- `make test` runs the reproducer (`step_test` of `scripts/steps.sh`).
+- `custom-build-parts.yml` runs `tests/programs/vix_check` with its
+  build, which links vix, ex_pdfium and rusty_csv. The check saves an
+  AVIF with alpha. `build.yml` (each pull request) and
+  `custom-build-caches.yml` (main) run this workflow.
+
+**Possible upstream fix.** objcopy could remove the group of a symbol
+that it makes local, or write a warning. The linker keeps one group of
+each name, so the fix is in the tool that makes the name local.
+
+### C78. `select()` refuses more than 1,024 fds
+
+**Status:** fixed in sntran/cosmopolitan 4.0.2-patched.9. Open in 4.0.2
+and in the branch master of 2026-11-19 (`libc/calls/pselect.c`), each
+system. Issue 240.
+
+**Symptom.** `max_fds` of `erlang:system_info(check_io)` was 1024, also
+with a limit of 20,000 open files (`ulimit -n`). Plain OTP takes the
+limit of open files: 1,048,576 on the host of issue 240. A socket above
+fd 1023 opened, but its `driver_select()` failed with "fd=1024 is larger
+than the largest allowed fd=1023". The socket got no events, and the
+caller got no error. Each open web page holds one websocket, so a node
+served about 1,000 pages.
+
+**Cause.**
+
+- ERTS uses its `select()` back-end (C3). It limits `max_fds` to
+  `FD_SETSIZE`, because its fd sets are `fd_set`. On macOS only,
+  `_DARWIN_UNLIMITED_SELECT` makes its sets grow with the largest fd.
+- `pselect()` of Cosmopolitan refuses `nfds` above `FD_SETSIZE` with
+  `EINVAL` on each system. The kernels of Linux, the BSDs and XNU take
+  larger sets, and Cosmopolitan gives them the sets of the caller. On
+  macOS arm64, Cosmopolitan calls the kernel (`svc`), not the `select()`
+  of libSystem, which has the limit.
+- On Windows, `sys_select_nt()` clears one `fd_set` (`FD_ZERO`).
+
+**Fix in sntran/cosmopolitan.** `pselect()` takes `nfds` above
+`FD_SETSIZE`, except on Windows. The copies of the sets for `--strace`
+stay only for `nfds` of `FD_SETSIZE` or less. The check C78 of
+`tool/cosmocc/check/fixes.c` puts a socket at fd 1100 and waits on it
+with `select()` and `pselect()`.
+
+**Change in BEAM.com.** `erl_poll.c` in
+`patches/otp/0001-cosmopolitan.patch`:
+
+- `_DARWIN_UNLIMITED_SELECT` also with Cosmopolitan: the fd sets of
+  macOS, which grow with the largest fd. Cosmopolitan has no `NFDBITS`
+  and no `fd_mask`, so `ERTS_FD_SIZE` counts words of `unsigned long`. A
+  set has the size of one `fd_set` or more, because the libc copies one
+  `fd_set`, and clears one on Windows.
+- `erts_poll_init()` calls `select()` one time, with `FD_SETSIZE + 1` as
+  `nfds` and no fd in the set. When `select()` refuses it (on Windows, or
+  with a libc without this fix), `max_fds` stays `FD_SETSIZE`. Else
+  `max_fds` is the limit of open files, as in plain OTP.
+- `tests/programs/fd_limit_check.erl` opens 1,100 UDP sockets and sends
+  one datagram to the socket with the highest fd. `tests/run.sh` raises
+  the soft limit of open files to 4096 for it.
+
+`select()` reads each fd of the set at each wait, in the kernel and in
+ERTS. With tens of thousands of connections, `epoll` or `kqueue` is
+faster. Plain OTP uses `epoll` on Linux and `kqueue` on macOS and the
+BSDs.
+
+**Possible upstream fix.** The same change of `pselect()`. Windows can
+keep the limit, or `sys_select_nt()` can clear `(nfds + 63) / 64` words
+in place of one `fd_set`.
+
+### C79. The socket NIF: names and calls that are not there
+
+**Status:** 4.0.2-patched.9 (`libc/runtime/sysconf.c`,
+`libc/sysv/consts.sh`, `libc/sock/recvmsg.c`, `libc/sock/sendmsg.c`),
+each system. Issue 246.
+
+**Symptom.** The build had `--disable-esock`, and
+`socket:open(inet, stream, tcp)` gave `{error, {invalid, {protocol,
+tcp}}}`. Thus `gen_tcp` and `gen_udp` with `{inet_backend, socket}`
+failed. With the NIF, the compile and the boot failed:
+
+- `prim_socket_nif.c` names `IPPROTO_IGMP`, and
+  `unix_socket_syncio.c` names the field `ifr_mtu` of `struct ifreq`.
+  Cosmopolitan has neither.
+- `on_load()` of the NIF asserts that `sysconf(_SC_IOV_MAX)` is above 0.
+  `sysconf()` of Cosmopolitan does not know `_SC_IOV_MAX` and gives -1,
+  so the VM stopped at boot. The constant `IOV_MAX` is 1024, or 16 on
+  Windows.
+- On the BSDs and XNU, the libc gives the control data of `recvmsg()`
+  and `sendmsg()` to the kernel in the Linux layout (C17). For a call
+  with an address, the libc gives the kernel a copy of `struct msghdr`,
+  and copies back only the address. The kernel thus writes
+  `msg_controllen` and `msg_flags` into the copy. The NIF always gives
+  `recvmsg()` an address and a control buffer, so it read a control
+  buffer that the kernel did not write.
+- On the BSDs and XNU, `recvmsg()` converts the address buffer to the BSD
+  layout as an input address, before the call. For `recvmsg()` this
+  buffer is output only. The NIF gives a buffer of zeros (`AF_UNSPEC`),
+  so each `socket:recvmsg/2` failed with `{error, epfnosupport}`, and
+  the kernel got no call.
+- On Windows, `recvmsg()` and `sendmsg()` refuse a call with a control
+  buffer (`EINVAL`). Thus each `socket:recvmsg/2` failed.
+
+**Workaround in BEAM.com.**
+
+- `erts_cosmo.h` defines `IPPROTO_IGMP` as 2, and `ifr_mtu` as
+  `ifr_ifru.ifru_ivalue`, the `int` at the start of the union on Linux,
+  the BSDs and XNU.
+- `patches/otp/0010-socket-nif.patch`: the NIF uses `IOV_MAX` when
+  `sysconf()` fails. Its `recvmsg()` and `sendmsg()` give the BSD and
+  XNU kernels a control buffer in the native layout, as `sys_uds.c` does
+  (C17). `recvmsg()` reads the native entries until an entry of length
+  0, and writes them in the Linux layout. It gives the libc an address
+  buffer with the family of the socket (from `getsockname()`), and for
+  `AF_UNIX` a path of 103 bytes, the longest path of the BSD layout. The
+  libc converts that buffer, and then it writes the address of the
+  kernel back. When the call has an address,
+  the flags of the message (`MSG_TRUNC`, `MSG_CTRUNC`) are lost, and
+  `msg_flags` is 0. On Windows, `recvmsg()` gets no control buffer and
+  gives no control message, and `sendmsg()` with a control message
+  fails with `einval`.
+- `tests/programs/socket_check.erl` checks TCP, UDP, the select messages
+  of `nowait`, `sendmsg` and `recvmsg` with the control message of
+  `{ip, recvttl}`, the options, and `gen_tcp` and `gen_udp` with
+  `{inet_backend, socket}`.
+
+The NIF supports only the options and the control messages whose names
+Cosmopolitan defines. `socket:supports(options)` thus has fewer options
+than plain OTP on Linux, for example no `{ip, recvtos}`, `{ip, pktinfo}`,
+`{socket, bindtodevice}`, `{socket, protocol}` or `{socket, domain}`.
+`net:if_names/0` gives `{error, enotsup}`, because Cosmopolitan has no
+`if_nameindex()`.
+
+**Possible upstream fix.** `_SC_IOV_MAX` in `sysconf()`, the names
+`IPPROTO_IGMP` and `ifr_mtu`, and the change of C17, which also copies
+back `msg_controllen` and `msg_flags`. `recvmsg()` must not convert the
+address buffer before the call: it can give the kernel a buffer of
+`sizeof(union sockaddr_storage_bsd)` bytes.
+
+On Linux, the `pledge()` of Cosmopolitan puts `sendmsg` under the
+promise `sendfd` and `recvmsg` under `recvfd`. Under `--allow-net`
+without `--allow-run`, these calls of the NIF thus give `eperm`
+(`docs/SANDBOX.md`). This is not a fault.
+
+### C80. `readdir()` stops the program for a directory with large offsets
+
+**Status:** open in 4.0.2-patched.9 (`libc/stdio/dirstream.c`), FreeBSD
+and NetBSD.
+
+**Symptom.** On FreeBSD 15.1 with ZFS,
+`file:list_dir("/etc/ssl/certs")` stopped the VM (`SIGILL`):
+
+```
+libc/stdio/dirstream.c:462: unassert(seeky <= INT_MAX) failed
+```
+
+The directory has 120 names. Another directory with 3,000 names gave no
+error. A NIF library that reads the root certificates of the system
+(rustls, in explorer) stopped the VM in the same way.
+
+**Cause.** `readdir_unix()` calls `lseek(fd, 0, SEEK_CUR)` before each
+`getdents()` on FreeBSD and NetBSD, and it keeps the offset in the high
+32 bits of the position for `telldir()`. It thus asserts that the offset
+is `INT_MAX` or less. An offset of a directory of ZFS is a value of the
+file system, not a count of bytes, and it can be larger.
+
+**Workaround in BEAM.com.** The emulator is linked with
+`-Wl,--wrap=lseek` (`DIR_WRAPS` of `scripts/steps.sh`).
+`__wrap_lseek()` of `c_src/cosmo/beam_com.c` gives `INT_MAX` for a larger
+offset of a directory on these systems. Only `telldir()` and `seekdir()`
+use the value, and the emulator does not call them.
+`tests/programs/list_dir_check.erl` lists the directories of the
+certificates and a directory with 3,000 files.
+
+**Possible upstream fix.** Keep the offset of the kernel in a field of
+its own, and give `telldir()` the index of a saved position, as the libc
+of FreeBSD does.
+
+### C81. x86_64: `fenv_t` has 8 bytes, and `fegetenv()` writes 32
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** `lrintl()` keeps an `fenv_t` on its stack. In a NIF, the
+call after it stopped the VM with `SIGSEGV`, because the saved `rbp` had a
+part of the state of the FPU:
+
+```c
+#include <fenv.h>
+#include <stdio.h>
+int main(void)
+{
+    struct { fenv_t env; long after[3]; } x = {0};
+    fegetenv(&x.env);
+    printf("%zu %lx %lx %lx\n", sizeof(x.env), x.after[0], x.after[1], x.after[2]);
+}
+```
+
+It prints `8`, and values that are not 0.
+
+**Cause.** `libc/runtime/fenv.h` has `typedef void *fenv_t` for x86_64.
+`fegetenv()` stores the 28 bytes of `fnstenv` and the 4 bytes of `mxcsr`.
+The type of musl has these 32 bytes.
+
+**Workaround in BEAM.com.** `lrintl()` of
+`c_src/cosmo/beam_com_nif_iso.c` is one `fistpll`.
+
+**Possible upstream fix.** A structure of 32 bytes for `fenv_t`, as in musl.
+
+### C82. aarch64: `strtold()` and `modfl()` use the long double of x86
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** On arm64, `strtold("1", NULL)` gives `4.10413e-4936`, and
+`modfl(2.5L, &whole)` with a value that the compiler does not know gives
+2.5 and 0.
+
+**Cause.** `strtold()` calls `strtorx()` of gdtoa, which writes the 80 bits
+of x86. `long double` of aarch64 has 128 bits, and gdtoa has `strtorQ()`
+for it. `modfl()` reads the exponent and the bits of the number with a
+structure of x86.
+
+**Workaround in BEAM.com.** `c_src/cosmo/beam_com_ldbl.c` has the two
+functions, and `strtold_l()`. It is in the VM, for the NIFs, and in TinyCC:
+on arm64, the compiler gave each `long double` constant of the C code a
+wrong value.
+
+**Possible upstream fix.** `strtorQ()` in `third_party/gdtoa`, and
+`truncl()` in `modfl()` for each CPU.
+
+### C83. `sscanf()` with `%Lf` stores a double
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** `sscanf("2.5", "%Lf", &x)` with a `long double x = 0` gives
+1 and a value near 0, on both CPUs.
+
+**Cause.** `vcscanf()` reads the length `L` and then writes a `double` to
+the address. The other 8 bytes stay as they are.
+
+**Workaround in BEAM.com.** None. `std::stold()` and the streams of C++ use
+`strtold()`.
+
+**Possible upstream fix.** `strtold()` and a store of a `long double` for
+the length `L`.
+
+### C84. `wcstod()`, `wcstof()`, `wcstold()` and `swprintf()` stop the program
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Reproducer.** `wcstod(L"1", NULL)` stops the program with
+`assert(!"not implemented") failed`, and `swprintf()` with "not supported
+yet by cosmo libc". `std::stod(L"1")` and `std::to_wstring(1.5)` call them.
+
+**Workaround in BEAM.com.** `c_src/cosmo/beam_com_nif_iso.c` has the four
+functions, and `vswprintf()`. Each one uses the function for narrow text: a
+number has only characters of ASCII, and a text goes through UTF-8.
+
+**Possible upstream fix.** The same functions, or the ones of musl.
+
+### C85. Windows x86_64: the FPU of a thread has a precision of 53 bits
+
+**Status:** 4.0.2 and the master branch of 2026-11-19.
+
+**Symptom.** In a thread on Windows, `truncl()`, `roundl()`, `rintl()`,
+`lroundl()`, `modfl()` and `exp10l()` give wrong values, and
+`strtold("0.1", NULL)` is not `1.0L / 10`.
+
+**Cause.** Windows starts each thread with the control word 0x27f of the
+x87 registers. `cosmo()` loads 0x37f (`libc/runtime/cosmo.S`), only in the
+main thread. `WinThreadEntry()` of `libc/runtime/clone.c` does not. The
+functions above add and subtract 2^63, which needs 64 bits. On Linux, the
+same functions fail after `fldcw` with 0x27f.
+
+**Workaround in BEAM.com.** The emulator is linked with
+`-Wl,--wrap=pthread_create` (`THREAD_WRAPS` of `scripts/steps.sh`).
+`__wrap_pthread_create()` of `c_src/cosmo/beam_com.c` loads 0x37f at the
+start of each thread on Windows.
+
+**Possible upstream fix.** The `fldcw` of `cosmo.S` in `WinThreadEntry()`.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
@@ -3383,6 +3839,56 @@ the tag `reuseport`.
 
 **Possible upstream fix.** The same, and the tag `am_reuseport`.
 
+### O31. unix_socket_syncio.c: the `#else` branch of `SIOCATMARK`
+
+**Status:** OTP 29.1.2
+(`erts/emulator/nifs/unix/unix_socket_syncio.c`). Seen with
+Cosmopolitan, which has no `SIOCATMARK`.
+
+**Cause.** When `SIOCATMARK` is not defined, the `#else` branch defines
+`IOCTL_FIONSPACE_FUNC2_DECL` in place of `IOCTL_SIOCATMARK_FUNC2_DECL`.
+The name `IOCTL_SIOCATMARK_FUNC2_DECL` then stays in the source, and the
+compile fails with "expected ';' before 'static'". The compile then
+gives one warning: `encode_ioctl_bvalue` is not used.
+
+**Workaround in BEAM.com.** `patches/otp/0010-socket-nif.patch` corrects
+the name.
+
+**Possible upstream fix.** The same.
+
+### O32. `init` waits for itself when a program stops the system in its start
+
+**Status:** OTP 29.1.2 (`lib/kernel/src/error_handler.erl` and
+`erts/preloaded/src/init.erl`). Seen on Linux with beam.com, and
+a test of CI stopped in the same way on NetBSD and macOS. Not tested with
+a usual build of Erlang/OTP.
+
+**Cause.** In interactive mode, the VM can wait for ever after
+`init:stop/0`. An application that calls `init:stop/0` (`System.stop/0` of
+Elixir) in its start shows it. Approximately 45 % of the runs of a small
+Mix release with `RELEASE_MODE=interactive` do not end.
+
+1. `init` gets `{stop, Reason}` while the boot process runs, and stops
+   the kernel processes.
+2. The boot process sends `{BootPid, progress, started}` to `init`. The
+   loop of the stop does not know this message, so `init` writes "init
+   got unexpected" to the log.
+3. The log needs a module that is not loaded: `io_lib_pretty`, or a
+   module of the Logger of Elixir. The code server has already stopped.
+4. `error_handler` then calls `init:ensure_loaded/1`, in the process
+   `init`. `init` sends itself a message and waits for its own reply.
+
+`SIGTERM` does not end the VM in this state. In the embedded mode
+of a usual release, all modules are loaded, so step 4 does not occur.
+
+**Workaround in BEAM.com.** `patches/otp/0012-init-stop-in-boot.patch`:
+in the process `init`, `error_handler` gives the error `undef`. The logger
+catches it, and the stop goes on. The test is
+`tests/programs/stop_check.erl`.
+
+**Possible upstream fix.** The same, and a clause for
+`{BootPid, progress, _}` in `shutdown_loop/4` of `init`.
+
 ## Emscripten
 
 Seen with Emscripten 6.0.10, in the WebAssembly spike (docs/history/WASM-LOG.md,
@@ -4009,6 +4515,11 @@ live process uses the old file. The environment variable
 **Possible upstream fix.** The same change in `try_lock/4`, or a write
 of the port file to a new name and a rename.
 
+**Status upstream.** Elixir 1.21.0-rc.0 has the fix: `try_lock/4`
+removes the port file before the write (`file_rm_if_exists!/1`). The
+patch has the line `Until: 1.20`, so the build applies it only to
+Elixir 1.20 and earlier.
+
 ### EX2. Mix does not consolidate the protocols of Elixir in the lib directory of OTP
 
 **Symptom.** A project of `mix.com` gets `:missing_chunk` errors, or its
@@ -4166,7 +4677,7 @@ skips the native build, for runtimes that have the NIFs built in
 
 ### E5. vix: global functions with common names, and a precompiled libvips
 
-**Status:** vix 0.42.0.
+**Status:** vix 0.44.0.
 
 **Symptom.** The emulator does not link with the NIF of vix:
 `raise_exception` is defined two times (in the NIFs of vix and crypto).
@@ -4335,7 +4846,7 @@ other targets.
 
 ### R2. rustler finds the NIF functions with dlsym()
 
-**Status:** rustler 0.38.0, as a static NIF of beam.com (rusty_csv 0.4.6).
+**Status:** rustler 0.39.0, as a static NIF of beam.com (rusty_csv 0.5.0).
 
 **Symptom.** A NIF of rustler links into the emulator as a static NIF
 (it exports `CRATE_nif_init`), but its init function calls `dlopen()`
@@ -4354,7 +4865,7 @@ calls to the `enif_*` functions, as a NIF in C makes.
 
 ### R3. rustler_precompiled downloads a native library, or needs rustler
 
-**Status:** rustler_precompiled 0.10.1, rusty_csv 0.4.6.
+**Status:** rustler_precompiled 0.10.1, rusty_csv 0.5.0.
 
 **Symptom.** Mix downloads the precompiled NIF of a package, which
 beam.com cannot load. With `force_build`, the compilation stops:
@@ -4387,7 +4898,7 @@ for runtimes that have the NIFs built in, as for E4.
 
 ### R4. rusty_csv reads Mix.Project.config() when it compiles
 
-**Status:** rusty_csv 0.4.6.
+**Status:** rusty_csv 0.5.0.
 
 **Symptom.** `beam.com DIR -o OUT` cannot compile rusty_csv:
 `Mix.ProjectStack` is not alive.
@@ -4449,7 +4960,8 @@ macOS and Windows).
 
 ### F1. A C++ NIF with exceptions does not build for wasm32-wasi
 
-**Status:** fine 0.1.6 and lazy_html 0.1.13, Zig 0.17 and wasi-sdk 27.
+**Status:** fine 0.2.0 and lazy_html 0.1.17, Zig 0.17.1. (fine 0.1.6
+and lazy_html 0.1.13 with Zig 0.17 and wasi-sdk 27 before.)
 
 **Symptom.** The link of a NIF library that throws (fine throws for
 each argument error, and for `fine::raise`) fails for `wasm32-wasi`:
@@ -4458,7 +4970,7 @@ only in its classic interpreter, not in the fast interpreter or the AOT
 code that BEAM.com uses.
 
 **Workaround in BEAM.com.** [`patches/fine/0001-no-exceptions.patch`](../patches/fine/0001-no-exceptions.patch)
-and [`patches/lazy_html/0001-no-exceptions.patch`](../patches/lazy_html/0001-no-exceptions.patch):
+and [`patches/lazy_html/0.1.17/0001-no-exceptions.patch`](../patches/lazy_html/0.1.17/0001-no-exceptions.patch):
 with `-fno-exceptions -DFINE_NO_EXCEPTIONS`, an error is pending, the
 NIF function returns, and the wrapper of fine raises it
 ([`NIFS.md`](NIFS.md), "C++").
@@ -4468,8 +4980,8 @@ patch.
 
 ### F2. A variant formats the whole term for each type that it tries
 
-**Status:** fine 0.1.6 (`Decoder<std::variant<...>>`), with and without
-exceptions.
+**Status:** fixed in fine 0.2.0. Seen with fine 0.1.6
+(`Decoder<std::variant<...>>`), with and without exceptions.
 
 **Symptom.** `LazyHTML.from_tree/1` of a tree with a depth of 20,000
 takes 14.7 s with the native NIF of the hex package (96 s with the AOT
@@ -4485,14 +4997,12 @@ subtree) before it cuts the text at 100 characters. The variant then
 drops the error and tries the next type. So each level formats all the
 levels below it.
 
-**Workaround in BEAM.com.**
-[`patches/fine/0002-quiet-variant.patch`](../patches/fine/0002-quiet-variant.patch):
-while a variant tries a type that is not its last one, `format_term()`
-gives an empty text. The error of the last type has the term as before.
-`from_tree` then takes 51 ms with the AOT file.
-
-**Possible upstream fix.** The same in fine, or an error message that is
-made only when the error leaves the decoder.
+**Fix in fine 0.2.0.** A decoder gives a `DecodeError` that holds the
+term, and only `DecodeError::message/1` formats it. A variant drops the
+error of a type that fails, with no text. BEAM.com had
+`patches/fine/0002-quiet-variant.patch` for fine 0.1.6: while a variant
+tried a type that was not its last one, `format_term()` gave an empty
+text. `from_tree` then took 51 ms with the AOT file.
 
 ## wasi-libc
 
@@ -4519,6 +5029,432 @@ work.
 **Possible upstream fix.** Keep `/` as a prefix that matches only
 absolute paths, or start the work directory of wasi-libc from the
 environment (for example `PWD`).
+
+## TinyCC
+
+The C compiler of the C code of NIFs (`scripts/tcc.sh`): the branch mob,
+commit 3d75aa8 (2026-12-18), built with `cosmocc`, for Linux on x86_64
+and arm64.
+
+### T1. `wchar_t` of Linux for arm64 has a sign
+
+`include/tccdefs.h` gives `int` for `__WCHAR_TYPE__` on Linux for each
+CPU. The ABI of arm64 has an unsigned `wchar_t`, and `bits/alltypes.h` of
+musl for aarch64 has `unsigned`. A file that includes `stddef.h` (of
+TinyCC) and then `wchar.h` stops:
+
+```
+error: incompatible types for redefinition of 'wchar_t'
+```
+
+Workaround: `patches/tinycc/0001-wchar-arm64.patch`. The same change is
+the fix upstream.
+
+### T2. The assembler of arm64 does not know `prfm`
+
+brotli has `__asm__ __volatile__("prfm pldl1keep, %0" ...)` for a compiler
+that is not GCC on arm64. TinyCC gives an error. The instruction only
+reads memory into the cache early.
+
+Workaround: `patches/tinycc/0002-prfm-arm64.patch` reads the line and
+writes a `nop`. A fix upstream would write the instruction.
+
+### T3. `abs()` is a call
+
+`include/tccdefs.h` has no `abs`, `labs` or `llabs`, and a compiler such
+as GCC writes their code itself. Thus a shared object of TinyCC names
+them, and the precompiled libraries of GCC do not, so the loader of
+`beam.com` did not have them. `c_src/tcc/small.c` puts them into
+`libtcc1.a`.
+
+### T4. `__sync_add_and_fetch` and `__atomic_exchange_n` are not there
+
+GCC and Clang have the functions `__sync_*` and `__atomic_*_n` with no
+header. TinyCC has the functions without `_n`, which take pointers, and
+three of the others in `stdatomic.h`. The package cache_tab calls
+`__sync_add_and_fetch`.
+
+Workaround: `patches/tinycc/0003-sync-builtins.patch` defines them in
+`include/tccdefs.h`.
+
+### T5. A `__thread` variable of a shared object for arm64 is in the program
+
+With `-shared`, the code of arm64 reads a `__thread` variable at a fixed
+offset from the thread pointer (the local exec model). That offset is
+right only in the program. So a NIF library read and wrote the first
+bytes of the thread-local data of `beam.com`, with no error, and on macOS
+it stopped with a SIGSEGV at 0x10.
+
+Workaround: `patches/tinycc/0004-thread-local.patch` gets the offset from
+the GOT (the initial exec model), as x86_64 does. The same change is a
+fix upstream.
+
+The patch also changes the code of x86_64, which is correct: `%fs` is
+only in the instruction that reads the thread pointer, so the loader
+needs no stub on Windows and macOS ("Thread-local data on Windows and
+macOS" in [`NIFS.md`](NIFS.md)).
+
+### T6. The code is slow
+
+This is no fault. TinyCC reads the source one time and writes the code of
+each expression at once. It does not know the next uses of a variable, so
+each variable is in memory. Thus the code of a hash or a compression took
+up to 15 times as long as the code of `gcc -O2`, and 0.9 to 2 times as
+long as the code of `gcc -O0`.
+
+`patches/tinycc/0005-division-and-copies.patch` to
+`0008-arm64-registers.patch` make the code 1.1 to 3.7 times as fast
+([`NIFS.md`](NIFS.md), "C code of a project"):
+
+- The parser reads the tokens of a function two times. The first time
+  makes no code and no data. It counts the uses of each variable, with
+  more for a use in a loop, and finds the variables that must be in
+  memory: a use of the address, `volatile`, or a type that is not an
+  integer or a pointer. The second time makes the code. The variables with
+  the most uses are in registers that a call keeps, and two variables can
+  have the same register when their scopes are apart.
+- A function with `asm`, `setjmp()` or `getcontext()` has all its
+  variables in memory. So has each function with `-O0` and `-g`.
+- A small `static` or `inline` function has no call. The parser reads its
+  tokens at the place of the call, in a scope of its own. An argument that
+  is a constant, or a variable that the function does not change, needs no
+  copy. Such functions use the same places in the frame one after the
+  other, except when a `goto` of the caller goes back.
+- A division by a constant, a rotation, a small copy, a comparison with a
+  jump and an address with an index are one or a few instructions.
+- `.eh_frame` has the places of the old values of the registers, so an
+  exception of C++ can go through the C code.
+
+SQLite (9.6 MB of C) compiles in 0.2 seconds in place of 0.1, and its code
+has about the same size. When the two passes do not see the same
+variables, which would be a fault of the patches, the compiler reads the
+file again with all variables in memory and says so.
+
+The checks, for x86_64 and arm64:
+
+- `tests2` of TinyCC, and the 2,296 programs of `gcc.c-torture` and
+  `gcc.dg/torture` of GCC 16 that TinyCC passes with no such patches,
+  give the same result, also with `-g` and `-O0`. One of them, `pr71132`,
+  reads variables with no value, so its result is not fixed.
+- 1,440 random programs of csmith and of expressions, with small functions,
+  and programs with divisions and rotations give the same result as with
+  GCC or Clang.
+- The compiler itself, built with the address and undefined behavior
+  sanitizers of GCC, reports nothing on these files and on SQLite.
+- An exception of C++ goes through a function with variables in registers,
+  and the caller has the values of its registers.
+
+### T7. A constant of the type `double` can have a wrong last bit
+
+`gen_opif()` computes a constant expression such as `0.1 + 0.2` with the
+`long double` of the computer that compiles, and then rounds the result
+to a `double`. A `long double` of x86_64 has 64 bits, which is too few: 1
+of 3,000 random operations had another last bit than the same operation at
+run time. On arm64 it has 113 bits, and the result is right. So the same
+source gave two results.
+
+Workaround: `patches/tinycc/0009-constant-doubles.patch` computes with a
+`double`. The same change is a fix upstream.
+
+### T8. An attribute that changes a type has no effect, with no message
+
+TinyCC ignores an attribute that it does not know, and tells it only with
+`-Wunsupported`. For most attributes, this is right. These change a type
+or a call, so the code was wrong:
+
+- `__attribute__((mode(NAME)))`. Only the form `__mode__(__QI__)` before
+  the name of the variable or of the type worked. `typedef unsigned t
+  __attribute__((mode(QI)))` had 4 bytes in place of 1. `mode(TI)` is an
+  integer of 128 bits, which code for elliptic curves uses, and it had 32
+  bits. `__word__` had 32 bits on a CPU of 64 bits.
+- `vector_size(N)` and `ext_vector_type(N)`: the type was one element.
+- `scalar_storage_order("big-endian")`, `ms_struct` and `ms_abi`.
+
+The type `__int128` is not there either. Its error was `';' expected`,
+which does not name it.
+
+Workaround: `patches/tinycc/0010-type-attributes.patch`. The modes for
+integers of 8 to 64 bits work in each form and place, as in GCC, and the
+others are errors. Six more programs of `gcc.c-torture` pass (`memclr`,
+`memcpy-a1` to `memcpy-a8`, `misalign`). In a survey of 44 packages of
+Hex, no C file uses such an attribute. The compiler for the edge had an
+error for them before.
+
+### T9. An exception of C++ finds no handler
+
+TinyCC links the objects of other compilers, and writes the search table of
+the unwinder (`.eh_frame_hdr`). The table had only the records with the
+augmentation `zR`. A function of C++ with a destructor or a `catch` has
+`zPLR`: a personality function (P) and a table of its handlers (L). The
+unwinder did not find it, and `throw` called `std::terminate()`. On arm64,
+clang writes the addresses of these tables with 64 bits
+(`R_AARCH64_PREL64`), which the linker did not know.
+
+Workaround: `patches/tinycc/0011-unwind-table-of-cxx.patch` reads each
+augmentation of GCC and clang.
+
+### T10. The linker does not know what a C++ compiler needs
+
+- `SHT_GROUP`: each object has a copy of each inline function that it uses.
+  The linker kept all of them.
+- `.init_array.N`: a constructor with a priority did not run, because the
+  section stayed next to `.init_array`.
+- `STV_HIDDEN`: a shared object showed its hidden names.
+- `NAME@plt`: the linker cut the name at 200 bytes, so two templates with
+  long names gave "defined twice".
+
+Workaround: `patches/tinycc/0012-objects-of-cxx.patch`. It also has
+`-Wl,--gc-sections`, because a program uses a small part of libc++. A NIF
+with exceptions, `std::string` and `std::map` has 198 KB with it and 320 KB
+without it.
+
+### T11. `cmpq $0, name@GOTPCREL(%rip)` reads the wrong bytes
+
+The linker used the distance -4 for each relocation of the GOT on x86_64,
+and not the addend of the relocation. GCC and clang test a weak function
+with this instruction, which has a constant of one byte after the address,
+so the addend is -5. The test read seven bytes of the entry and one byte of
+the next entry. When that byte was not 0, the code called the address 0.
+
+```c
+extern void maybe(void) __attribute__((weak));
+void f(void) { if (maybe) maybe(); }   /* gcc -O2 -fPIC -c, tcc -shared */
+```
+
+Workaround: `patches/tinycc/0013-got-addend.patch`.
+
+### T12. x86_64: a `long double` argument after another one is wrong
+
+The conversion of a `double` or a `float` to a `long double` calls
+`save_reg(RC_ST0)`. The function takes a register, and `RC_ST0` is a class
+of registers, so nothing is saved. With two such arguments, both values are
+on the stack of the FPU, and the code for an argument takes two values from
+it: `fstpt` one, and `vpop()` one more.
+
+```c
+long double f(long double, long double);
+volatile double x = 3, y = 2;
+long double g(void) { return f(x, y); }   /* f gets a NaN and 2 */
+```
+
+Workaround: `patches/tinycc/0014-long-double-arguments.patch`.
+
+### T13. An `unsigned` result of a function has garbage in its upper half
+
+The ABI of x86_64 and of arm64 leaves the upper 32 bits of the register of a
+32-bit result undefined. TinyCC takes them as 0: an `unsigned` result as an
+index, or as a value of 64 bits, uses the whole register. GCC compiles
+`unsigned f(unsigned long x) { return x; }` to one `mov` of 64 bits.
+
+```c
+unsigned f(unsigned long);              /* from GCC */
+int g(int *a) { return a[f(0x100000001)]; }   /* must be a[1] */
+```
+
+Workaround: `patches/tinycc/0015-32-bit-results.patch`.
+
+## LLVM
+
+The C++ compiler that `beam.com` downloads (`scripts/cxx.sh`): clang 19.1.0
+of `cosmocc`, with libc++, libc++abi and compiler-rt 19.1.0.
+
+### LL1. The memory of a `thread_local` object is free before its destructor
+
+With `-femulated-tls`, a `thread_local` variable is in memory that the
+destructor of a pthread key frees. libc++abi calls the destructors of these
+objects from another key, or from `__cxa_thread_atexit_impl()`. The order of
+two keys has no rule, and the `__cxa_thread_atexit_impl()` of Cosmopolitan
+runs after the destructors of all keys (glibc: before them). compiler-rt
+keeps the memory for one more round of the destructors, but only on Android.
+
+Workaround: `patches/llvm/compiler-rt.patch` does it here too, and libc++abi
+always uses its own key (`-D__cxa_thread_atexit_impl=beam_com_none`).
+
+## xcc
+
+The C compiler that makes WebAssembly for the edge (`scripts/xcc.sh`):
+`wcc` of [xcc](https://github.com/tyfkda/xcc), commit f4f2af4
+(2026-12-21), built with `cosmocc`. Random programs found most of these
+items: expressions, structures and csmith programs, each compared with
+clang for wasm32. The workarounds are in `patches/xcc`.
+
+### XC1. A value of a small type leaves its range
+
+`++` of an `unsigned char` in memory, `u8 x = a + b` and a shift of a
+`short` kept bits above the type, so the next comparison was wrong.
+SQLite reported "database disk image is malformed" for this reason.
+
+Workaround: `0003-wasm-code.patch` brings the value into its range after
+each operation, and `0001-front-end.patch` does the same for constants.
+
+### XC2. The types of the arithmetic
+
+The usual arithmetic conversions of C were not complete: an `unsigned`
+and a `long long`, a comparison of a signed with an unsigned value, the
+result of `? :`, and `x * 0.0`, which is not 0 for each `x`.
+
+Workaround: `0001-front-end.patch` has one function for the conversions.
+
+### XC3. The layout of bit fields
+
+A bit field did not share the bytes of a field of another type, `#pragma
+pack` had no effect, and `aligned` worked only for a structure. Thus a
+structure was not the same as in the other objects.
+
+Workaround: `0001-front-end.patch` follows the ABI of clang. A bit field
+of more than 57 bits that starts in a byte of a packed structure is an
+error.
+
+### XC4. `-NEG` with `#define NEG -1` is `--1`
+
+The preprocessor writes text, and it put no space between two tokens.
+
+Workaround: `0002-preprocessor.patch` writes a space where two tokens
+would be another token.
+
+### XC5. `goto`
+
+`wcc` had only a `goto` out of blocks, and a `case` in the loop of its
+`switch` was an error (Duff's device).
+
+Workaround: `0003-wasm-code.patch` gives a function with another `goto` a
+loop with a `br_table` over its labels.
+
+### XC6. The linker takes only its own objects
+
+The linker stopped at the sections, the alignments and the element
+segments of an object of LLVM. It also gave a module that the engine
+refuses when a call and a function have different types.
+
+Workaround: `0004-linker.patch`. Now the C library comes from `wcc` too.
+
+### XC7. `longjmp` after `if (setjmp(env)) return -1;`
+
+`wcc` put a `try` around one branch of the `if` only, so a `longjmp` from
+the code after the `if`, the usual form, was an exception that nothing
+caught. A `setjmp` in another statement was an error.
+
+Workaround: `c_src/wcc/traverse_setjmp.c`. A function with `setjmp` has the
+loop of XC5 with a `try` in it, and `longjmp` jumps to a label.
+
+### XC8. The code after `do { if (x) break; abort(); } while (0)`
+
+`wcc` took the end of this loop for code that cannot run, and the same for
+a `continue`. When the function had a `return` after it, the function
+ended with `unreachable`, so each call stopped with a trap. Only a warning
+"unreachable" showed it. The `ABORTIF` of picosat has this form.
+
+Workaround: `0001-front-end.patch` counts the `break` and the `continue`
+of a loop, and `0003-wasm-code.patch` makes each `return` a real one when
+the function ends with `unreachable`.
+
+### XC9. One function that does not exist stops the link
+
+A library that calls a function that wasi-libc does not have, such as
+`sqlite3_load_extension()` in the NIF of esqlite, gave the error
+"undefined symbol", and no library. `--allow-undefined` makes an import of
+it, and then the engine refuses the module.
+
+Workaround: with `-shared`, `0004-linker.patch` makes a function with
+`unreachable` in its place, with a warning. A program (`-o` without
+`-shared`), a weak function and an import with its own name stay as they
+were.
+
+### XC10. A value of 64 bits in a `long` has no warning
+
+A `long` has 32 bits. `(unsigned long)x` of an `unsigned long long` loses
+half of the value, and neither `wcc` nor clang with `-Wall` tells it. The
+code of siphash 3.2.0 for Hex does this, and its hash was wrong at the
+edge without a message.
+
+Workaround: `0001-front-end.patch` has a warning for each conversion to
+the type `long` of the source, not to `size_t`, `ssize_t`, `ptrdiff_t`,
+`intptr_t` and `uintptr_t`. `-w` does not hide it, and `-Wno-long-bits`
+does. In 12 packages of Hex that compile for the edge, only siphash gets
+it (XC16).
+
+### XC11. A header that includes itself stops `wcc` with a signal
+
+There was no limit for `#include`, so the stack of the compiler ended.
+
+Workaround: `0002-preprocessor.patch` stops with an error after 200
+levels, the limit of GCC.
+
+### XC12. A `memcpy()` of 4 bytes is a call
+
+Portable C code reads a number at any address with `memcpy()` of a
+constant size, and expects a load. `wcc` called the function of the C
+library: the compression of lz4 took 8 times the time of clang.
+
+Workaround: `0003-wasm-code.patch` makes loads and stores of `memcpy()`,
+`memmove()` and `memset()` with a constant size of 32 bytes or fewer. All
+loads come first, because the areas can overlap. Not with `-fno-builtin`,
+and not when the file has its own function of this name. The compression
+now takes 2.3 times the time of clang.
+
+### XC13. The address of a member is an addition
+
+A load and a store of WebAssembly have an offset, which `wcc` did not
+use. A variable in memory was below the base pointer, so its offset was
+negative.
+
+Workaround: `0003-wasm-code.patch` puts the base pointer at the low end of
+the frame, and gives the offset of a variable, a member and a constant
+index to the instruction. This follows clang: the engine adds the offset
+with no overflow, so a pointer must be in its object, as C asks.
+
+### XC14. The linker keeps unused functions
+
+An object of the C library went into the output as a whole, with the
+functions and the imports of WASI that nothing uses.
+
+Workaround: `0004-linker.patch` marks what the exports and the
+constructors reach, over the relocations, and leaves out the other
+functions and data. A symbol of LLVM with the flag "exported" or "no
+strip" stays. The libraries of 12 packages of Hex are 6 to 43 % smaller.
+`-Wl,--no-gc-sections` turns it off.
+
+### XC15. A weak function that no object defines
+
+`if (hook) hook();` with a weak `hook` calls the function only when an
+object defines it. `wcc` took each function for one that exists, so the
+code called it, and the linker stopped at such a symbol of an object of
+LLVM. `!hook` was an error.
+
+Workaround: `0001-front-end.patch` compares the address of a weak symbol
+with 0, and `0004-linker.patch` gives it the address 0 when no object
+defines it.
+
+### XC16. No `long` of 64 bits
+
+Code for Linux and macOS can need a `long` of 64 bits (XC10). GCC has
+`-mlong64` for such a case on MIPS, and no compiler has it for wasm32.
+
+Addition: `0001-front-end.patch`, `0003-wasm-code.patch` and
+`0005-driver.patch` have `-mlong64`. The word `long` and a literal with
+`L` have 64 bits in the files of the user, in a type of its own. They
+have 32 bits in the headers of `wcc`, of wasi-libc and of Erlang, so the C
+library is the same one. With the option:
+
+- A call of a function of a header with a `long` in its type, such as
+  `strtoul()` or `enif_make_long()`, is a call of the one for 64 bits.
+- A `long` for `...` has 32 bits, because `printf()` reads it so.
+- It is an error to use a pointer to such a `long` as a pointer to a
+  `size_t`, to a `long` of a header, or to a pointer. They have the same
+  size on a computer with 64 bits, and not here.
+
+The macro `__WCC_LONG64__` is there, and `__ILP32__` is not. The tests
+compare random programs of csmith with clang for x86_64, and SQLite with
+its result for wasm32.
+
+### XC17. `\u00e9` in a text, and escapes in a wide text
+
+`"\u00e9"` gave the text `u00e9`, with no message. A wide text went through
+bytes: `L"\x1a1"` lost its high bits, `L"a\0b"` ended at the 0, and the
+lexer read the escapes of `L"\\n"` two times, so it gave a new line.
+
+Workaround: `0001-front-end.patch` reads `\u` and `\U`, keeps the characters
+of a wide text in UTF-8 until the end, and reads each escape one time.
 
 ## OpenSSL
 

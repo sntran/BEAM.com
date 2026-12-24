@@ -20,6 +20,11 @@ With `beam.com` you can:
 - **Use Elixir and its tools** from one file: `mix.com`, `iex.com`,
   `elixir.com`. A Phoenix app with SQLite and `phx.gen.auth` runs from
   its source, with no C compiler.
+- **Use NIFs** with no compiler: precompiled NIF libraries of Hex
+  packages load on each system, and `beam.com` compiles the C code of
+  your project itself, also to WebAssembly for the edge. For C++ code, it
+  downloads a compiler one time
+  ([`docs/NIFS.md`](docs/NIFS.md)).
 - **Run the same file on Cloudflare Workers, Deno Deploy or a web page**:
   the `app.com` of `beam.com INPUT -o app.com` also runs there, with a
   second runtime: ERTS compiled to WebAssembly, in the npm package
@@ -113,6 +118,11 @@ beam.com examples/greeter_ex -o greeter_ex.com  # Mix, with jason
 beam.com hello.ex -- Alice                      # one Elixir file
 ```
 
+`--env NAME=VALUE` and `--env-file[=FILE]` give the program its
+variables at the build, as with Deno: natively and at the edge, the
+environment of the run wins. See "The variables of the program" in
+[`docs/PROGRAMS.md`](docs/PROGRAMS.md).
+
 Use it as an Elixir installation. A copy or a link of the file with the
 name of a tool is that tool:
 
@@ -138,6 +148,110 @@ PHX_SERVER=true ./my_app.com                     # natively
 The npm package `beam.com` runs the same file on Cloudflare Workers, on
 Deno Deploy, in a web page and in Node.js. See [Deploy to the
 edge](#deploy-to-the-edge).
+
+## BEAM.com, now with tailwind.com
+
+[tailwind.com](https://github.com/sntran/tailwind.com) is Tailwind CSS 4
+in one executable file, made in the way of BEAM.com. One file of about
+23 MB runs on the same systems and CPUs as `beam.com`, with no Node.js.
+A Phoenix app can use it in two ways: as its dep, and as a NIF in
+`beam.com`. Each way is a choice. The configuration of the app does not
+change, so you can go back to the stock app at any time.
+
+### The stock Phoenix app
+
+The app of `mix phx.new` uses the Hex package `tailwind`, and it works
+with `mix.com` as it does with Elixir. The line in `mix.exs` is, for
+example (as in [`examples/phoenix_demo`](examples/phoenix_demo/mix.exs)):
+
+```elixir
+{:tailwind, "~> 0.5", runtime: Mix.env() == :dev},
+```
+
+The watcher of the endpoint and `mix assets.deploy` download the
+official `tailwindcss` program of the version of `config :tailwind` into
+`_build`, and run it as a port. Each system and CPU has its own program.
+On Windows on ARM64, the Hex package refuses the CPU (`aarch64`) of the
+native half of `beam.com`: see "Phoenix in one file" in
+[`docs/ELIXIR.md`](docs/ELIXIR.md).
+
+### tailwind.com in place of the Hex package
+
+Change the source of the dep in `mix.exs`, and run `mix.com deps.get`:
+
+```elixir
+{:tailwind, github: "sntran/tailwind.com", tag: "v0.6.2", runtime: Mix.env() == :dev},
+```
+
+tailwind.com has the same application, the same module `Tailwind` and
+the same tasks as the Hex package. The configuration, the watcher and
+the aliases do not change. `mix.com` gets the dep with the `git`
+program, or with its own git client when `PATH` has no `git`. You get:
+
+- One file for each system and CPU. `mix tailwind.install`, the watcher
+  and `assets.deploy` download the `tailwind.com` of the tag into the
+  priv directory of the application `tailwind`.
+- Each version of Tailwind CSS 4 in that file. The `version` of
+  `config :tailwind` can be each 4.x version, for example the `"4.3.0"`
+  of a new Phoenix 1.8.9 app.
+- The same output as the official program, with the same bytes, for the
+  app of `mix phx.new`. The file runs the JavaScript `@plugin`s of
+  heroicons and daisyUI.
+- `Tailwind.Formatter` for `mix format`. It sorts the classes of the
+  templates, as the Prettier plugin of Tailwind CSS does.
+- `--optimize` in the arguments of a profile, for CSS functions and
+  mixins.
+- CSS at run time with `Tailwind.run/2`. For this, remove
+  `runtime: Mix.env() == :dev` from the line, so that the release has
+  the application. In a program of `beam.com -o`, `tailwind.com` runs
+  from the zip.
+
+The usual Elixir works with the same `mix.exs`. See "Phoenix" in the
+[README of tailwind.com](https://github.com/sntran/tailwind.com#phoenix).
+
+### The NIF of tailwind.com
+
+A `beam.com` can have the NIF files of tailwind.com. Then the compiler
+of Tailwind CSS runs in the VM, as a NIF: no process, no download, and a
+small build takes about a third of the time of a port. Get this
+`beam.com` with one request, or with the option `tailwind` of the form
+of [mkfifo.com/beam.com](https://mkfifo.com/beam.com?form):
+
+```sh
+curl -fo beam.com 'https://mkfifo.com/beam.com?nifs+=tailwind'
+```
+
+This URL needs no build. The answer is at once the `beam.com` of `edge`
+with the NIF files of tailwind.com 0.6.2. It is not the `edge` file, so
+`gh attestation verify` does not accept it.
+
+The project does not change: it has the dep of tailwind.com above, with
+the tag `v0.6.2`. After each compile, `beam.com mix` writes the NIF
+files into `_build/ENV/lib/tailwind/priv`. Thus the watcher of
+`mix phx.server`, `mix assets.deploy` and `mix release` use
+the NIF. `mix.exs`, `mix.lock` and `deps/` do not change.
+
+- With another tag of tailwind.com, or with the Hex package,
+  `beam.com mix` writes no file. The dep runs its program, as before.
+- With `config :tailwind, nif: false`, tailwind.com runs its program.
+- The usual Mix and OTP do not load the objects of `beam.com`. On the
+  same project, they run the program of tailwind.com.
+
+See "The NIF files of beam.com" in [`docs/NIFS.md`](docs/NIFS.md).
+
+### Back to the stock Phoenix app
+
+The configuration, the watcher and the aliases are the same in each
+way. To go back:
+
+1. Put back the line of the Hex package in `mix.exs`, or restore
+   `mix.exs` and `mix.lock` with git.
+2. Run `mix.com deps.get`.
+
+The Hex package reads no NIF file, and `beam.com mix` writes no file for
+it. `mix.com deps.clean tailwind --build` removes the old files of
+tailwind.com from `_build`. You can keep the `beam.com` with the NIF
+files: it does not change a project without tailwind.com.
 
 ## Deploy to the edge
 
@@ -229,14 +343,16 @@ release candidate `@v0.1.0-rc.8` in place of `@v0.1.0`. With `@main`, the
 workflow uses the `edge` build of `beam.com`.
 
 The workflow ([`pages-app.yml`](.github/workflows/pages-app.yml)) builds
-the app with `beam.com INPUT -o DIR --page`, and publishes the static site
-`DIR`: the native file `app.com` and the page that runs it. A Mix project
-with Phoenix becomes a release first (`mix.com release`). Its inputs:
+the app with `beam.com INPUT -o DIR --target wasm32`, and publishes the
+static site `DIR/page`: the release (`release.bin`), the runtime, and the
+page that runs them. A Mix project with Phoenix becomes a release first
+(`mix.com release`). Its inputs:
 
 | Input | Default | What |
 |---|---|---|
 | `path` | `.` | The directory of the app. |
 | `beam-com` | the tag of the workflow, else `edge` | The version of `beam.com`. |
+| `env` | none | The variables of the app: `NAME=VALUE` lines, as `--env` of `beam.com`. Each visitor can read them, so give no secret. |
 | `deploy` | `true` | `false`: build the site, and do not publish it. |
 
 The workflow that calls it must give `pages: write` and `id-token: write`,
@@ -259,10 +375,11 @@ NIFs of the WebAssembly runtime. The limits:
   site closes, the data goes, and the next visit starts from the snapshot
   of the boot.
 - No outgoing TCP: a connection of Erlang gets `econnrefused`.
-- The first visit downloads `beam.wasm` (about 6.5 MB) and the parts of
-  `app.com` that the release needs (about 13 MB for a Phoenix app).
-- The browser needs JSPI: Chrome and Edge 137 or later, or Firefox 153
-  or later.
+- The first visit downloads `beam.wasm` and `release.bin`: for
+  `examples/phoenix_demo`, 21 MB, or 12 MB with the compression of GitHub
+  Pages.
+- The browser needs JSPI: Chrome and Edge 137 or later, Firefox 153 or
+  later, or Safari 27 or later.
 
 Caution: all the project sites of one GitHub account share one origin
 (`USER.github.io`), also the user site. A page of another site of the
@@ -328,7 +445,7 @@ The other modules of the package:
 
 | Import | What |
 |---|---|
-| `beam.com/app-com` | The reader of an `app.com`, for any host: `appRelease(read, size, { runtime })`. |
+| `beam.com/app.com` | The reader of an `app.com`, for any host: `appRelease(read, size, { runtime })`. `beam.com/app-com` is the same module, for the code of 0.1.0-rc.8 and before. |
 | `beam.com/runtime-id` | The identity of this runtime, for `appRelease`. |
 | `beam.com/worker` | The runtime (`worker.js` of Cloudflare Workers). |
 | `beam.com/beam.wasm` | The VM: ERTS built for WebAssembly. |
@@ -354,7 +471,7 @@ the Erlang shell in your browser is at
 | [`docs/PROGRAMS.md`](docs/PROGRAMS.md) | Run and build programs: the inputs, Hex packages, command line programs, native files (`--target`), distributed Erlang, a release in the zip, debugging. |
 | [`docs/ELIXIR.md`](docs/ELIXIR.md) | Elixir programs, the tools (`mix`, `iex`, `elixir`), Phoenix from source, Phoenix in one file, the file watcher. |
 | [`docs/DEPLOY.md`](docs/DEPLOY.md) | Deploy a Phoenix app to a Linux server: a build on the server or in CI, systemd, migrations, new code with no restart, and what needs a restart. |
-| [`docs/WORKERS.md`](docs/WORKERS.md) | Cloudflare Workers, Deno Deploy and web pages: `app.com` with the npm package, Durable Objects, Ecto SQLite, HTTP through `fetch()`, snapshots, tenants, static sites (`--page`), and limits. |
+| [`docs/WORKERS.md`](docs/WORKERS.md) | Cloudflare Workers, Deno Deploy and web pages: `app.com` with the npm package, Durable Objects, Ecto SQLite, HTTP through `fetch()`, snapshots, tenants, static sites (`--target wasm32`), and limits. |
 | [`docs/NOTEBOOKS.md`](docs/NOTEBOOKS.md) | The documentation as notebooks that run in your browser: a tour of beam.com, the WebAssembly VM, the anatomy of the file, WebAssembly programs, hosts and storage, networking, and building programs. |
 | [`docs/LIBRARIES.md`](docs/LIBRARIES.md) | Crypto and TLS, SQLite, and WebAssembly in Erlang code. |
 | [`docs/SANDBOX.md`](docs/SANDBOX.md) | `--allow-read`, `--allow-write`, `--allow-net`, `--allow-run`: a program that gives up what it does not need. |
@@ -391,8 +508,8 @@ the Erlang shell in your browser is at
 
 CI runs the tests on each system. See
 [`docs/PLATFORMS.md`](docs/PLATFORMS.md) for the details and the known
-limits. The main limits: a native NIF works only when it is linked into
-`beam.com` (another NIF can be a `.wasm` file: see
+limits. The main limits: a package with a NIF needs a precompiled NIF
+library, because `beam.com` has no compiler of C or Rust (see
 [`docs/NIFS.md`](docs/NIFS.md)), and Hex packages are the only
 dependencies of a build (no git dependencies).
 

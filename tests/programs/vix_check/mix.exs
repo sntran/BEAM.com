@@ -8,7 +8,7 @@ defmodule VixCheck.MixProject do
       app: :vix_check,
       version: "0.1.0",
       elixir: "~> 1.18",
-      deps: [{:vix, "0.42.0"}],
+      deps: [{:vix, "0.44.0"}],
       escript: [main_module: VixCheck]
     ]
   end

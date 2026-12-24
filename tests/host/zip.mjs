@@ -1,7 +1,7 @@
-// A zip file as beam.com writes one, for the tests of app-com.js and of
+// A zip file as beam.com writes one, for the tests of app.com.js and of
 // js/edge.mjs: native code first, then the entries, and the edge part
 // (.wasm/) at the end.
-import { crc32 } from '../../priv/wasm_host/worker/app-com.js';
+import { crc32 } from '../../priv/wasm_host/worker/app.com.js';
 
 const enc = new TextEncoder();
 const bytes = (d) => (typeof d === 'string' ? enc.encode(d) : d);

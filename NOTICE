@@ -9,7 +9,7 @@ beam.com makes contains a part of it. The file keeps these notices and the licen
 zip, in the directory licenses/ ("unzip -l beam.com licenses/*" lists
 them). The source of this repository keeps the texts in licenses/.
 
-Erlang/OTP 29.1.2 (ERTS and the OTP applications in the zip)
+Erlang/OTP 29.2 (ERTS and the OTP applications in the zip)
   Copyright Ericsson AB and the contributors of Erlang/OTP.
   Apache License 2.0 (LICENSE). ERTS also contains code of other
   projects (for example zlib, PCRE2, Zstandard, AsmJit and Ryu) under
@@ -26,7 +26,7 @@ applications)
   https://github.com/elixir-lang/elixir
 
 Cosmopolitan Libc 4.0.2 (the C runtime of the APE file), with the
-changes of cosmocc 4.0.2-patched.6 of sntran/cosmopolitan
+changes of cosmocc 4.0.2-patched.9 of sntran/cosmopolitan
   Copyright 2020 Justine Alexandra Roberts Tunney.
   ISC License (licenses/cosmopolitan.txt). Cosmopolitan also links code
   of other projects (for example musl, FreeBSD and zlib). Its linker puts
@@ -35,12 +35,12 @@ changes of cosmocc 4.0.2-patched.6 of sntran/cosmopolitan
   https://github.com/jart/cosmopolitan
   https://github.com/sntran/cosmopolitan
 
-OpenSSL 4.0.3 (libcrypto, for the crypto NIF)
+OpenSSL 4.0.4 (libcrypto, for the crypto NIF)
   Copyright The OpenSSL Project Authors.
   Apache License 2.0 (LICENSE).
   https://github.com/openssl/openssl
 
-SQLite 3.53.4
+SQLite 3.54.1
   Public domain. https://sqlite.org/copyright.html
 
 esqlite (the SQLite NIF of Erlang)
@@ -54,25 +54,25 @@ application)
   Apache License 2.0 with LLVM Exceptions (licenses/wamr.txt).
   https://github.com/bytecodealliance/wasm-micro-runtime
 
-exqlite 0.41.0 (its NIF, for ecto_sqlite3)
+exqlite 0.43.0 (its NIF, for ecto_sqlite3)
   Copyright 2021 Matthew A. Johnston.
   MIT License (licenses/exqlite.txt).
   https://github.com/elixir-sqlite/exqlite
 
-bcrypt_elixir 3.3.2 (its NIF, for phx.gen.auth)
+bcrypt_elixir 4.0.0 (its NIF, for phx.gen.auth)
   BSD-3-Clause, ISC and BSD-4-Clause licenses (licenses/bcrypt_elixir.txt).
   This product includes software developed by Niels Provos.
   https://github.com/riverrun/bcrypt_elixir
 
-argon2_elixir 4.1.3 (its NIF, for phx.gen.auth --hashing-lib argon2)
+argon2_elixir 5.0.0 (its NIF, for phx.gen.auth --hashing-lib argon2)
   Apache License 2.0 (LICENSE). The Argon2 reference code: Copyright
   2015 Daniel Dinu, Dmitry Khovratovich, Jean-Philippe Aumasson and
   Samuel Neves, under CC0 1.0 or the Apache License 2.0.
   https://github.com/riverrun/argon2_elixir
 
-lazy_html 0.1.13, fine 0.1.6 and lexbor (the NIF library in WebAssembly
-of lazy_html in lib/beam_com/priv/nifs; only a program with lazy_html
-0.1.13 contains it)
+lazy_html 0.1.16 and 0.1.17, fine 0.2.0 and lexbor (the NIF libraries in
+WebAssembly of lazy_html in lib/beam_com/priv/edge/nifs; only the edge
+part of a program with one of these versions contains one)
   lazy_html and fine: Apache License 2.0 (LICENSE).
   https://github.com/dashbitco/lazy_html https://github.com/elixir-nx/fine
   lexbor: Copyright 2018-2020 Alexander Borisov. Apache License 2.0
@@ -89,9 +89,87 @@ the warning of --allow-net=*.DOMAIN; only beam.com contains it)
   Mozilla Public License 2.0 (licenses/mpl-2.0.txt).
   https://publicsuffix.org
 
+The C++ runtime of GCC 16.2.0, libstdc++ (nif/x86_64/libstdc++.so.6
+and nif/aarch64/libstdc++.so.6, for the precompiled NIFs of C++ for
+Linux; a program keeps it only when it has such a NIF; a custom build
+with LIBSTDCXX=0 does not have it)
+  Copyright Free Software Foundation, Inc.
+  GNU General Public License 3.0 (licenses/gpl-3.0.txt) with the GCC
+  Runtime Library Exception 3.1 (licenses/gcc-exception-3.1.txt).
+  The files are the libraries of the Ubuntu packages
+  libstdc++6-amd64-cross and libstdc++6-arm64-cross, version
+  16.2.0-8ubuntu1cross1, without changes. Their source is the Ubuntu
+  source package gcc-16-cross 16ubuntu2, which builds the source
+  package gcc-16 16.2.0-8ubuntu1. Each GitHub release of BEAM.com with
+  this libstdc++ has the files of these source packages as assets:
+  gcc-16_16.2.0-8ubuntu1.dsc, gcc-16_16.2.0.orig.tar.gz,
+  gcc-16_16.2.0-8ubuntu1.debian.tar.xz, gcc-16-cross_16ubuntu2.dsc and
+  gcc-16-cross_16ubuntu2.tar.xz.
+  https://github.com/sntran/BEAM.com/releases
+  https://launchpad.net/ubuntu/+source/gcc-16-cross/16ubuntu2
+  https://launchpad.net/ubuntu/+source/gcc-16/16.2.0-8ubuntu1
+  https://gcc.gnu.org
+
+TinyCC 0.9.28rc, a commit of its branch mob (the C compiler of the C
+code of NIFs, lib/beam_com/priv/cc/tcc-x86_64 and tcc-aarch64; only
+beam.com contains it; a custom build with TINYCC=0 does not have it)
+  Copyright 2001-2004 Fabrice Bellard, and the other authors of TinyCC.
+  GNU Lesser General Public License 2.1 or later (licenses/lgpl-2.1.txt).
+  The commit is TINYCC_COMMIT of scripts/tcc_pins.sh, and the changes are
+  the files of patches/tinycc. Each GitHub release of BEAM.com with this
+  compiler has the source of the commit as the asset
+  tinycc-COMMIT.tar.gz, and scripts/tcc.sh builds the compiler from it.
+  https://github.com/sntran/BEAM.com/releases
+  https://repo.or.cz/tinycc.git
+  The zip of each compiler has the headers of musl 1.2.5 (MIT License,
+  licenses/musl.txt, https://musl.libc.org), the headers erl_nif.h of
+  Erlang/OTP, as above, and libtcc1.a. A library that the compiler makes
+  can contain functions of libtcc1.a. Their files permit this in each
+  program: libtcc1.c and atomic.S have the GNU GPL with an exception for
+  the link, and lib-arm64.c has a permission for each use.
+
+The C++ compiler that beam.com downloads for C++ code of NIFs (the assets
+cxx-VERSION-CPU.tar.zst of the prerelease cxx; beam.com itself does not
+contain it, scripts/cxx.sh makes it)
+  - clang 19.1.0-rc3 from cosmocc, without changes, and its headers; libc++
+    and libc++abi 19.1.0; compiler-rt 19.1.0 with patches/llvm: Apache
+    License 2.0 with LLVM Exceptions (licenses/llvm.txt). A NIF library of
+    C++ contains parts of libc++, libc++abi and compiler-rt.
+    https://llvm.org
+  - The C library in clang is Cosmopolitan (ISC License,
+    licenses/cosmopolitan.txt).
+  - The headers of musl 1.2.5: MIT License (licenses/musl.txt).
+
+xcc, a commit of its branch main (the C compiler of the C code of NIFs
+for the edge, lib/beam_com/priv/cc/wcc; only beam.com contains it; a
+custom build with XCC=0 does not have it)
+  Copyright 2024 tyfkda.
+  MIT License (licenses/xcc.txt).
+  The commit is XCC_COMMIT of scripts/xcc_pins.sh, and the changes are the
+  files of patches/xcc and c_src/wcc.
+  https://github.com/tyfkda/xcc
+  The zip of the compiler has the headers erl_nif.h of Erlang/OTP, as
+  above, and the headers and the library of wasi-libc wasi-sdk-32: Apache
+  License 2.0 with LLVM exceptions (licenses/llvm.txt), with parts of musl
+  (MIT License, licenses/musl.txt), of cloudlibc (BSD License,
+  licenses/cloudlibc.txt) and of dlmalloc (public domain). A library that
+  the compiler makes contains parts of wasi-libc.
+  https://github.com/WebAssembly/wasi-libc
+
+GNU Make 4.4.1 with the changes of Cosmopolitan (the make of the C code
+of NIFs, lib/beam_com/priv/cc/make; only beam.com contains it; a custom
+build with TINYCC=0 does not have it)
+  Copyright 1988-2023 Free Software Foundation, Inc.
+  GNU General Public License 3.0 or later (licenses/gpl-3.0.txt).
+  The program is bin/make of cosmocc 4.0.2-patched.9, without changes. Its
+  source is the folder third_party/make of sntran/cosmopolitan at the tag
+  4.0.2-patched.9: the source code of that release has it.
+  https://github.com/sntran/cosmopolitan/releases/tag/4.0.2-patched.9
+  https://www.gnu.org/software/make/
+
 The WebAssembly runtime (beam.wasm and beam.mjs in the zip, for
 --target wasm32)
-  Erlang/OTP 29.1.2 and OpenSSL 4.0.3, as above, compiled with
+  Erlang/OTP 29.2 and OpenSSL 4.0.4, as above, compiled with
   Emscripten. The runtime contains the system libraries of Emscripten:
   - Emscripten: MIT License and University of Illinois/NCSA Open Source
     License (licenses/emscripten.txt). https://github.com/emscripten-core/emscripten

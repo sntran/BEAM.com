@@ -1,10 +1,11 @@
 name: Publish an app on GitHub Pages
 
 # A reusable workflow: it builds an Erlang or Elixir app with beam.com
-# (beam.com INPUT -o DIR --page), and publishes the site DIR on GitHub
-# Pages: DIR/app.com and the page that runs it. Then the app runs in the
-# browser of each visitor (see "A static site for any app" in
-# docs/WORKERS.md). The repository of the app needs only this file:
+# (beam.com INPUT -o DIR --target wasm32), and publishes the site DIR/page
+# on GitHub Pages: the release (release.bin), the runtime and the page
+# that runs them. Then the app runs in the browser of each visitor (see
+# "A static site for any app" in docs/WORKERS.md). The repository of the
+# app needs only this file:
 #
 #   # .github/workflows/pages.yml
 #   name: Pages
@@ -44,6 +45,13 @@ on:
         description: >-
           The version of beam.com: the tag of a release (v0.1.0) or edge.
           The default is the tag of this workflow, else edge.
+        type: string
+        default: ""
+      env:
+        description: >-
+          The variables of the app: NAME=VALUE lines, as --env of
+          beam.com (a line that starts with # is a comment). Do not give a
+          secret: each visitor can read the values.
         type: string
         default: ""
       deploy:
@@ -208,12 +216,8 @@ jobs:
         # Mix runs mix.com as a program, and the runner has no APE loader:
         # --assimilate makes the APE file an ELF file for this machine. The
         # zip in the file does not change. Mix runs rebar3 as an escript:
-        # the link escript is that tool. beam.ape stays an APE file: the
-        # build of the site copies it (BEAM_COM_BASE), so that app.com is
-        # an APE file too (a native file makes only native files).
+        # the link escript is that tool.
         run: |
-          cp beam.com beam.ape
-          echo "ape=$PWD/beam.ape" >> "$GITHUB_OUTPUT"
           sh ./beam.com --assimilate
           chmod +x beam.com
           ./beam.com --version
@@ -293,8 +297,8 @@ jobs:
         working-directory: ${{ inputs.path }}
         env:
           PHOENIX: ${{ steps.kind.outputs.phoenix }}
-          SITE: ${{ runner.temp }}/site
-          BEAM_COM_BASE: ${{ steps.beam.outputs.ape }}
+          OUT: ${{ runner.temp }}/out
+          VARS: ${{ inputs.env }}
         run: |
           input=.
           if [ "$PHOENIX" = true ]; then
@@ -302,13 +306,21 @@ jobs:
             [ $# -eq 1 ] || { echo "the build has $# releases in _build/prod/rel" >&2; exit 1; }
             input=$1
           fi
-          beam.com "$input" -o "$SITE" --page
-          test -f "$SITE/index.html"
-          test -f "$SITE/app.com"
+          # The input env: one --env for each line.
+          vars=()
+          while IFS= read -r line; do
+            line=${line%$'\r'}
+            case $line in ''|'#'*) continue ;; esac
+            vars+=(--env "$line")
+          done <<< "$VARS"
+          # OUT/page: the site. The other files of OUT are for Workers.
+          beam.com "$input" -o "$OUT" --target wasm32 "${vars[@]}"
+          test -f "$OUT/page/index.html"
+          test -f "$OUT/page/release.bin"
 
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
-          path: ${{ runner.temp }}/site
+          path: ${{ runner.temp }}/out/page
           name: ${{ inputs.name }}
 
       # The saves of the caches of this job. A pull request only reads

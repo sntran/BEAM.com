@@ -232,6 +232,7 @@ tests/run.sh DIR           # DIR has beam.com (and the CI artifacts)
 | `tests/programs/rmdir_check.erl` | The removal of a directory (C68 of [`UPSTREAM.md`](UPSTREAM.md)): `file:del_dir/1` of a directory with a file fails in less than 500 ms, 10 times; after the delete of the file, the directory goes; `file:del_dir_r/1` removes a tree of 4 directories and 20 files. On Windows, the failure took about 2 s. On each system, also Windows. |
 | `tests/programs/sandbox_check.erl` | The `--allow-*` flags: what each one allows and refuses. Also `chown()` to the owner that a file already has (C28): on Linux the setuid and setgid bits go, as with the `chown()` of the system; in the sandbox of Linux and on Windows the call gives `ok`. |
 | `tests/programs/jit_maps.erl` | No page of the JIT code is writable and executable. |
+| `tests/programs/c_src_check`, `c_make_check` | C code that `beam.com` compiles ("C code of a project" in [`NIFS.md`](NIFS.md)): C files with `port_specs` or with no build file, and Makefiles. `c_make_check` has seven packages of Hex, such as picosat_elixir, siphash and (at the edge only) the C code of esqlite. `c_src/lang_nif.c` and `jump_nif.c` use most of the C language, and must give the values of GCC with each of the two compilers. On each system, also Windows, natively and with the libraries in WebAssembly, and at the edge in Node.js (`build.yml`). On Linux, also with the thread-local data as on Windows and macOS (`BEAM_COM_NIF_FS=stub`). |
 | `tests/programs/elixir_check.ex` | A one-file Elixir program. |
 | `tests/programs/sqlite_check.erl` | SQLite: a database in memory and in a file. |
 | `tests/programs/crypto_check`, `tls_check` | Crypto (exact hash values), port programs (`os:cmd/1`, and `inet_gethost` except on Windows), a local TLS 1.3 handshake, and a verified HTTPS request. Also as rebar3 releases in the zip. |
@@ -262,7 +263,7 @@ statements of the script. So after the end of a long output, a part of it
 stayed in the queue of events, and a check failed by chance. In CI (`GITHUB_ACTIONS`), a check of
 `tests/run.ps1` that cannot run, for example with no `pipe_check.com` or
 no service `ssh-agent`, is a failed check. The Phoenix checks of both
-scripts install the fixed `phx_new` 1.8.16, because a new version can
+scripts install the fixed `phx_new` 1.8.17, because a new version can
 give other deps.
 
 When a program does not stop in its time limit, or a process stays after

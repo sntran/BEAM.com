@@ -14,7 +14,7 @@
 %%   worker.capnp     both Workers for workerd, to test on this computer
 %%   tcp-proxy.mjs    a local TCP port for a listener of the program
 %%   runtime-id.js    the identity of the runtime (runtime_id/1), for the
-%%                    hosts that read a native app.com (app-com.js)
+%%                    hosts that read a native app.com (app.com.js)
 %%
 %% The release gets the application wasm_host (the TCP sockets of the
 %% host, and distributed Erlang over them), which starts after stdlib.
@@ -28,27 +28,31 @@
 %% arguments and the environment.
 -module(beam_com_wasm).
 
--export([release_dir/2, write/3, overlay/4, write_site/5]).
+-export([release_dir/2, write/3, overlay/4, edge_nifs/0, edge_runtime/1]).
 -export([sqlite_shim/1, wasm_shim/0, nif_modules/2]).
 
 -ifdef(TEST).
 -export([release_files/2, with_host/2, with_boot_modules/2, vm_args/1, pack/1,
-         runtime_dir/1, meta/1, worker_files/3, snapshot_key/2, runtime_nifs/1,
-         strip_beams/1, strip/2, compress_beams/2, with_cacerts/2, worker_name/1, with_wasm/1, without_aot/1,
+         runtime_dir/1, meta/1, worker_files/3, snapshot_key/2, snapshot_key/3, runtime_nifs/1,
+         strip_beams/1, strip/2, compress_beams/2, with_cacerts/2, worker_name/1, with_wasm/1, without_native/1,
+         with_nifs/2, with_nifs/3,
          nif_files/1, nif_module/1,
          page_files/3, page_env/1, page_worker/1, host_worker/2, static_files/2, write_page/2,
-         site_files/4,
-         edge_runtime/1, runtime_id/1, apps/1]).
+         runtime_id/1, apps/1, has_wasm/2]).
 -endif.
 
 %% The chunks of a .beam file in a release: the loader, the line numbers and
 %% the attributes.
+%% The names of the native files of native_file/1.
+-define(NATIVE_FILE,
+        "\\.(so(\\.[0-9]+)*|dylib|dll|x86_64\\.o|aarch64\\.o|x86_64\\.aot|aarch64\\.aot)$").
+
 -define(KEEP_CHUNKS, ["Atom", "AtU8", "Attr", "Code", "StrT", "ImpT", "ExpT", "FunT",
                       "LitT", "Line", "Type", "Meta", "Recs"]).
 
 -define(HOST_APP, wasm_host).
 %% The files of the runtime, in the order of runtime_id/1.
--define(RUNTIME_FILES, ["app-com.js", "beam.mjs", "beam.wasm", "worker.js"]).
+-define(RUNTIME_FILES, ["app.com.js", "beam.mjs", "beam.wasm", "worker.js"]).
 -define(CACERTS, "etc/cacerts.pem").
 
 %% A release directory (with releases/start_erl.data) as the input.
@@ -57,9 +61,11 @@ release_dir(Dir, Root) ->
         andalso release_files(Dir, Root).
 
 %% Rel: #{name, vsn, files => [{Path, Data}], kind => mix | beam_com}.
-write(Output, #{name := Name, vsn := Vsn, files := Files0} = Rel, Opts) ->
+write(Output, #{name := Name, vsn := Vsn, files := Files00} = Rel0, Opts) ->
     Root = maps:get(root, Opts, "/zip"),
     Quiet = maps:get(quiet, Opts, false),
+    Files0 = with_nifs(Files00, Quiet),
+    Rel = Rel0#{files := Files0},
     Runtime = runtime_dir(Root),
     case filelib:is_regular(Output) of
         true -> throw({error, "~ts: a file; --target wasm32 writes a directory", [Output]});
@@ -67,9 +73,12 @@ write(Output, #{name := Name, vsn := Vsn, files := Files0} = Rel, Opts) ->
     end,
     Apps = apps(Files0),
     [warn(Quiet, "warning: ~p has a NIF that the WebAssembly runtime does not have", [A])
-     || A <- lists:usort(Apps), lists:member(A, native_nifs() -- runtime_nifs(Runtime))],
-    Files1 = with_cacerts(with_wasm(with_sqlite(with_host(without_aot(Files0), Root), Root)), Opts),
-    Meta = meta(Rel#{apps => Apps, cacerts => lists:keymember(?CACERTS, 1, Files1)}),
+     || A <- lists:usort(Apps), lists:member(A, native_nifs() -- runtime_nifs(Runtime)),
+        not has_wasm(A, Files0)],
+    Files1 = with_cacerts(with_wasm(with_sqlite(with_host(without_native(Files0), Root), Root)), Opts),
+    Env = maps:get(build_env, Opts, []),
+    Meta = meta(Rel#{apps => Apps, cacerts => lists:keymember(?CACERTS, 1, Files1),
+                     build_env => Env}),
     Mods = boot_modules(Files1, Meta, Opts),
     Files = with_boot_modules(Files1, Mods),
     Worker = worker_files(Rel#{apps => Apps}, Runtime, Root),
@@ -77,7 +86,7 @@ write(Output, #{name := Name, vsn := Vsn, files := Files0} = Rel, Opts) ->
     %% the modules that the boot does not load compressed (a smaller
     %% release.bin in the memory of the isolate).
     {Packed, Compressed} = compress_beams(strip_beams(Files), Mods),
-    Bin = pack([{".release.json", json:encode(Meta#{snapshot_key => snapshot_key(Files, Worker)})}
+    Bin = pack([{".release.json", json:encode(Meta#{snapshot_key => snapshot_key(Files, Worker, Env)})}
                 | Packed]),
     [ok = filelib:ensure_path(filename:join(Output, D)) || D <- ["", "release"]],
     %% A file can be in a subdirectory (release/, licenses/otp/).
@@ -116,7 +125,7 @@ apps(Files) ->
 %% The edge part of a native app.com (beam_com_build): the files that the
 %% WebAssembly runtime needs beyond the files of the native release, under
 %% .wasm/ in the zip. The runtime reads lib/ and releases/ of the zip, with
-%% the files of .wasm/ in their place (app-com.js of wasm_host):
+%% the files of .wasm/ in their place (app.com.js of wasm_host):
 %%
 %%   .wasm/.release.json    the boot of the VM (meta/1), the snapshot key,
 %%                          and the runtime and the beam.com of the build
@@ -141,11 +150,14 @@ overlay(View, Native, #{name := Name, vsn := Vsn, kind := Kind}, Opts) ->
         none ->
             [];
         Runtime ->
-            try with_cacerts(with_wasm(with_sqlite(with_host(View, Root), Root)), Opts) of
+            View1 = with_nifs(View, maps:get(quiet, Opts, false)),
+            try with_cacerts(with_wasm(with_sqlite(with_host(View1, Root), Root)), Opts) of
                 Files ->
+                    Env = maps:get(build_env, Opts, []),
                     Rel = #{name => Name, vsn => Vsn, kind => Kind, files => Files,
-                            apps => apps(View), cacerts => lists:keymember(?CACERTS, 1, Files)},
-                    Meta = (meta(Rel))#{snapshot_key => snapshot_key(Files, Runtime),
+                            apps => apps(View), cacerts => lists:keymember(?CACERTS, 1, Files),
+                            build_env => Env},
+                    Meta = (meta(Rel))#{snapshot_key => snapshot_key(Files, Runtime, Env),
                                         runtime => runtime_id(Runtime),
                                         beam_com => unicode:characters_to_binary(beam_com:vsn()),
                                         otp => unicode:characters_to_binary(beam_com:otp_version())},
@@ -161,17 +173,17 @@ overlay(View, Native, #{name := Name, vsn := Vsn, kind := Kind}, Opts) ->
             end
     end.
 
-%% The runtime of the edge part: worker.js and app-com.js of wasm_host,
+%% The runtime of the edge part: worker.js and app.com.js of wasm_host,
 %% beam.mjs and beam.wasm (runtime_dir/1). none when the zip has no
 %% runtime.
 edge_runtime(Root) ->
     Js = [filelib:wildcard(filename:join([Root, "lib", "wasm_host-*", "priv", "worker", F]))
-          || F <- ["worker.js", "app-com.js"]],
+          || F <- ["worker.js", "app.com.js"]],
     case Js of
         [[WorkerJs], [AppComJs]] ->
             try runtime_dir(Root) of
                 Dir -> [{"worker.js", read(WorkerJs)},
-                        {"app-com.js", read(AppComJs)},
+                        {"app.com.js", read(AppComJs)},
                         {"beam.mjs", read(filename:join(Dir, "beam.mjs"))},
                         {"beam.wasm", read(filename:join(Dir, "beam.wasm"))}]
             catch
@@ -182,10 +194,10 @@ edge_runtime(Root) ->
     end.
 
 %% The identity of a runtime: the SHA-256 of the output of
-%% "sha256sum app-com.js beam.mjs beam.wasm worker.js" (?RUNTIME_FILES).
+%% "sha256sum app.com.js beam.mjs beam.wasm worker.js" (?RUNTIME_FILES).
 %% The edge part of a native file holds the identity of the runtime of the
 %% build, and the hosts give the identity of their runtime (runtime-id.js
-%% of DIR): the loader (app-com.js) refuses a file for another runtime. A
+%% of DIR): the loader (app.com.js) refuses a file for another runtime. A
 %% Worker cannot calculate it (it gets beam.wasm as a module, not as
 %% bytes), so DIR has it as a value.
 runtime_id(Files) ->
@@ -198,7 +210,7 @@ runtime_id(Files) ->
 %% runtime-id.js of DIR: the identity of its runtime, as a module.
 runtime_id_module(Files) ->
     ["// The identity of this runtime (beam_com_wasm:runtime_id/1): the SHA-256 of\n"
-     "// the output of \"sha256sum app-com.js beam.mjs beam.wasm worker.js\".\n"
+     "// the output of \"sha256sum app.com.js beam.mjs beam.wasm worker.js\".\n"
      "export default '", runtime_id(Files), "';\n"].
 
 warn(true, _Format, _Args) -> ok;
@@ -225,7 +237,9 @@ runtime_dir(Root) ->
 native_nifs() ->
     _ = application:load(beam_com),
     Hex = case application:get_env(beam_com, nifs) of
-              {ok, Nifs} when is_list(Nifs) -> [A || {A, _} <- Nifs];
+              %% One name for each package: a package can have more than
+              %% one version (beam_com_make:run/4).
+              {ok, Nifs} when is_list(Nifs) -> lists:usort([A || {A, _} <- Nifs]);
               _ -> []
           end,
     [esqlite | Hex] -- [exqlite].
@@ -239,6 +253,28 @@ runtime_nifs(Runtime) ->
                                   [N | _] <- [string:lexemes(L, " ")]];
         {error, _} -> []
     end.
+
+%% The applications whose NIFs the edge has without a library of the
+%% release: beam_com_cc does not compile their C code for the edge.
+edge_nifs() ->
+    Priv = persistent_term:get({beam_com_mix, priv}, beam_com_make:priv()),
+    [exqlite, wasm]
+        ++ [A || {A, _} <- beam_com_make:file_nifs(filename:join(Priv, "edge"))]
+        ++ try runtime_nifs(runtime_dir("/zip"))
+           catch throw:{error, _, _} -> []
+           end.
+
+%% The release has a NIF library in WebAssembly of the application App.
+has_wasm(App, Files) ->
+    lists:any(fun({P, _}) ->
+                      case filename:split(P) of
+                          ["lib", Dir, "priv" | [_ | _] = Rest] ->
+                              filename:extension(lists:last(Rest)) =:= ".wasm"
+                                  andalso element(1, beam_com_build:split_dir(Dir)) =:= App;
+                          _ ->
+                              false
+                      end
+              end, Files).
 
 %% The files of a release directory, and the applications of its .rel
 %% file that are not in its lib/ (a release without ERTS can leave out
@@ -369,12 +405,62 @@ sqlite_shim(Beam) ->
     {ok, Mod, Bin} = compile:forms(Forms, [binary, return_errors]),
     Bin.
 
-%% The AOT files of NIF libraries in WebAssembly (docs/NIFS.md): the
-%% runtime runs only the .wasm file, so release.bin does not need them.
-without_aot(Files) ->
-    [F || {P, _} = F <- Files,
-          not (lists:suffix(".x86_64.aot", P) orelse lists:suffix(".aarch64.aot", P))
-          orelse not lists:member("priv", filename:split(P))].
+%% The release without the native files of its priv directories
+%% (native_file/1): the runtime runs only the .wasm file of a NIF library
+%% (docs/NIFS.md), and no code of a CPU, so release.bin does not need
+%% them.
+without_native(Files) ->
+    [F || {P, _} = F <- Files, not native_file(P)].
+
+%% A file of lib/APP-VSN/priv for a CPU: a NIF library or a library of
+%% Linux, macOS or Windows (NAME.so, NAME.so.N, NAME.dylib, NAME.dll), a
+%% native NIF object, an AOT file, or a file of the build of a platform of
+%% a precompiled NIF (a folder beam_com-PLATFORM, beam_com_rustler:
+%% platforms/1). The reader of the edge part of a native file
+%% (native(name) of app.com.js of wasm_host) has the same rule.
+native_file(P) ->
+    case filename:split(P) of
+        ["lib", _, "priv" | [_ | _] = Rest] ->
+            re:run(lists:last(Rest), ?NATIVE_FILE, [{capture, none}, unicode]) =:= match
+                orelse lists:any(fun(D) -> lists:prefix("beam_com-", D) end,
+                                 lists:droplast(Rest));
+        _ ->
+            false
+    end.
+
+%% The release with the NIF libraries in WebAssembly that beam.com has for
+%% a Hex package whose own NIF library runs only on a CPU: the files of
+%% priv/edge/nifs/APP-VSN of beam_com (lazy_html, scripts/lazy_html.sh).
+%% Only for the edge: the native program uses the NIF library of the
+%% package. A package that has its own .wasm file in priv keeps it. The
+%% functions of two versions can be different, so another version of the
+%% package gets a warning and no file.
+with_nifs(Files, Quiet) ->
+    with_nifs(Files, Quiet, filename:join(beam_com_make:priv(), "edge")).
+
+with_nifs(Files, Quiet, Priv) ->
+    Dirs = lists:usort([{A, V, D} || {"lib/" ++ P, _} <- Files, [D, "ebin", F] <- [string:split(P, "/", all)],
+                                     {A, V} <- [beam_com_build:split_dir(D)],
+                                     F =:= atom_to_list(A) ++ ".app"]),
+    Nifs = beam_com_make:file_nifs(Priv),
+    Files ++ lists:append([edge_nif(Files, Dir, Nifs, Quiet, Priv) || Dir <- Dirs]).
+
+edge_nif(Files, {App, Vsn, Dir}, Nifs, Quiet, Priv) ->
+    To = "lib/" ++ Dir ++ "/priv/",
+    Own = [P || {P, _} <- Files, lists:prefix(To, P), filename:extension(P) =:= ".wasm"],
+    case [V || {A, V} <- Nifs, A =:= App] of
+        [_ | _] = Vsns when Own =:= [] ->
+            case lists:member(Vsn, Vsns) of
+                true ->
+                    [{To ++ N, D} || {N, D} <- beam_com_make:nif_files(App, Vsn, Priv)];
+                false ->
+                    warn(Quiet, "warning: ~ts ~ts has no NIF at the edge: use version ~ts "
+                         "(docs/NIFS.md, \"C++\")", [App, Vsn, lists:join(" or ", Vsns)]),
+                    []
+            end;
+        _ ->
+            []
+    end.
 
 %% WebAssembly (the API of the application wasm of beam.com, whose NIF is
 %% WAMR): the module wasm calls wasm_host_wasm, and the engine of the host
@@ -518,11 +604,15 @@ meta(#{name := Name, vsn := Vsn, kind := Kind, files := Files} = Rel) ->
             | VmArgs],
     %% Phoenix starts its server only with PHX_SERVER. DATABASE_PATH: the
     %% runtime.exs of Ecto SQLite needs it, and the host runs the SQL (as in
-    %% page_env/1). A variable of the host replaces each one (worker.js).
+    %% page_env/1). The variables of --env and --env-file (build_env,
+    %% beam_com_build:build_env/1) replace these. A variable of the host
+    %% replaces each one (worker.js).
     Apps = maps:get(apps, Rel, []),
     Env = [{'PHX_SERVER', <<"true">>} || lists:member(phoenix, Apps)]
         ++ [{'DATABASE_PATH', unicode:characters_to_binary(["/tmp/", Name, ".db"])}
-            || lists:member(exqlite, Apps)],
+            || lists:member(exqlite, Apps)]
+        ++ [{list_to_atom(K), unicode:characters_to_binary(V)}
+            || {K, V} <- maps:get(build_env, Rel, [])],
     %% sql: Ecto SQLite (exqlite), whose boot can change the database (the
     %% migrations): worker.js then keeps a snapshot for each database.
     #{name => unicode:characters_to_binary(Name), vsn => unicode:characters_to_binary(Vsn),
@@ -532,6 +622,13 @@ meta(#{name := Name, vsn := Vsn, kind := Kind, files := Files} = Rel) ->
 %% A snapshot that a Worker makes (worker.js) holds the memory of this
 %% runtime with this release: its key is the hash of both, and of the code
 %% of the Worker that restores it.
+%% With the variables of --env and --env-file: a boot that reads them
+%% gives another snapshot.
+snapshot_key(Files, Worker, []) ->
+    snapshot_key(Files, Worker);
+snapshot_key(Files, Worker, Env) ->
+    snapshot_key([{".env", term_to_binary(Env)} | Files], Worker).
+
 snapshot_key(Files, Worker) ->
     Parts = [D || {F, D} <- Worker, lists:member(F, ["worker.js", "beam.mjs", "beam.wasm"])],
     binary:encode_hex(crypto:hash(sha256, [Parts | pack(Files)]), lowercase).
@@ -573,7 +670,7 @@ worker_files(Rel, Runtime, Root) ->
     Worker = fun(F) -> read(filename:join(Priv, F)) end,
     %% The VM restored in the global scope (global.js): a runtime Worker,
     %% or a spare VM for the Durable Objects (durable-global.js).
-    Files = [{F, Worker(F)} || F <- ["worker.js", "app-com.js", "durable.js", "global.js",
+    Files = [{F, Worker(F)} || F <- ["worker.js", "app.com.js", "durable.js", "global.js",
                                      "durable-global.js", "tcp-proxy.mjs"]] ++
             [{"beam.mjs", read(filename:join(Runtime, "beam.mjs"))},
              {"beam.wasm", read(filename:join(Runtime, "beam.wasm"))},
@@ -775,10 +872,11 @@ licenses(Root) ->
 %%   worker.js     worker.js with the imports of browser/: the VM runs in a
 %%                 module Web Worker, which has no import map
 %%   browser.js, browser/, beam.mjs, licenses/
-%%   app-com.js, runtime-id.js   the reader of a native app.com, for a site
+%%   app.com.js, runtime-id.js   the reader of a native app.com, for a site
 %%                 that runs one (main.js, with the option app)
 %%   app/static.json, app/...   the files of priv/static of the app, which
 %%                 the site serves (not the VM)
+%%   .nojekyll     GitHub Pages runs no Jekyll
 %%
 %% beam.wasm and release.bin are hard links to the files of DIR
 %% (write_page/2).
@@ -787,9 +885,10 @@ page_files(#{name := Name, files := Files} = Rel, Worker, Root) ->
     Statics = static_files(Name, Files),
     [{F, read(filename:join(Priv, F))} || F <- files(Priv)]
         ++ [{"env.json", page_env(Rel)},
-            {"worker.js", page_worker(proplists:get_value("worker.js", Worker))}]
+            {"worker.js", page_worker(proplists:get_value("worker.js", Worker))},
+            {".nojekyll", <<>>}]
         ++ [{F, D} || {F, D} <- Worker,
-                      F =:= "browser.js" orelse F =:= "beam.mjs" orelse F =:= "app-com.js"
+                      F =:= "browser.js" orelse F =:= "beam.mjs" orelse F =:= "app.com.js"
                           orelse F =:= "runtime-id.js"
                           orelse lists:prefix("browser/", F) orelse lists:prefix("licenses/", F)]
         ++ [{"app/static.json", json:encode([unicode:characters_to_binary(P) || {P, _} <- Statics])}
@@ -867,55 +966,6 @@ static_files(Name, Files) ->
     Unzipped = [{Path, zlib:gunzip(D)} || {P, D} <- All, filename:extension(P) =:= ".gz",
                                           Path <- [filename:rootname(P)], not is_map_key(Path, Have)],
     lists:sort(Plain ++ Unzipped).
-
-%% beam.com INPUT -o DIR --page: a static site that runs the native file
-%% DIR/app.com in the browser of each visitor (for example on GitHub
-%% Pages). The page reads the release of app.com with range requests. The
-%% site has its own runtime, so it needs no CDN:
-%%
-%%   app.com       the app (the build wrote it)
-%%   index.html    the page, which starts main.js with { app: './app.com' }
-%%   main.js, sw.js, vm.js, ws-shim.js, scope.js, 404.html
-%%                 the page (priv/wasm_host/page)
-%%   worker.js, browser.js, browser/, beam.mjs, beam.wasm, app-com.js,
-%%   runtime-id.js, licenses/   the runtime, as in DIR/page/ of --target wasm32
-%%   app/static.json, app/...   the files of priv/static of the app, which
-%%                 the site serves (not the VM)
-%%   .nojekyll     GitHub Pages runs no Jekyll
-write_site(Dir, Name, Files, Root, Quiet) ->
-    Runtime = runtime_dir(Root),
-    Worker = worker_files(#{name => Name}, Runtime, Root),
-    Site = site_files(Name, Files, Worker, Root),
-    [begin ok = filelib:ensure_dir(P), write_file(P, D) end
-     || {F, D} <- Site, P <- [filename:join(Dir, F)]],
-    Quiet orelse io:format("~ts: wrote the site ~ts (~b files with app.com)~n"
-                           "  test: serve ~ts over HTTP, and open it in Chrome or Edge 137 or later~n"
-                           "  publish: the files of ~ts are the root of the site (GitHub Pages: "
-                           "the workflow pages-app.yml)~n",
-                           [beam_com:name(), Dir, length(Site) + 1, Dir, Dir]),
-    ok.
-
-%% The files of the site of write_site/5, without app.com.
-site_files(Name, Files, Worker, Root) ->
-    [Priv] = filelib:wildcard(filename:join([Root, "lib", "wasm_host-*", "priv", "page"])),
-    Statics = static_files(Name, Files),
-    [{F, site_page(F, read(filename:join(Priv, F)))} || F <- files(Priv)]
-        ++ [{"worker.js", page_worker(proplists:get_value("worker.js", Worker))},
-            {".nojekyll", <<>>}]
-        ++ [{F, D} || {F, D} <- Worker,
-                      lists:member(F, ["browser.js", "beam.mjs", "beam.wasm", "app-com.js", "runtime-id.js"])
-                          orelse lists:prefix("browser/", F) orelse lists:prefix("licenses/", F)]
-        ++ [{"app/static.json", json:encode([unicode:characters_to_binary(P) || {P, _} <- Statics])}
-            | [{"app" ++ P, D} || {P, D} <- Statics]].
-
-%% index.html of the site starts main.js with the option app.
-site_page("index.html", Html) ->
-    Start = <<"import { start } from './main.js';\n  start();">>,
-    binary:match(Html, Start) =:= nomatch andalso
-        throw({error, "index.html of the page: no start of main.js", []}),
-    binary:replace(Html, Start, <<"import { start } from './main.js';\n  start({ app: './app.com' });">>);
-site_page(_F, Data) ->
-    Data.
 
 write_page(Output, Files) ->
     Page = filename:join(Output, "page"),
