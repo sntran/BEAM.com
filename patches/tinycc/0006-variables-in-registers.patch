@@ -1,0 +1,1713 @@
+Local variables in registers
+
+TinyCC makes code while it reads, so each variable is in memory. Now the
+parser reads the tokens of a function two times. The first time makes no
+code, counts the uses of each variable, and finds the ones with no
+address. The second time, the variables with the most uses are in the
+registers that a call keeps. The generators of the next two patches
+define these registers (NB_VAR_REGS). Without them, the compiler works as
+before.
+
+The same two passes give:
+
+- the code of a small static or inline function in place of its call.
+  Its parameters are variables, or constants, or other names for the
+  variables of the caller.
+- a loop with its test at the end: one jump in each round.
+- a rotation as one instruction.
+
+-O0 and -g keep the variables in memory. The frame information
+(.eh_frame) has the places of the old values of the registers. When the
+two passes do not read the same variables, which is a fault of the
+compiler, the compiler reads the file again with all variables in memory.
+
+--- a/tcc.h
++++ b/tcc.h
+@@ -545,6 +545,8 @@
+     };
+ 
+     CType type; /* associated type */
++    int reg_var; /* for tccgen.c: the number of a local variable, -1 for a constant one
++                    (then 'c' is the number), -2 - n for a function that expand_call() knows */
+     union {
+         struct Sym *next; /* next related symbol (for fields and anoms) */
+         int *e; /* expanded token stream with preprocessor macros */
+@@ -664,6 +666,7 @@
+     struct TokenString *prev;
+     const int *prev_ptr;
+     char alloc;
++    char has_block; /* for tccgen.c: it has a '{' */
+ } TokenString;
+ 
+ /* GNUC attribute definition */
+@@ -681,6 +684,9 @@
+ /* inline functions */
+ typedef struct InlineFunc {
+     TokenString *func_str;
++    int flags; /* BODY_ASM, BODY_CALL, BODY_GOTO of tccgen.c */
++    int tokens; /* the size for expand_call(), or 0: only a call */
++    int active; /* expand_call() reads its tokens */
+     Sym *sym;
+     char filename[1];
+ } InlineFunc;
+@@ -745,6 +751,7 @@
+     unsigned char noexecstack; /* Force a non-executable PT_GNU_STACK */
+     unsigned char filetype; /* file type for compilation (NONE,C,ASM) */
+     unsigned char optimize; /* only to #define __OPTIMIZE__ */
++    unsigned char no_reg_vars; /* all variables in memory: 1 for -O0, 2 after passes_differ() */
+     unsigned char option_pthread; /* -pthread option */
+     unsigned char enable_new_dtags; /* -Wl,--enable-new-dtags */
+     unsigned int  cversion; /* supported C ISO version, 199901 (the default), 201112, ... */
+@@ -1153,6 +1160,7 @@
+ #define TOK_SHL     '<' /* shift left */
+ #define TOK_SAR     '>' /* signed shift right */
+ #define TOK_SHR     0x8b /* unsigned shift right */
++#define TOK_ROTR    0x8c /* rotation to the right, by gen_rotation() */
+ #define TOK_NEG     TOK_MID /* unary minus operation (for floats) */
+ 
+ #define TOK_ARROW   0xa0 /* -> */
+@@ -1397,6 +1405,8 @@
+ ST_FUNC void tok_str_free_str(int *str);
+ ST_FUNC void tok_str_add(TokenString *s, int t);
+ ST_FUNC void tok_str_add_tok(TokenString *s);
++ST_FUNC void end_macros_in(TokenString *str);
++ST_FUNC void tok_str_add_pack(TokenString *s, int pack);
+ ST_INLN void define_push(int v, int macro_type, int *str, Sym *first_arg);
+ ST_FUNC void define_undef(Sym *s);
+ ST_INLN Sym *define_find(int v);
+@@ -1521,6 +1531,27 @@
+ ST_FUNC CString* parse_mult_str(const char *msg);
+ ST_FUNC CString* parse_asm_str(void);
+ ST_FUNC void indir(void);
++#ifdef NB_VAR_REGS
++/* A local variable in a register: VT_LOCAL | VT_LVAL with this offset. */
++#define REG_VAR_OFFSET 0x7fffff00
++#define IS_REG_VAR(sv) (((sv)->r & (VT_VALMASK | VT_SYM | VT_LVAL)) == (VT_LOCAL | VT_LVAL) \
++                        && ((sv)->c.i & ~(int64_t)0xff) == REG_VAR_OFFSET)
++#define REG_VAR(sv) ((int)(sv)->c.i & 0xff)
++/* The register of a variable as 'r' of a value: it has the offset 'c.i'. */
++#define IS_VAR_REG(r) (((r) & VT_VALMASK) < NB_REGS && !((r) & VT_SYM) \
++                       && reg_classes[(r) & VT_VALMASK] == 0)
++ST_DATA int label_ind; /* a jump can come to this place: gsym() and gind() */
++ST_FUNC int count_reg(int r);
++ST_FUNC int gjmp_remove(int t);
++ST_FUNC void gen_back(int to);
++ST_FUNC void gen_cvt_trunc(void);
++ST_DATA int func_var_regs[NB_VAR_REGS]; /* 1 for each register that the function uses */
++ST_DATA int func_var_regs_loc; /* the old value of the first one is at -8 of this place */
++ST_DATA int func_var_regs_ind; /* the code that saves the old values ends here */
++#else
++#define IS_REG_VAR(sv) 0
++#define IS_VAR_REG(r) 0
++#endif
+ ST_FUNC void unary(void);
+ ST_FUNC void gexpr(void);
+ ST_FUNC int expr_const(void);
+@@ -1633,6 +1664,9 @@
+ /* ------------ xxx-gen.c ------------ */
+ ST_DATA const char * const target_machine_defs;
+ ST_DATA const int reg_classes[NB_REGS];
++#ifdef NB_VAR_REGS
++ST_DATA const int var_regs[NB_VAR_REGS];
++#endif
+ 
+ ST_FUNC void gsym_addr(int t, int a);
+ ST_FUNC void gsym(int t);
+--- a/tcctok.h
++++ b/tcctok.h
+@@ -369,7 +369,13 @@
+      DEF(TOK_setjmp, "setjmp")
+      DEF(TOK__setjmp, "_setjmp")
+      DEF(TOK_longjmp, "longjmp")
++#else /* a function that uses these has no variables in registers */
++     DEF(TOK_sigsetjmp, "sigsetjmp")
++     DEF(TOK___sigsetjmp, "__sigsetjmp")
++     DEF(TOK_setjmp, "setjmp")
++     DEF(TOK__setjmp, "_setjmp")
+ #endif
++     DEF(TOK_getcontext, "getcontext")
+ 
+ 
+ /*********************************************************************/
+--- a/libtcc.c
++++ b/libtcc.c
+@@ -2154,6 +2154,7 @@
+             break;
+         case TCC_OPTION_O:
+             s->optimize = isnum(optarg[0]) ? optarg[0]-'0' : 1 /* -O -Os */;
++            s->no_reg_vars = optarg[0] == '0';
+             break;
+ #if defined TCC_TARGET_MACHO
+         case TCC_OPTION_dynamiclib:
+--- a/tcc.c
++++ b/tcc.c
+@@ -293,7 +293,7 @@
+     int ret, opt, n = 0, t = 0, done;
+     unsigned start_time = 0, end_time = 0;
+     const char *first_file;
+-    int argc0 = argc;
++    int argc0 = argc, n0, no_reg_vars = 0;
+     char **argv0 = argv;
+     FILE *ppfp = NULL;
+ 
+@@ -301,6 +301,8 @@
+     argc = argc0, argv = argv0;
+     s = s1 = tcc_new();
+     opt = tcc_parse_args(s, &argc, &argv);
++    s->no_reg_vars |= no_reg_vars;
++    n0 = n;
+ 
+     if (n == 0) {
+         ret = 0;
+@@ -393,6 +395,13 @@
+     if (s->do_bench)
+         end_time = getclock_ms();
+ 
++    if (ret && s->no_reg_vars == 2 && !no_reg_vars) {
++        fprintf(stderr, "tcc: compile again with the variables in memory\n");
++        no_reg_vars = 1, n = n0;
++        tcc_delete(s);
++        goto redo;
++    }
++
+     if (s->run_test) {
+         t = 0;
+     } else if (s->output_type == TCC_OUTPUT_PREPROCESS) {
+--- a/tccpp.c
++++ b/tccpp.c
+@@ -1152,6 +1152,23 @@
+     tok_str_add2(s, tok, &tokc);
+ }
+ 
++/* Ends the strings of tokens in 'str': the one of unget_tok() stays until the
++   parser reads the next token. */
++ST_FUNC void end_macros_in(TokenString *str)
++{
++    while (macro_stack != str)
++        end_macro();
++}
++
++/* The state of #pragma pack for the next tokens: a line number below 0. */
++ST_FUNC void tok_str_add_pack(TokenString *s, int pack)
++{
++    CValue cval;
++
++    cval.i = -1 - pack;
++    tok_str_add2(s, TOK_LINENUM, &cval);
++}
++
+ /* like tok_str_add2(), add a space if needed */
+ static void tok_str_add2_spc(TokenString *s, int t, CValue *cv)
+ {
+@@ -3476,7 +3493,10 @@
+         if (TOK_HAS_VALUE(t)) {
+             tok_get(&tok, &macro_ptr, &tokc);
+             if (t == TOK_LINENUM) {
+-                file->line_num = tokc.i;
++                if ((int)tokc.i < 0)
++                    *tcc_state->pack_stack_ptr = -1 - (int)tokc.i;
++                else
++                    file->line_num = tokc.i;
+                 goto redo;
+             }
+             goto convert;
+--- a/tccdbg.c
++++ b/tccdbg.c
+@@ -895,9 +895,39 @@
+ 	      eh_frame_section->data_offset - s1->eh_start - 4);
+ }
+ 
++#ifdef NB_VAR_REGS
++/* The places of the old values of the registers that have variables.  'cfa' is
++   the distance of the CFA from the frame pointer, and 'pc' the place in the
++   function of the last DW_CFA_advance_loc.  Returns the new 'pc'. */
++static int tcc_debug_var_regs(TCCState *s1, int cfa, int pc)
++{
++    static const int regs[NB_VAR_REGS] = {
++#ifdef TCC_TARGET_X86_64
++        3, 12, 13, 14, 15 /* rbx, r12 - r15 */
++#else
++        19, 20, 21, 22, 23, 24, 25, 26 /* x19 - x26 */
++#endif
++    };
++    int i, c = func_var_regs_loc, end = func_var_regs_ind - func_ind;
++
++    if (c == loc || !memchr(func_var_regs, 1, sizeof func_var_regs))
++        return pc;
++    dwarf_data1(eh_frame_section, DW_CFA_advance_loc4);
++    dwarf_data4(eh_frame_section, (end - pc) / DWARF_MIN_INSTR_LEN);
++    for (i = 0; i < NB_VAR_REGS; i++)
++        if (func_var_regs[i]) {
++            dwarf_data1(eh_frame_section, DW_CFA_offset + regs[i]);
++            dwarf_uleb128(eh_frame_section, (cfa - (c -= 8)) / 8);
++        }
++    return end;
++}
++#else
++#define tcc_debug_var_regs(s1, cfa, pc) (pc)
++#endif
++
+ static void tcc_debug_frame_end(TCCState *s1, int size)
+ {
+-    int eh_section_sym;
++    int eh_section_sym, pc;
+     unsigned long fde_start;
+ 
+     if (!eh_frame_section)
+@@ -944,8 +974,9 @@
+     dwarf_data1(eh_frame_section, DW_CFA_advance_loc + 3);
+     dwarf_data1(eh_frame_section, DW_CFA_def_cfa_register);
+     dwarf_uleb128(eh_frame_section, 6); // r6 (rbp)
++    pc = tcc_debug_var_regs(s1, 16, 4);
+     dwarf_data1(eh_frame_section, DW_CFA_advance_loc4);
+-    dwarf_data4(eh_frame_section, size - 5);
++    dwarf_data4(eh_frame_section, size - 1 - pc);
+     dwarf_data1(eh_frame_section, DW_CFA_def_cfa);
+     dwarf_uleb128(eh_frame_section, 7); // r7 (rsp)
+     dwarf_uleb128(eh_frame_section, 8); // ofs 8
+@@ -973,8 +1004,9 @@
+     dwarf_data1(eh_frame_section, DW_CFA_advance_loc + 3);
+     dwarf_data1(eh_frame_section, DW_CFA_def_cfa_offset);
+     dwarf_uleb128(eh_frame_section, 224 + ((-loc + 15) & ~15));
++    pc = tcc_debug_var_regs(s1, 224, 16);
+     dwarf_data1(eh_frame_section, DW_CFA_advance_loc4);
+-    dwarf_data4(eh_frame_section, size / 4 - 5);
++    dwarf_data4(eh_frame_section, (size - 4 - pc) / 4);
+     dwarf_data1(eh_frame_section, DW_CFA_restore + 30); // x30 (lr)
+     dwarf_data1(eh_frame_section, DW_CFA_restore + 29); // x29 (fp)
+     dwarf_data1(eh_frame_section, DW_CFA_def_cfa_offset);
+--- a/tccgen.c
++++ b/tccgen.c
+@@ -122,6 +122,7 @@
+     Section *sec;
+     int local_offset;
+     Sym *flex_array_ref;
++    Sym *sym; /* a local variable that is one value */
+ } init_params;
+ 
+ #if 1
+@@ -154,6 +155,12 @@
+ static void vpush(CType *type);
+ static int gvtst(int inv, int t);
+ static void gen_inline_functions(TCCState *s);
++static void gen_function(Sym *sym);
++static int is_integer_btype(int bt);
++#ifdef NB_VAR_REGS
++static int expand_call(int nb_args);
++static void expanded_return(int value);
++#endif
+ static void free_inline_functions(TCCState *s);
+ static void skip_or_save_block(TokenString **str);
+ static void gv_dup(void);
+@@ -163,6 +170,234 @@
+ static void do_Static_assert(void);
+ 
+ /* ------------------------------------------------------------------------- */
++/* Local variables in registers
++
++   The parser makes code while it reads, so at the first use of a variable it
++   does not know the next ones.  Therefore the parser reads the body of a
++   function two times.  The first time makes no code and no data, and counts
++   the uses of each variable (count_reg_vars()).  Then the variables with the
++   most uses get a register that a call keeps (assign_reg_vars()).
++
++   Such a variable has no address: an integer or a pointer that is not
++   volatile, and nothing takes its address.  A function with inline assembly
++   or with setjmp() has none, because these need the variables in memory. */
++
++#ifdef NB_VAR_REGS
++typedef struct RegVar {
++    int v; /* the token of the variable */
++    int64_t uses; /* the uses, more for one in a loop */
++    int start, end; /* its scope, in steps of reg_var_clock */
++    int reg; /* the index of its register, or -1 */
++    int bad; /* it must be in memory */
++    int stores; /* the assignments, also the one of the first value */
++    int constant; /* the first value is a constant */
++    int alias; /* a parameter: the variable of the caller that is its argument */
++    int64_t value; /* the constant, or the offset from the symbol 'next' of the name */
++} RegVar;
++
++static RegVar *reg_vars; /* from 1 */
++static int nb_reg_vars, alloc_reg_vars, count_vars; /* count_vars: of the first pass */
++static int reg_var_pass; /* 1: count, 2: make the code, 0: no such variables */
++static int reg_var_clock, reg_var_loop;
++/* The tokens that skip_or_save_block() read: their count and what they have. */
++static int body_tokens, body_flags;
++#define BODY_ASM 1 /* asm or setjmp(): all variables are in memory */
++#define BODY_CALL 2 /* only a call can run them */
++#define BODY_BACK 4 /* a goto goes back: the first pass finds this */
++static int *func_flags; /* of the function that the parser reads now */
++static int loc_min; /* the lowest 'loc' of the function: expand_call() goes back */
++ST_DATA int func_var_regs[NB_VAR_REGS], func_var_regs_loc, func_var_regs_ind;
++ST_DATA int label_ind;
++static int call_level; /* the functions that expand_call() reads now */
++static int call_tokens, nb_calls, alloc_calls; /* in this function */
++static char *call_expand; /* the choice for each call */
++static Sym *call_result;
++static int call_returns, call_last; /* the returns in it, and: the last one ends it */
++static int call_kind; /* the value of the last return: a CALL_CONST, or in a CALL_REG */
++static int call_ind, call_end; /* where the store into call_result starts and ends */
++static long long call_value; /* the constant or the register */
++enum { CALL_CONST = 1, CALL_REG };
++static int nb_saves; /* the values that save_reg_upstack() stored */
++/* 'sym' is valid only with this 'r': a VT_CMP uses its memory. */
++#define IS_LOCAL_VAR(sv) (((sv)->r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) \
++                          && (sv)->sym && (sv)->sym->reg_var > 0)
++#define COUNT_PASS (reg_var_pass == 1)
++#define REG_VAR_LOOP(n) (reg_var_loop += (n))
++
++/* A fault of this compiler: the two passes do not read the same variables.
++   main() compiles the file again with all variables in memory. */
++static void passes_differ(void)
++{
++    tcc_state->no_reg_vars = 2;
++    tcc_error("internal error: the two passes over a function differ");
++}
++
++/* The parser declares the local variable s: 'c' of s is its place. */
++static void reg_var_decl(Sym *s, int bad)
++{
++    RegVar *p;
++    int i = s->type.t, bt = i & VT_BTYPE;
++
++    if (!reg_var_pass)
++        return;
++    s->reg_var = ++nb_reg_vars;
++    if (!COUNT_PASS && nb_reg_vars > count_vars)
++        passes_differ();
++    if (nb_reg_vars >= alloc_reg_vars) {
++        alloc_reg_vars = nb_reg_vars * 2 + 64;
++        reg_vars = tcc_realloc(reg_vars, alloc_reg_vars * sizeof *reg_vars);
++    }
++    p = &reg_vars[nb_reg_vars];
++    if (COUNT_PASS) {
++        memset(p, 0, sizeof *p);
++        p->v = s->v < SYM_FIRST_ANOM ? s->v : 0;
++        p->reg = -1;
++        p->start = p->end = ++reg_var_clock;
++        p->bad = bad || s->r != (VT_LOCAL | VT_LVAL)
++            || (i & (VT_VOLATILE | VT_ARRAY | VT_VLA | VT_BITFIELD))
++            || !(bt == VT_PTR || is_integer_btype(bt));
++    } else if (p->v != (s->v < SYM_FIRST_ANOM ? s->v : 0)) {
++        passes_differ();
++    } else if (p->reg >= 0) {
++        s->c = REG_VAR_OFFSET + var_regs[p->reg];
++    }
++}
++
++/* The code stores vtop into the variable s.  When nothing else changes the
++   variable, and the value is a constant, then the name is this constant:
++   returns 1 in the second pass. */
++static int reg_var_constant(Sym *s, int stores)
++{
++    RegVar *p;
++
++    if (!s->reg_var || (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST
++        || is_float(vtop->type.t) || (s->type.t & VT_BITFIELD))
++        return 0;
++    p = &reg_vars[s->reg_var];
++    if (COUNT_PASS) {
++        p->constant = 1;
++    } else if (!p->bad && p->stores == stores) {
++        p->value = vtop->c.i;
++        s->r = VT_CONST;
++        s->c = s->reg_var;
++        s->reg_var = -1;
++        return 1;
++    }
++    return 0;
++}
++
++/* The variable s is a parameter for expand_call(), and vtop its argument.
++   When the function does not change it, and the argument is a variable of the
++   caller or an address, then the name is this place: returns 1 in the second
++   pass.  The function cannot change the variable of the caller, because
++   nothing has its address. */
++static int reg_var_alias(Sym *s)
++{
++    int r = vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM);
++    RegVar *p, *q = NULL;
++
++    if (!s->reg_var || (vtop->type.t & VT_BITFIELD) || (s->type.t & VT_BTYPE) == VT_STRUCT
++        || is_float(vtop->type.t))
++        return 0;
++    if (r == (VT_LOCAL | VT_LVAL)) {
++        if (!IS_LOCAL_VAR(vtop))
++            return 0;
++        q = &reg_vars[vtop->sym->reg_var];
++    } else if (r != VT_LOCAL && r != (VT_CONST | VT_SYM)) {
++        return 0;
++    }
++    p = &reg_vars[s->reg_var];
++    if (COUNT_PASS) {
++        p->alias = q ? vtop->sym->reg_var : 0;
++    } else if (!p->bad && !p->stores && (!q || !q->bad)) {
++        s->r = vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM);
++        if (r & VT_SYM) {
++            p->value = vtop->c.i;
++            s->next = vtop->sym;
++            s->c = s->reg_var;
++            s->reg_var = -1;
++        } else {
++            s->c = vtop->c.i;
++            s->reg_var = q ? vtop->sym->reg_var : 0;
++        }
++        return 1;
++    }
++    return 0;
++}
++
++/* The parser uses the variable s. */
++static void reg_var_use(Sym *s)
++{
++    if (COUNT_PASS && s->reg_var > 0 && nocode_wanted == 1)
++        reg_vars[s->reg_var].uses += 1 << 3 * (reg_var_loop < 6 ? reg_var_loop : 6);
++}
++
++/* The code uses the address of sv. */
++static void reg_var_address(SValue *sv)
++{
++    if (COUNT_PASS && IS_LOCAL_VAR(sv))
++        reg_vars[sv->sym->reg_var].bad = 1;
++}
++
++/* The code stores a value into sv. */
++static void reg_var_store(SValue *sv)
++{
++    if (COUNT_PASS && IS_LOCAL_VAR(sv))
++        reg_vars[sv->sym->reg_var].stores++;
++}
++
++static int reg_var_cmp(const void *a, const void *b)
++{
++    const RegVar *p = &reg_vars[*(const int *)a], *q = &reg_vars[*(const int *)b];
++    if (p->uses != q->uses)
++        return p->uses < q->uses ? 1 : -1;
++    return p->start - q->start;
++}
++
++/* The variable with the most uses first: the first register that no other
++   variable has in the same scope. */
++static void assign_reg_vars(void)
++{
++    int *order = tcc_malloc((nb_reg_vars + 1) * sizeof(int)), n = 0, i, j, k;
++
++    for (i = nb_reg_vars; i > 0; i--) {
++        /* reg_var_alias(): the uses are the ones of the other variable */
++        RegVar *p = &reg_vars[i];
++        if (p->alias && !p->bad && !p->stores && !reg_vars[p->alias].bad)
++            reg_vars[p->alias].uses += p->uses, p->uses = 0;
++    }
++    for (i = 1; i <= nb_reg_vars; i++)
++        /* To keep the old value of the register takes a store and a load. */
++        if (!reg_vars[i].bad && reg_vars[i].uses > 3)
++            order[n++] = i;
++    qsort(order, n, sizeof(int), reg_var_cmp);
++    if (n > 2000)
++        n = 2000; /* the next loops take n * n steps */
++    memset(func_var_regs, 0, sizeof func_var_regs);
++    for (i = 0; i < n; i++) {
++        RegVar *p = &reg_vars[order[i]];
++        for (k = 0; k < NB_VAR_REGS && p->reg < 0; k++) {
++            for (j = 0; j < i; j++) {
++                RegVar *q = &reg_vars[order[j]];
++                if (q->reg == k && p->start <= q->end && q->start <= p->end)
++                    break;
++            }
++            if (j == i)
++                p->reg = k, func_var_regs[k] = 1;
++        }
++    }
++    tcc_free(order);
++}
++#else
++#define COUNT_PASS 0
++#define REG_VAR_LOOP(n) ((void)0)
++#define reg_var_decl(s, bad) ((void)0)
++#define reg_var_use(s) ((void)0)
++#define reg_var_address(sv) ((void)0)
++#define reg_var_store(sv) ((void)0)
++#endif
++
++/* ------------------------------------------------------------------------- */
+ /* Automagical code suppression */
+ 
+ /* Clear 'nocode_wanted' at forward label if it was used */
+@@ -170,6 +405,9 @@
+ {
+   if (t) {
+     gsym_addr(t, ind);
++#ifdef NB_VAR_REGS
++    label_ind = ind;
++#endif
+     CODE_ON();
+   }
+ }
+@@ -178,6 +416,9 @@
+ static int gind()
+ {
+   int t = ind;
++#ifdef NB_VAR_REGS
++  label_ind = ind;
++#endif
+   CODE_ON();
+   if (debug_modes)
+     tcc_tcov_block_begin(tcc_state);
+@@ -785,9 +1026,17 @@
+     int v;
+ 
+     s = *ptop;
++#ifdef NB_VAR_REGS
++    if (COUNT_PASS)
++        reg_var_clock++;
++#endif
+     while(s != b) {
+         ss = s->prev;
+         v = s->v;
++#ifdef NB_VAR_REGS
++        if (COUNT_PASS && s->reg_var > 0)
++            reg_vars[s->reg_var].end = reg_var_clock;
++#endif
+         /* remove symbol in token array */
+         if ((v & ~SYM_STRUCT) < SYM_FIRST_ANOM)
+             sym_link(s, 0);
+@@ -1128,7 +1377,8 @@
+     v = anon_sym++;
+     sym = sym_push(v, type, VT_CONST | VT_SYM, 0);
+     sym->type.t |= VT_STATIC;
+-    put_extern_sym(sym, sec, offset, size);
++    if (!COUNT_PASS)
++        put_extern_sym(sym, sec, offset, size);
+     return sym;
+ }
+ 
+@@ -1411,6 +1661,10 @@
+         return;
+     if (nocode_wanted)
+         return;
++#ifdef NB_VAR_REGS
++    if (reg_classes[r] == 0)
++        return; /* the register of a variable */
++#endif
+     l = r2 = 0;
+     for(p = vstack, p1 = vtop - n; p <= p1; p++) {
+         if ((p->r & VT_VALMASK) == r || p->r2 == r) {
+@@ -1427,6 +1681,9 @@
+                 sv.r = VT_LOCAL | VT_LVAL;
+                 sv.c.i = l;
+ 		sv.sym = NULL;
++#ifdef NB_VAR_REGS
++                nb_saves++;
++#endif
+                 store(p->r & VT_VALMASK, &sv);
+ #if defined(TCC_TARGET_I386) || defined(TCC_TARGET_X86_64)
+                 /* x86 specific: need to pop fp register ST0 if saved */
+@@ -1482,6 +1739,19 @@
+ }
+ #endif
+ 
++#ifdef NB_VAR_REGS
++/* The number of values that use the register r. */
++ST_FUNC int count_reg(int r)
++{
++    SValue *p;
++    int n = 0;
++
++    for (p = vstack; p <= vtop; p++)
++        n += (p->r & VT_VALMASK) == r || p->r2 == r;
++    return n;
++}
++#endif
++
+ /* find a free register of class 'rc'. If none, save one register */
+ ST_FUNC int get_reg(int rc)
+ {
+@@ -1583,6 +1853,7 @@
+ /* get address of vtop (vtop MUST BE an lvalue) */
+ ST_FUNC void gaddrof(void)
+ {
++    reg_var_address(vtop); /* before VT_LVAL goes */
+     vtop->r &= ~VT_LVAL;
+     /* tricky: if saved lvalue, then we can go back to lvalue */
+     if ((vtop->r & VT_VALMASK) == VT_LLOCAL)
+@@ -2467,6 +2738,58 @@
+     return 1;
+ }
+ 
++#ifdef NB_VAR_REGS
++/* The last two shifts of a variable by a constant, for gen_rotation(). */
++static struct Shift {
++    int start, end, op, r, c;
++    SValue var;
++} last_shifts[2];
++
++/* The variable vtop[-1] shifted by the constant vtop. */
++static void gen_var_shift(int op)
++{
++    struct Shift s;
++    int saves = nb_saves;
++
++    s.start = ind, s.op = op, s.c = vtop->c.i, s.var = vtop[-1];
++    if ((s.var.type.t & VT_BTYPE) == VT_LLONG)
++        gen_opl(op);
++    else
++        gen_opi(op);
++    s.end = ind, s.r = vtop->r;
++    if (nb_saves == saves) {
++        last_shifts[0] = last_shifts[1];
++        last_shifts[1] = s;
++    }
++}
++
++/* (x << c) | (x >> (bits - c)), also with ^ and +, of the last two shifts:
++   one instruction.  Returns 0 when vtop[-1] and vtop are something else. */
++static int gen_rotation(void)
++{
++    struct Shift *a = &last_shifts[0], *b = &last_shifts[1];
++    int bits = (a->var.type.t & VT_BTYPE) == VT_LLONG ? 64 : 32;
++
++    if (nocode_wanted || b->end != ind || a->end != b->start || a->start >= a->end
++        || label_ind > a->start || vtop[-1].r != a->r || vtop->r != b->r || a->r == b->r
++        || a->op + b->op != TOK_SHL + TOK_SHR || a->c <= 0 || b->c <= 0 || a->c + b->c != bits
++        || a->var.r != b->var.r || a->var.c.i != b->var.c.i
++        || ((a->var.type.t ^ b->var.type.t) & VT_BTYPE))
++        return 0;
++    vtop--;
++    vpop();
++    gen_back(a->start);
++    vpushv(&a->var);
++    vpushi(a->op == TOK_SHR ? a->c : b->c);
++    if (bits == 64)
++        gen_opl(TOK_ROTR);
++    else
++        gen_opi(TOK_ROTR);
++    a->end = b->end = -1;
++    return 1;
++}
++#endif
++
+ /* handle integer constant optimizations and various machine
+    independent opt */
+ static void gen_opic(int op)
+@@ -2592,9 +2915,32 @@
+                     op = TOK_SHR;
+             }
+             goto general_case;
++#ifdef NB_VAR_REGS
++        } else if (c2 && op == '&' && t1 == VT_LLONG && (uint64_t)l2 == 0xffffffff) {
++            /* the lower 32 bits */
++            t1 = v1->type.t;
++            vtop--;
++            gen_cast_s(VT_INT | VT_UNSIGNED);
++            gen_cast_s(VT_LLONG | VT_UNSIGNED);
++            vtop->type.t = t1;
++        } else if (c2 && (op == TOK_SHL || op == TOK_SHR) && !nocode_wanted
++                   && (v1->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_LOCAL | VT_LVAL)
++                   && (t1 == VT_INT || t1 == VT_LLONG)
++                   && !(v1->type.t & (VT_VOLATILE | VT_BITFIELD))) {
++            gen_var_shift(op);
++        } else if ((op == '|' || op == '^' || op == '+') && gen_rotation()) {
++            /* one instruction */
++        } else if (c2 && (op == '+' || op == '-') && (t1 == VT_PTR || t1 == VT_LLONG)
++                   && IS_REG_VAR(v1) && (int)l2 == l2 && (int)-l2 == -l2) {
++            /* the register of a variable + constant: an address or a value */
++            vtop--;
++            vtop->r = REG_VAR(vtop);
++            vtop->c.i = op == '-' ? -l2 : l2;
++            vtop->sym = NULL;
++#endif
+         } else if (c2 && (op == '+' || op == '-') &&
+                    (r = vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM),
+-                    r == (VT_CONST | VT_SYM) || r == VT_LOCAL)) {
++                    r == (VT_CONST | VT_SYM) || r == VT_LOCAL || (!(r & VT_LVAL) && IS_VAR_REG(r)))) {
+             /* symbol + constant case */
+             if (op == '-')
+                 l2 = -l2;
+@@ -3562,6 +3908,12 @@
+                 goto done; /* no 64bit envolved */
+             }
+         }
++#ifdef NB_VAR_REGS
++        if (ds == 8 && ss == 4 && (vtop->r & VT_LVAL) && !(sbt & VT_UNSIGNED)) {
++            gen_cvt_sxtw(); /* with the load */
++            goto done;
++        }
++#endif
+         gv(RC_INT);
+ 
+         trunc = 0;
+@@ -3600,6 +3952,16 @@
+                 goto done;
+             }
+             ss = ds, ds = 4, dbt = sbt;
++#ifdef NB_VAR_REGS
++        } else if (ss == 8) {
++            if (ds == 4) {
++                gen_cvt_trunc();
++            } else {
++                vtop->type.t = VT_INT;
++                gen_cvt_csti(dbt);
++            }
++            goto done;
++#endif
+         } else if (ss == 8) {
+             /* RISC-V keeps 32bit vals in registers sign-extended.
+                So here we need a sign-extension for signed types and
+@@ -3882,6 +4244,7 @@
+     ft = vtop[-1].type.t;
+     sbt = vtop->type.t & VT_BTYPE;
+     dbt = ft & VT_BTYPE;
++    reg_var_store(vtop - 1);
+     verify_assign_cast(&vtop[-1].type);
+ 
+     if (sbt == VT_STRUCT) {
+@@ -4006,6 +4369,26 @@
+                 vswap();
+             }
+ #endif
++#ifdef NB_VAR_REGS
++            if (IS_REG_VAR(vtop - 1)) {
++                /* Into the register of a variable, which is then the value. */
++                int v = vtop->r & (VT_VALMASK | VT_LVAL);
++                if ((v & VT_LVAL) || v == VT_CONST || v == VT_LOCAL || IS_VAR_REG(v)) {
++                    if (vtop->type.t & VT_BITFIELD)
++                        gv(RC_INT);
++                    else if (!IS_REG_VAR(vtop) || vtop->c.i != vtop[-1].c.i)
++                        load(REG_VAR(vtop - 1), vtop);
++                } else {
++                    gv(RC_INT);
++                }
++                v = vtop->r & (VT_VALMASK | VT_LVAL);
++                if (v < VT_CONST && !IS_VAR_REG(v))
++                    store(v, vtop - 1);
++                vpop();
++                vtop->type.t &= ~VT_QUAL;
++                return;
++            }
++#endif
+             gv(RC_TYPE(dbt)); /* generate value */
+ 
+             if (delayed_cast) {
+@@ -4051,6 +4434,20 @@
+ ST_FUNC void inc(int post, int c)
+ {
+     test_lvalue();
++#ifdef NB_VAR_REGS
++    if (post && IS_REG_VAR(vtop)) {
++        /* the old value in another register, and the operation in place */
++        vdup();
++        gv(RC_INT);
++        vswap();
++        vdup();
++        vpushi(c - TOK_MID);
++        gen_op('+');
++        vstore();
++        vpop();
++        return;
++    }
++#endif
+     vdup(); /* save lvalue */
+     if (post) {
+         gv_dup(); /* duplicate value */
+@@ -5368,7 +5765,7 @@
+ 		   length must always be evaluated, even under nocode_wanted,
+ 		   so that its size slot is initialized (e.g. under sizeof
+ 		   or typeof).  */
+-		nocode_wanted = 0;
++		nocode_wanted = COUNT_PASS;
+ 		gexpr();
+ 	    }
+ check:
+@@ -5524,6 +5921,12 @@
+             return;
+         expect("pointer");
+     }
++#ifdef NB_VAR_REGS
++    /* The register of a variable, with the offset c.i: no code changes it as
++       a value, because it is in no class of registers. */
++    if (IS_REG_VAR(vtop))
++        vtop->r = REG_VAR(vtop), vtop->c.i = 0, vtop->sym = NULL;
++#endif
+     if (vtop->r & VT_LVAL)
+         gv(RC_INT);
+     vtop->type = *pointed_type(&vtop->type);
+@@ -5792,13 +6195,239 @@
+     }
+ }
+ 
++#ifdef NB_VAR_REGS
++/* The return of a function that expand_call() reads: vtop goes into its
++   result variable. */
++static void expanded_return(int value)
++{
++    int bt = func_vt.t & VT_BTYPE;
++
++    if (!nocode_wanted || (COUNT_PASS && nocode_wanted == 1))
++        call_returns++;
++    if (value) {
++        call_kind = 0;
++        vset(&call_result->type, call_result->r, call_result->c);
++        vtop->sym = call_result;
++        vswap();
++        if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && !is_float(func_vt.t)) {
++            call_kind = CALL_CONST;
++            call_value = vtop->c.i;
++        } else if (!nocode_wanted && !IS_REG_VAR(vtop - 1)
++                   && (bt == VT_INT || bt == VT_LLONG || bt == VT_PTR)) {
++            call_kind = CALL_REG;
++            call_value = gv(RC_INT);
++        }
++        call_ind = ind;
++        vstore();
++        vpop();
++        call_end = ind;
++    } else if (call_result) {
++        call_returns = 2;
++    }
++}
++
++/* The code of a small function in place of its call: vtop[-nb_args] is the
++   function, and the arguments follow.  The parser reads the tokens of the
++   body in a scope of its own.  A parameter is a variable, or a constant
++   (reg_var_constant()).  Returns 0 when the call stays. */
++static int expand_call(int nb_args)
++{
++    Sym *fsym = vtop[-nb_args].sym, *ref, *s, *sa, **hidden, **params, *result = NULL, *lstk;
++    struct InlineFunc *fn;
++    struct scope f = { 0 };
++    int i, n, n_labels, align, size, ok, constants = 0, nocode = nocode_wanted, in_result;
++    int pack = *tcc_state->pack_stack_ptr;
++    int loc_free, loc_result, temps; /* the first free place in the frame */
++    CType ret;
++    struct {
++        struct scope *cur_scope, *loop_scope, *root_scope;
++        struct switch_t *cur_switch;
++        CType func_vt;
++        const char *funcname;
++        Sym *labels, *result;
++        int func_var, func_old, *func_flags, rsym, local_scope, returns, last, kind, ind, end;
++        long long value;
++    } o;
++
++    if (!reg_var_pass || vtop[-nb_args].r != (VT_CONST | VT_SYM)
++        || vtop[-nb_args].c.i || fsym->reg_var >= -1)
++        return 0;
++    fn = tcc_state->inline_fns[-2 - fsym->reg_var];
++    ref = fsym->type.ref;
++    if (fn->active || call_level >= 10 || call_tokens + fn->tokens > 30000)
++        return 0;
++
++    /* The two passes decide the same. */
++    if (++nb_calls >= alloc_calls) {
++        alloc_calls = nb_calls * 2 + 64;
++        call_expand = tcc_realloc(call_expand, alloc_calls);
++    }
++    if (COUNT_PASS) {
++        for (i = 0; i < nb_args; i++) {
++            SValue *sv = &vtop[-i];
++            if ((sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST
++                || (IS_LOCAL_VAR(sv) && reg_vars[sv->sym->reg_var].constant))
++                constants++;
++        }
++        /* A constant argument often removes a part of the function. */
++        ok = fn->tokens <= ((fsym->type.t & VT_INLINE) ? constants ? 4000 : 200 : constants ? 100 : 50);
++        call_expand[nb_calls] = ok;
++    }
++    if (!call_expand[nb_calls])
++        return 0;
++    call_tokens += fn->tokens;
++    unget_tok(0);
++    save_regs(nb_args + 1);
++    loc_free = loc, temps = nb_temp_local_vars;
++
++    /* The result, in the scope of the caller. */
++    ret = ref->type;
++    ret.t &= ~(VT_STORAGE | VT_QUAL);
++    if ((ret.t & VT_BTYPE) != VT_VOID) {
++        size = type_size(&ret, &align);
++        loc = (loc - size) & -align;
++        result = sym_push(anon_sym++, &ret, VT_LOCAL | VT_LVAL, loc);
++        reg_var_decl(result, 0);
++    }
++    loc_result = loc;
++
++    /* Hide the local names of the caller. */
++    for (n = 0, s = local_stack; s; s = s->prev)
++        n++;
++    for (n_labels = 0, s = global_label_stack; s; s = s->prev)
++        n_labels++;
++    hidden = tcc_malloc((n + n_labels + 1) * sizeof *hidden);
++    for (n = 0, s = local_stack; s; s = s->prev) {
++        int v = s->v & ~SYM_STRUCT;
++        if (!(s->v & SYM_FIELD) && v >= TOK_IDENT && v < SYM_FIRST_ANOM) {
++            TokenSym *ts = table_ident[v - TOK_IDENT];
++            Sym **ps = s->v & SYM_STRUCT ? &ts->sym_struct : &ts->sym_identifier;
++            if (*ps == s)
++                *ps = s->prev_tok, hidden[n++] = s;
++        }
++    }
++    for (n_labels = 0, s = global_label_stack; s; s = s->prev)
++        if (s->r != LABEL_GONE && table_ident[s->v - TOK_IDENT]->sym_label == s) {
++            table_ident[s->v - TOK_IDENT]->sym_label = s->prev_tok;
++            hidden[n + n_labels++] = s;
++        }
++
++    o.cur_scope = cur_scope, o.loop_scope = loop_scope, o.root_scope = root_scope;
++    o.cur_switch = cur_switch, o.func_vt = func_vt, o.funcname = funcname;
++    o.func_var = func_var, o.func_old = func_old, o.rsym = rsym, o.local_scope = local_scope;
++    o.func_flags = func_flags;
++    o.labels = global_label_stack, o.result = call_result, o.returns = call_returns;
++    o.last = call_last, o.kind = call_kind, o.value = call_value, o.ind = call_ind, o.end = call_end;
++    cur_scope = root_scope = &f, loop_scope = NULL, cur_switch = NULL;
++    func_vt = ref->type, func_var = func_old = rsym = 0;
++    func_flags = &fn->flags;
++    funcname = get_tok_str(fsym->v, NULL);
++    global_label_stack = NULL, call_result = result, call_returns = call_last = call_kind = 0;
++
++    /* The parameters. */
++    lstk = local_stack;
++    local_scope = 1;
++    params = tcc_malloc((nb_args + 1) * sizeof *params);
++    for (i = 0, sa = ref->next; sa; sa = sa->next)
++        params[i++] = sa;
++    while (i-- > 0) {
++        sa = params[i];
++        if ((sa->v & ~SYM_STRUCT) < SYM_FIRST_ANOM) {
++            CType type = sa->type;
++            type.t &= ~VT_STORAGE;
++            size = type_size(&type, &align);
++            loc = (loc - size) & -align;
++            s = sym_push(sa->v, &type, VT_LOCAL | VT_LVAL, loc);
++            reg_var_decl(s, 0);
++            if (!reg_var_constant(s, 0) && !reg_var_alias(s)) {
++                vset(&s->type, s->r, s->c);
++                vswap();
++                vstore();
++            }
++        }
++        vpop();
++    }
++    tcc_free(params);
++    vtop--; /* the function */
++    save_regs(0);
++    local_scope = 0;
++
++    /* The body. */
++    fn->active = 1, call_level++;
++    begin_macro(fn->func_str, 0);
++    next();
++    block(0);
++    end_macros_in(fn->func_str);
++    end_macro();
++    *tcc_state->pack_stack_ptr = pack;
++    fn->active = 0, call_level--;
++    if (call_kind && call_last && call_returns == 1 && call_end == ind && label_ind <= call_ind
++        && !rsym && !nocode)
++        gen_back(call_ind); /* only one value: the variable has no use */
++    else
++        call_kind = 0;
++    if (rsym)
++        rsym = gjmp_remove(rsym);
++    gsym(rsym);
++    nocode_wanted = nocode;
++
++    sym_pop(&local_stack, lstk, 0);
++    label_pop(&global_label_stack, NULL, 0);
++    while (n_labels > 0) {
++        s = hidden[n + --n_labels];
++        table_ident[s->v - TOK_IDENT]->sym_label = s;
++    }
++    while (n > 0) {
++        TokenSym *ts = table_ident[((s = hidden[--n])->v & ~SYM_STRUCT) - TOK_IDENT];
++        *(s->v & SYM_STRUCT ? &ts->sym_struct : &ts->sym_identifier) = s;
++    }
++    tcc_free(hidden);
++    next();
++
++    in_result = 0;
++    if (!result) {
++        vseti(VT_CONST, 0);
++    } else if (call_kind == CALL_CONST) {
++        vseti(VT_CONST | VT_NONCONST, 0);
++        vtop->c.i = call_value;
++    } else if (call_kind == CALL_REG) {
++        vseti(call_value, 0);
++    } else {
++        vset(&ret, result->r, result->c);
++        vtop->sym = result;
++        in_result = 1;
++        if (!call_last || call_returns != 1)
++            reg_var_use(result);
++    }
++    vtop->type = ret;
++    cur_scope = o.cur_scope, loop_scope = o.loop_scope, root_scope = o.root_scope;
++    cur_switch = o.cur_switch, func_vt = o.func_vt, funcname = o.funcname;
++    func_var = o.func_var, func_old = o.func_old, rsym = o.rsym, local_scope = o.local_scope;
++    func_flags = o.func_flags;
++    global_label_stack = o.labels, call_result = o.result, call_returns = o.returns;
++    call_last = o.last, call_kind = o.kind, call_value = o.value, call_ind = o.ind, call_end = o.end;
++
++    /* The next variables take the place of the ones of this function.  Not
++       when a goto of the caller goes back: then its variables that come later
++       can still have a use, through a pointer. */
++    if (loc < loc_min)
++        loc_min = loc;
++    if (!(*func_flags & BODY_BACK)) {
++        loc = in_result ? loc_result : loc_free;
++        nb_temp_local_vars = temps;
++    }
++    return 1;
++}
++#endif
++
+ /* Pushes the lvalue of 'type' at the address 'p' + 'offset'.  'p' stays. */
+ static void push_lvalue_at(SValue *p, int offset, CType *type)
+ {
+     vpushv(p);
+     vtop->type = char_pointer_type;
+     if (offset) {
+-        if (!(vtop->r & VT_LVAL) && (vtop->r & VT_VALMASK) < VT_CONST) {
++        if (!(vtop->r & VT_LVAL) && (vtop->r & VT_VALMASK) < VT_CONST
++            && reg_classes[vtop->r & VT_VALMASK]) {
+             /* an addition changes the register: use a copy */
+             gv_dup();
+             vswap();
+@@ -5854,7 +6483,12 @@
+         /* An address that needs code goes into a register. */
+         vswap();
+         k = vtop->r & (VT_VALMASK | VT_LVAL);
+-        if (k != VT_LOCAL && k != VT_CONST)
++#ifdef NB_VAR_REGS
++        if (IS_REG_VAR(vtop))
++            vtop->r = REG_VAR(vtop), vtop->c.i = 0, vtop->sym = NULL;
++        else
++#endif
++        if (k != VT_LOCAL && k != VT_CONST && !IS_VAR_REG(k))
+             gv(RC_INT);
+     }
+     for (i = 0; i < n; i += k) {
+@@ -6419,7 +7053,9 @@
+             if (!func_old)
+             tcc_warning_c(warn_implicit_function_declaration)(
+                 "implicit declaration of function '%s'", name);
+-            s = external_global_sym(t, &func_old_type);
++            /* The second pass gives the warning. */
++            s = COUNT_PASS ? sym_push(t, &func_old_type, VT_CONST | VT_SYM, 0)
++                           : external_global_sym(t, &func_old_type);
+         }
+ 
+         r = s->r;
+@@ -6433,7 +7069,17 @@
+ 	   Will be used by at least the x86 inline asm parser for
+ 	   regvars.  */
+ 	vtop->sym = s;
++        reg_var_use(s);
+ 
++#ifdef NB_VAR_REGS
++        if ((r & VT_SYM) && s->reg_var == -1) {
++            /* reg_var_alias(), and not a name of a function for expand_call(),
++               because it is a variable in the first pass */
++            vtop->r |= VT_NONCONST;
++            vtop->c.i = reg_vars[s->c].value;
++            vtop->sym = s->next;
++        } else
++#endif
+         if (r & VT_SYM) {
+             vtop->c.i = 0;
+ #ifdef TCC_TARGET_PE
+@@ -6443,6 +7089,12 @@
+                 indir();
+             }
+ #endif
++#ifdef NB_VAR_REGS
++        } else if (r == VT_CONST && s->reg_var == -1) {
++            vtop->c.i = reg_vars[s->c].value;
++            vtop->r |= VT_NONCONST; /* not for a case or for an array */
++            vtop->sym = NULL;
++#endif
+         } else if (r == VT_CONST && IS_ENUM_VAL(s->type.t)) {
+             vtop->c.i = s->enum_val;
+         }
+@@ -6602,6 +7254,10 @@
+                 vtop->type = s->type;
+                 continue;
+             }
++#ifdef NB_VAR_REGS
++            if (ret_nregs == 1 && (s->type.t & VT_BTYPE) != VT_STRUCT && expand_call(nb_args))
++                continue;
++#endif
+             gfunc_call(nb_args);
+ 
+             if (ret_nregs < 0) {
+@@ -7430,6 +8086,86 @@
+ /* ------------------------------------------------------------------------- */
+ /* call block from 'for do while' loops */
+ 
++#ifdef NB_VAR_REGS
++/* The tokens of the parser until 'end', which stays the current token. */
++static TokenString *save_until(int end)
++{
++    TokenString *str = tok_str_alloc();
++    int level = 0;
++
++    str->has_block = 0;
++    while (level || tok != end) {
++        if (tok == TOK_EOF)
++            tcc_error("unexpected end of file");
++        level += tok == '(' || tok == '[' || tok == '{';
++        level -= tok == ')' || tok == ']' || tok == '}';
++        str->has_block |= tok == '{';
++        tok_str_add_tok(str);
++        next();
++    }
++    tok_str_add(str, TOK_EOF);
++    return str;
++}
++
++/* The tokens of a loop until its ')': 1 when the parser can read them two
++   times.  Not when they have a block: it can have labels and static data.
++   The next token is the first one again. */
++static int loop_tokens(void)
++{
++    TokenString *str;
++    int ok;
++
++    if (!reg_var_pass)
++        return 0;
++    str = save_until(')');
++    ok = !str->has_block;
++    str->len--;
++    tok_str_add_tok(str); /* the ')' */
++    tok_str_add(str, 0);
++    begin_macro(str, 1);
++    next();
++    return ok;
++}
++
++/* The test of a loop from its tokens: the jump when it is false (inv = 1)
++   or true (inv = 0). */
++static int loop_test(TokenString *test, int inv)
++{
++    int t;
++
++    unget_tok(0);
++    begin_macro(test, 0);
++    next();
++    gexpr();
++    if (tok != TOK_EOF)
++        expect(inv ? "';' or ')'" : "an expression");
++    t = gvtst(inv, 0);
++    end_macro();
++    next();
++    return t;
++}
++
++/* The third expression of a for statement. */
++static void loop_step(TokenString *step)
++{
++    unget_tok(0);
++    begin_macro(step, 0);
++    next();
++    gexpr();
++    if (tok != TOK_EOF)
++        expect("')'");
++    vpop();
++    end_macro();
++    next();
++}
++
++/* A loop that nothing reaches: a goto can come to a label in it, and then the
++   loop has all its code. */
++#define LOOP_ENTRY() (nocode_wanted & CODE_OFF_BIT ? gind() : 0)
++/* The start of the body, with no code when the test is false. */
++#define LOOP_START() (nocode_wanted & CODE_OFF_BIT ? ind : gind())
++#endif
++
+ static void lblock(int *bsym, int *csym)
+ {
+     struct scope *lo = loop_scope, *co = cur_scope;
+@@ -7499,8 +8235,26 @@
+ 
+     } else if (t == TOK_WHILE) {
+         new_scope_s(&o);
+-        d = gind();
++        REG_VAR_LOOP(+1);
+         skip('(');
++#ifdef NB_VAR_REGS
++        if (loop_tokens()) {
++            /* The test is there two times, before the loop and at its end:
++               one jump in each round. */
++            TokenString *test = save_until(')');
++            LOOP_ENTRY();
++            a = loop_test(test, 1);
++            skip(')');
++            d = LOOP_START();
++            b = 0;
++            lblock(&a, &b);
++            gsym(b);
++            gsym_addr(loop_test(test, 0), d);
++            tok_str_free(test);
++        } else
++#endif
++        {
++        d = gind();
+         gexpr();
+         a = gvtst(1, 0);
+         skip(')');
+@@ -7508,7 +8262,9 @@
+         lblock(&a, &b);
+         gjmp_addr(d);
+         gsym_addr(b, d);
++        }
+         gsym(a);
++        REG_VAR_LOOP(-1);
+         prev_scope_s(&o);
+ 
+     } else if (t == '{') {
+@@ -7540,8 +8296,13 @@
+             tcc_debug_stabn(tcc_state, N_RBRAC, ind - func_ind);
+         if (local_scope)
+             next();
+-        else if (!nocode_wanted)
++        else if (!nocode_wanted) {
++#ifdef NB_VAR_REGS
++            if (call_level)
++                call_returns = 2; /* a return with no value */
++#endif
+             check_func_return();
++        }
+ 
+     } else if (t == TOK_RETURN) {
+         b = (func_vt.t & VT_BTYPE) != VT_VOID;
+@@ -7561,12 +8322,22 @@
+             b = 0;
+         }
+         leave_scope(root_scope);
++#ifdef NB_VAR_REGS
++        if (call_level) {
++            expanded_return(b);
++            b = 0;
++        }
++#endif
+         if (b)
+             gfunc_return(&func_vt);
+         skip(';');
+         /* jump unless last stmt in top-level block */
+         if (tok != '}' || local_scope != 1)
+             rsym = gjmp(rsym);
++#ifdef NB_VAR_REGS
++        else
++            call_last = 1;
++#endif
+         if (debug_modes)
+ 	    tcc_tcov_block_end (tcc_state, -1);
+         CODE_OFF();
+@@ -7603,7 +8374,40 @@
+             }
+         }
+         skip(';');
++        REG_VAR_LOOP(+1);
+         a = b = 0;
++#ifdef NB_VAR_REGS
++        if (loop_tokens()) {
++            TokenString *test = NULL, *step = NULL;
++            LOOP_ENTRY();
++            if (tok != ';') {
++                test = save_until(';');
++                a = loop_test(test, 1);
++            }
++            skip(';');
++            if (tok != ')')
++                step = save_until(')');
++            skip(')');
++            d = LOOP_START();
++            lblock(&a, &b);
++            gsym(b);
++            if (step) {
++                loop_step(step);
++                tok_str_free(step);
++            }
++            if (test) {
++                gsym_addr(loop_test(test, 0), d);
++                tok_str_free(test);
++            } else {
++                gjmp_addr(d);
++                CODE_OFF();
++            }
++            gsym(a);
++            REG_VAR_LOOP(-1);
++            prev_scope(&o, 0);
++            goto loop_end;
++        }
++#endif
+         c = d = gind();
+         if (tok != ';') {
+             gexpr();
+@@ -7623,10 +8427,15 @@
+         gjmp_addr(d);
+         gsym_addr(b, d);
+         gsym(a);
++        REG_VAR_LOOP(-1);
+         prev_scope(&o, 0);
++#ifdef NB_VAR_REGS
++    loop_end: ;
++#endif
+ 
+     } else if (t == TOK_DO) {
+         new_scope_s(&o);
++        REG_VAR_LOOP(+1);
+         a = b = 0;
+         d = gind();
+         lblock(&a, &b);
+@@ -7639,6 +8448,7 @@
+         skip(';');
+ 	gsym_addr(c, d);
+         gsym(a);
++        REG_VAR_LOOP(-1);
+         prev_scope_s(&o);
+ 
+     } else if (t == TOK_SWITCH) {
+@@ -7721,6 +8531,9 @@
+             if ((vtop->type.t & VT_BTYPE) != VT_PTR)
+                 expect("pointer");
+             ggoto();
++#ifdef NB_VAR_REGS
++            *func_flags |= BODY_BACK;
++#endif
+ 
+         } else if (tok >= TOK_UIDENT) {
+ 	    s = label_find(tok);
+@@ -7742,6 +8555,9 @@
+ 	    } else {
+ 		try_call_cleanup_goto(s->cleanupstate);
+ 		gjmp_addr(s->jind);
++#ifdef NB_VAR_REGS
++		*func_flags |= BODY_BACK;
++#endif
+ 	    }
+ 	    next();
+ 
+@@ -7821,6 +8637,7 @@
+ {
+     int braces = tok == '{';
+     int level = 0;
++    int pack = -1;
+     if (str)
+       *str = tok_str_alloc();
+ 
+@@ -7839,9 +8656,28 @@
+ 	     else
+ 	       break;
+ 	}
+-	if (str)
+-	  tok_str_add_tok(*str);
++	if (str) {
++	    if (pack != *tcc_state->pack_stack_ptr) {
++	        /* the parser reads the tokens later: keep #pragma pack */
++	        pack = *tcc_state->pack_stack_ptr;
++	        tok_str_add_pack(*str, pack);
++	    }
++	    tok_str_add_tok(*str);
++	}
++#ifdef NB_VAR_REGS
++	if (t == TOK_ASM1 || t == TOK_ASM2 || t == TOK_ASM3 || t == TOK_setjmp || t == TOK__setjmp
++            || t == TOK_sigsetjmp || t == TOK___sigsetjmp || t == TOK_getcontext)
++	    body_flags |= BODY_ASM | BODY_CALL;
++	if (t == TOK_STATIC || t == TOK_EXTERN || t == TOK_LABEL || t == TOK_alloca
++            || t == TOK_builtin_frame_address || t == TOK_builtin_return_address)
++	    body_flags |= BODY_CALL;
++	body_tokens++;
++#endif
+ 	next();
++#ifdef NB_VAR_REGS
++	if (t == TOK_GOTO && tok == '*')
++	    body_flags |= BODY_CALL;
++#endif
+ 	if (t == '{' || t == '(' || t == '[') {
+ 	    level++;
+ 	} else if (t == '}' || t == ')' || t == ']') {
+@@ -7904,8 +8740,17 @@
+     } else {
+         vpush_helper_func(TOK_memset);
+         vseti(VT_LOCAL, c);
++#ifdef NB_VAR_REGS
++        vtop->type = char_pointer_type;
++#endif
+         vpushi(0);
+         vpushs(size);
++#ifdef NB_VAR_REGS
++        if (gen_small_copy()) {
++            vpop();
++            return;
++        }
++#endif
+ #if defined TCC_TARGET_ARM && defined TCC_ARM_EABI
+         vswap();  /* using __aeabi_memset(void*, size_t, int) */
+ #endif
+@@ -8306,6 +9151,15 @@
+ 	}
+         vtop--;
+     } else {
++#ifdef NB_VAR_REGS
++        if (p->sym) {
++            gen_assign_cast(&dtype);
++            if (reg_var_constant(p->sym, 0)) {
++                vtop--;
++                return;
++            }
++        }
++#endif
+         vset(&dtype, VT_LOCAL|VT_LVAL, c);
+         vswap();
+         vstore();
+@@ -8577,7 +9431,7 @@
+     }
+ 
+     /* Always allocate static or global variables */
+-    if (v && (r & VT_VALMASK) == VT_CONST)
++    if (v && (r & VT_VALMASK) == VT_CONST && !COUNT_PASS)
+         nocode_wanted |= DATA_ONLY_WANTED;
+ 
+     flexible_array = NULL;
+@@ -8659,7 +9513,7 @@
+         align = 1;
+     }
+ 
+-    if (!v && NODATA_WANTED)
++    if ((!v || COUNT_PASS) && NODATA_WANTED && (r & VT_VALMASK) != VT_LOCAL)
+         size = 0, align = 1;
+ 
+     if ((r & VT_VALMASK) == VT_LOCAL) {
+@@ -8699,6 +9553,13 @@
+ 	    }
+ 
+             sym->a = ad->a;
++            reg_var_decl(sym, ad->cleanup_func != NULL);
++#ifdef NB_VAR_REGS
++            if (sym->reg_var && !(type->t & VT_ARRAY) && is_integer_btype(type->t & VT_BTYPE))
++                p.sym = sym;
++#endif
++            addr = sym->c;
++            p.local_offset = addr + size;
+         } else {
+             /* push local reference */
+             vset(type, r, addr);
+@@ -8761,7 +9622,8 @@
+                 patch_storage(sym, ad, NULL);
+             }
+             /* update symbol definition */
+-	    put_extern_sym(sym, sec, addr, size);
++	    if (!COUNT_PASS)
++		put_extern_sym(sym, sec, addr, size);
+         } else {
+             /* push global reference */
+             vpush_ref(type, sec, addr, size);
+@@ -8882,6 +9744,17 @@
+     s->c = c;
+     if (byref)
+         s->r = VT_LLOCAL | VT_LVAL; /* otherwise VT_LOCAL */
++#ifdef NB_VAR_REGS
++    reg_var_decl(s, 0);
++    if (s->c != c) {
++        SValue sv;
++        memset(&sv, 0, sizeof sv);
++        sv.type = s->type;
++        sv.r = VT_LOCAL | VT_LVAL;
++        sv.c.i = c;
++        load(s->c - REG_VAR_OFFSET, &sv);
++    }
++#endif
+     return s;
+ }
+ 
+@@ -8898,6 +9771,77 @@
+     }
+ }
+ 
++#ifdef NB_VAR_REGS
++/* The first pass over the body of the function 'sym': no code and no data. */
++static void count_reg_vars(Sym *sym)
++{
++    struct scope f = { 0 };
++    int warn_none = tcc_state->warn_none;
++
++    reg_var_pass = 1;
++    nb_calls = call_tokens = 0;
++    nb_reg_vars = reg_var_loop = reg_var_clock = 0;
++    tcc_state->warn_none = 1;
++    cur_scope = root_scope = &f;
++    nocode_wanted = 1;
++    func_ind = ind = cur_text_section->data_offset;
++    gen_back(ind); /* from the last function */
++    funcname = get_tok_str(sym->v, NULL);
++    func_vt = sym->type.ref->type;
++    func_var = sym->type.ref->f.func_type == FUNC_ELLIPSIS;
++    func_old = sym->type.ref->f.func_type == FUNC_OLD;
++    sym_push2(&local_stack, SYM_FIELD, 0, 0);
++    local_scope = 1;
++    sym_push_params(sym->type.ref);
++    local_scope = 0;
++    rsym = 0;
++    nb_temp_local_vars = 0;
++    gfunc_prolog(sym);
++    block(0);
++    sym_pop(&local_stack, NULL, 0);
++    label_pop(&global_label_stack, NULL, 0);
++    sym_pop(&all_cleanups, NULL, 0);
++    local_scope = 0;
++    check_vstack();
++    tcc_state->warn_none = warn_none;
++    assign_reg_vars();
++    count_vars = nb_reg_vars;
++    nb_reg_vars = nb_calls = call_tokens = 0;
++    reg_var_pass = 2;
++}
++
++/* The function 'sym' with the body 'str'. */
++static void gen_function_str(Sym *sym, TokenString *str, int flags)
++{
++    Sym *s;
++    int pack = *tcc_state->pack_stack_ptr, in_memory = flags & BODY_ASM;
++
++    func_flags = &flags;
++    loc_min = 0;
++
++    begin_macro(str, 0);
++    next();
++    for (s = sym->type.ref->next; s; s = s->next)
++        /* A pass frees the size of such a parameter (func_vla_arg()). */
++        if ((s->type.t & VT_BTYPE) == VT_PTR && (s->type.ref->type.t & VT_VLA))
++            in_memory = 1;
++    if (!in_memory && !debug_modes && !tcc_state->no_reg_vars) {
++        count_reg_vars(sym);
++        end_macros_in(str);
++        macro_ptr = str->str;
++        next();
++    }
++    gen_function(sym);
++    if (reg_var_pass && nb_reg_vars != count_vars)
++        passes_differ();
++    reg_var_pass = 0;
++    memset(func_var_regs, 0, sizeof func_var_regs);
++    end_macros_in(str);
++    end_macro();
++    *tcc_state->pack_stack_ptr = pack;
++}
++#endif
++
+ /* parse a function defined by symbol 'sym' and generate its code in
+    'cur_text_section' */
+ static void gen_function(Sym *sym)
+@@ -8908,6 +9852,9 @@
+     nocode_wanted = 0;
+ 
+     ind = cur_text_section->data_offset;
++#ifdef NB_VAR_REGS
++    gen_back(ind);
++#endif
+     if (sym->a.aligned) {
+ 	size_t newoff = section_add(cur_text_section, 0,
+ 				    1 << (sym->a.aligned - 1));
+@@ -8945,10 +9892,18 @@
+     tcc_debug_prolog_epilog(tcc_state, 0);
+     func_vla_arg(sym);
+     block(0);
++#ifdef NB_VAR_REGS
++    if (rsym)
++        rsym = gjmp_remove(rsym);
++#endif
+     gsym(rsym);
+     nocode_wanted = 0;
+     tcc_debug_end_scope(NULL, !func_var);
+     tcc_debug_prolog_epilog(tcc_state, 1);
++#ifdef NB_VAR_REGS
++    if (loc_min < loc)
++        loc = loc_min;
++#endif
+     gfunc_epilog();
+ 
+     /* end of function */
+@@ -8995,11 +9950,18 @@
+                    generate its code and convert it to a normal function */
+                 fn->sym = NULL;
+                 tccpp_putfile(fn->filename);
++#ifdef NB_VAR_REGS
++                cur_text_section = text_section;
++                fn->active = 1; /* a recursion is a call */
++                gen_function_str(sym, fn->func_str, fn->flags);
++                fn->active = 0;
++#else
+                 begin_macro(fn->func_str, 1);
+                 next();
+                 cur_text_section = text_section;
+                 gen_function(sym);
+                 end_macro();
++#endif
+ 
+                 inline_generated = 1;
+             }
+@@ -9014,8 +9976,12 @@
+     /* free tokens of unused inline functions */
+     for (i = 0; i < s->nb_inline_fns; ++i) {
+         struct InlineFunc *fn = s->inline_fns[i];
++#ifdef NB_VAR_REGS
++        tok_str_free(fn->func_str);
++#else
+         if (fn->sym)
+             tok_str_free(fn->func_str);
++#endif
+     }
+     dynarray_reset(&s->inline_fns, &s->nb_inline_fns);
+ }
+@@ -9199,7 +10165,17 @@
+                     fn->sym = sym;
+                     dynarray_add(&tcc_state->inline_fns,
+ 				 &tcc_state->nb_inline_fns, fn);
++#ifdef NB_VAR_REGS
++                    body_flags = body_tokens = 0;
+                     skip_or_save_block(&fn->func_str);
++                    fn->flags = body_flags;
++                    fn->tokens = body_tokens;
++                    fn->active = 0;
++                    if (!(body_flags & BODY_CALL) && type.ref->f.func_type == FUNC_NEW)
++                        sym->reg_var = -1 - tcc_state->nb_inline_fns;
++#else
++                    skip_or_save_block(&fn->func_str);
++#endif
+                 } else {
+                     /* compute text section */
+                     cur_text_section = text_section;
+@@ -9209,7 +10185,32 @@
+                             ad.section->sh_flags = text_section->sh_flags;
+                         //tcc_warning("attr.section %s %04x", cur_text_section->name,  cur_text_section->sh_flags);
+                     }
++#ifdef NB_VAR_REGS
++                    {
++                        TokenString *str;
++                        int flags;
++                        body_flags = body_tokens = 0;
++                        skip_or_save_block(&str);
++                        flags = body_flags;
++                        unget_tok(0);
++                        if ((sym->type.t & VT_STATIC) && !(flags & BODY_CALL) && body_tokens <= 100
++                            && type.ref->f.func_type == FUNC_NEW) {
++                            struct InlineFunc *fn = tcc_mallocz(sizeof *fn);
++                            fn->func_str = str;
++                            fn->tokens = body_tokens;
++                            fn->flags = flags;
++                            dynarray_add(&tcc_state->inline_fns, &tcc_state->nb_inline_fns, fn);
++                            gen_function_str(sym, str, flags);
++                            sym->reg_var = -1 - tcc_state->nb_inline_fns;
++                        } else {
++                            gen_function_str(sym, str, flags);
++                            tok_str_free(str);
++                        }
++                        next();
++                    }
++#else
+                     gen_function(sym);
++#endif
+                 }
+                 break;
+             } else {

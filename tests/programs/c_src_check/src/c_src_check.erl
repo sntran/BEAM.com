@@ -30,7 +30,9 @@ main(_) ->
                                {4, "functions", 411237539},
                                {5, "builtin functions", 2273979450},
                                {6, "thread-local data", 384914735},
-                               {7, "copies", 2945444918}]],
+                               {7, "copies", 2945444918},
+                               {8, "loops and small functions", 2874820489},
+                               {9, "divisions and rotations", 1857356395}]],
     %% -1443109011459 and 18446744073709551615 need 64 bits.
     check("a long of 64 bits", {8370998365875931619, -1443109011459, 18446744073709551615}
           =:= long_nif:run(16#7000000001, 18446744073709551614)),

@@ -251,25 +251,31 @@ defmodule BeamComCcMakeTest do
           "-idirafter inc -O3 -g3 -fPIC -fvisibility=hidden -march=native -Wall -Wextra " <>
           "-Wl,--gc-sections -Wl,-O1 -static-libgcc -undefined dynamic_lookup -arch x86_64"
 
-      ctx.write.(%{
-        "pkg/Makefile" =>
-          "priv/x.so: x.c\n\tmkdir -p priv\n\t$(CC) #{options} -shared -o $@ $<\n",
-        "pkg/x.c" => "#include \"x.h\"\nint x = X;",
-        "pkg/inc/x.h" => "#define X 1\n"
-      })
+      build = fn options, arch ->
+        ctx.write.(%{
+          "pkg/Makefile" =>
+            "priv/x.so: x.c\n\tmkdir -p priv\n\t$(CC) #{options} -shared -o $@ $<\n",
+          "pkg/x.c" => """
+          #include "x.h"
+          int x = X;
+          int sum(int n) { int i, s = 0; for (i = 0; i < n; i++) s += i * i; return s; }
+          """,
+          "pkg/inc/x.h" => "#define X 1\n"
+        })
 
-      for arch <- [~c"x86_64", ~c"aarch64", ~c"wasm32"] do
         File.rm_rf!(ctx.tree)
+        ctx.build.(%{}, arch)
+      end
 
-        case ctx.build.(%{}, arch) do
-          {:ok, [{~c"x", _}], :none} ->
-            :ok
+      for arch <- [~c"x86_64", ~c"aarch64"] do
+        assert {:ok, [{~c"x", library}], :none} = build.(options, arch)
+        # With -g, TinyCC keeps each variable in memory: slower code.
+        assert {:ok, [{~c"x", library}], :none} == build.("-Iinc", arch)
+      end
 
-          # A library for the edge must be a NIF.
-          {:error, text} ->
-            assert arch == ~c"wasm32"
-            assert text =~ "error: undefined symbol: "
-        end
+      # A library for the edge must be a NIF.
+      with {:error, text} <- build.(options, ~c"wasm32") do
+        assert text =~ "error: undefined symbol: "
       end
     end
 

@@ -1,0 +1,617 @@
+arm64: variables in x19 to x26, and better instructions
+
+The generator for 0006-variables-in-registers.patch. An operation takes
+its operands from the registers of the variables, and writes into the
+register of its variable. An address with a base, an index, a shift and an
+extension is a part of a load or a store. A comparison and a jump use the
+flags, with one conditional jump. x18, x27 and x28 have no variables:
+macOS and cosmopolitan use two of them. For Windows (TCC_TARGET_PE),
+nothing changes.
+
+--- a/arm64-gen.c
++++ b/arm64-gen.c
+@@ -12,7 +12,14 @@
+ #ifdef TARGET_DEFS_ONLY
+ 
+ // Number of registers available to allocator:
++#ifndef TCC_TARGET_PE
++// The registers for local variables, x19-x26: a call keeps them.
++#define NB_VAR_REGS 8
++#define NB_REGS 36 // x0-x18, x30, v0-v7, x19-x26
++#else
+ #define NB_REGS 28 // x0-x18, x30, v0-v7
++#endif
++#define TREG_V(x) (x + 28) // x = 0..7
+ 
+ #define TREG_R(x) (x) // x = 0..18
+ #define TREG_R30  19
+@@ -89,7 +96,14 @@
+   RC_FLOAT | RC_F(5),
+   RC_FLOAT | RC_F(6),
+   RC_FLOAT | RC_F(7)
++  /* x19-x26 are in no class */
++};
++
++#ifdef NB_VAR_REGS
++ST_DATA const int var_regs[NB_VAR_REGS] = {
++  TREG_V(0), TREG_V(1), TREG_V(2), TREG_V(3), TREG_V(4), TREG_V(5), TREG_V(6), TREG_V(7)
+ };
++#endif
+ 
+ #if defined(CONFIG_TCC_BCHECK)
+ static addr_t func_bound_offset;
+@@ -97,10 +111,14 @@
+ ST_DATA int func_bound_add_epilog;
+ #endif
+ 
+-#define IS_FREG(x) ((x) >= TREG_F(0))
++#define IS_FREG(x) ((x) >= TREG_F(0) && (x) <= TREG_F(7))
+ 
+ static uint32_t intr(int r)
+ {
++    if (r >= TREG_V(0)) {
++        assert(r <= TREG_V(7));
++        return r - TREG_V(0) + 19;
++    }
+     assert(TREG_R(0) <= r && r <= TREG_R30);
+     return r < TREG_R30 ? r : 30;
+ }
+@@ -123,6 +141,52 @@
+     ind = ind1;
+ }
+ 
++#ifdef NB_VAR_REGS
++/* The last instructions, when they can be a part of the next one.  They are
++   valid for 'end' == ind, and when no jump comes here (label_ind). */
++
++/* an instruction with the result in r */
++static struct { int end, r; } last_rd;
++/* a comparison, and cset r at 'start' */
++static struct { int start, end, r; } last_cmp;
++/* sxtw r, src */
++static struct { int start, end, r, src; } last_sxtw;
++/* lsl r, src, #k: from 'start' on, and with sxtw */
++static struct { int start, end, r, src, k, sxtw; } last_shl;
++/* add r, base, index, (lsl | sxtw) #k */
++static struct { int start, end, r, base, index, k, sxtw; } last_lea;
++/* the parameter at c(x29), which is in r too */
++static struct { int end, r, c; } last_param;
++#define IS_LAST(x) (last_ ## x.end == ind && label_ind != ind && !nocode_wanted)
++#define LAST_END (nocode_wanted ? -1 : ind)
++
++/* Takes the instructions from 'to' on back.  The code grows again, so no
++   'end' after this place can stay. */
++ST_FUNC void gen_back(int to)
++{
++#define CLEAR_LAST(x) (last_ ## x.end > to ? last_ ## x.end = -1 : 0)
++    CLEAR_LAST(rd), CLEAR_LAST(cmp), CLEAR_LAST(sxtw), CLEAR_LAST(shl), CLEAR_LAST(lea);
++    CLEAR_LAST(param);
++    ind = to;
++}
++
++/* The address svr of a load or a store of 1 << sz bytes in the instruction
++   'op' with a register for the offset, or 0. */
++static int arm64_index(uint32_t op, int sz, int svr)
++{
++    if (!IS_LAST(lea) || (svr & VT_VALMASK) != last_lea.r || count_reg(last_lea.r) > 1
++        || (last_lea.k && last_lea.k != sz))
++        return 0;
++    gen_back(last_lea.start);
++    o(op | last_lea.base << 5 | last_lea.index << 16 | (last_lea.sxtw ? 6 : 3) << 13
++      | !!last_lea.k << 12);
++    return 1;
++}
++
++/* add x(r), x(a), #off */
++static int arm64_gen_opic(int op, uint32_t l, int rev, uint64_t val, uint32_t x, uint32_t a);
++#endif
++
+ static int arm64_encode_bimm64(uint64_t x)
+ {
+     int neg = x & 1;
+@@ -241,6 +305,27 @@
+ }
+ 
+ // Patch all branches in list pointed to by t to branch to a:
++#ifdef NB_VAR_REGS
++/* gjmp_cond() made "b.cond .+8; b ptr+d" (or cbz, cbnz): one jump with the
++   opposite condition and a nop do the same, when d is in the range. */
++static int arm64_cond_jump(unsigned char *ptr, int d)
++{
++    uint32_t c = read32le(ptr - 4);
++
++    if (d + 4 < -0xffff0 || d + 4 > 0xffff0)
++        return 0;
++    if ((c & 0xfffffff0) == 0x54000040) // b.cond .+8
++        c ^= 1;
++    else if ((c & 0x7effffe0) == 0x34000040) // cbz/cbnz .+8
++        c ^= 1 << 24;
++    else
++        return 0;
++    write32le(ptr - 4, (c & ~0xffffe0) | ((d + 4) >> 2 & 0x7ffff) << 5);
++    write32le(ptr, ARM64_NOP);
++    return 1;
++}
++#endif
++
+ ST_FUNC void gsym_addr(int t_, int a_)
+ {
+     uint32_t t = t_;
+@@ -250,6 +335,12 @@
+         uint32_t next = read32le(ptr);
+         if (a - t + 0x8000000 >= 0x10000000)
+             tcc_error("branch out of range");
++#ifdef NB_VAR_REGS
++        if (arm64_cond_jump(ptr, a - t)) {
++            t = next;
++            continue;
++        }
++#endif
+         write32le(ptr, (a - t == 4 ? ARM64_NOP :
+                         ARM64_B | ((a - t) >> 2 & 0x3ffffff)));
+         t = next;
+@@ -538,6 +629,32 @@
+     int sb = !(svtt & VT_UNSIGNED);
+     int sz = arm64_type_size(svtt);
+ 
++#ifdef NB_VAR_REGS
++    if (IS_REG_VAR(sv)) {
++        uint32_t v = intr(REG_VAR(sv));
++        if (sz >= 2)
++            o(ARM64_MOV_REG | (uint32_t)(sz > 2) << 31 | intr(r) | v << 16); // mov
++        else
++            o(0x13001c00 | sz << 13 | (uint32_t)!sb << 30 | intr(r) | v << 5); // [su]xt[bh]
++        return;
++    }
++    if (IS_LAST(param) && svr == (VT_LOCAL | VT_LVAL) && (int)svcoff == last_param.c
++        && IS_VAR_REG(r)) {
++        // the parameter from its register; a use of the variable extends it
++        o(ARM64_MOV_REG | ARM64_SF(1) | intr(r) | (uint32_t)last_param.r << 16);
++        return;
++    }
++    if (IS_VAR_REG(svr) && svr < VT_CONST && svcoff) {
++        arm64_gen_opic('+', 1, 0, svcoff, intr(r), intr(svr));
++        return;
++    }
++    if (svrv < VT_CONST && (svr & VT_LVAL)
++        && arm64_index(IS_FREG(r) ? 0x3c600800 | fltr(r) | (sz & 4) << 21 | (uint32_t)(sz & 3) << 30
++                                  : 0x38600800 | intr(r) | (uint32_t)sz << 30
++                                    | (sb && sz < 2) << 23, sz, svr))
++        return;
++#endif
++
+     if (svr == (VT_LOCAL | VT_LVAL)) {
+         if (IS_FREG(r))
+             arm64_ldrv(sz, fltr(r), 29, svcoff);
+@@ -557,9 +674,9 @@
+ 
+     if (svrv < VT_CONST && (svr & VT_LVAL)) {
+         if (IS_FREG(r))
+-            arm64_ldrv(sz, fltr(r), intr(svrv), 0);
++            arm64_ldrv(sz, fltr(r), intr(svrv), IS_VAR_REG(svr) ? svcoff : 0);
+         else
+-            arm64_ldrx(sb, sz, intr(r), intr(svrv), 0);
++            arm64_ldrx(sb, sz, intr(r), intr(svrv), IS_VAR_REG(svr) ? svcoff : 0);
+         return;
+     }
+ 
+@@ -643,6 +760,26 @@
+     uint64_t svcoff = (int32_t)sv->c.i;
+     int sz = arm64_type_size(svtt);
+ 
++#ifdef NB_VAR_REGS
++    if (IS_REG_VAR(sv)) {
++        uint32_t v = intr(REG_VAR(sv));
++        if (IS_LAST(rd) && last_rd.r == r && count_reg(r) <= 1) {
++            // the last instruction writes into the register of the variable
++            unsigned char *p = cur_text_section->data + ind - 4;
++            write32le(p, (read32le(p) & ~31u) | v);
++            last_rd.end = -1;
++            return;
++        }
++        // load() makes 32 bits of the lower bits again
++        o(ARM64_MOV_REG | (uint32_t)(sz > 2) << 31 | v | intr(r) << 16);
++        return;
++    }
++    if (svrv < VT_CONST && (svr & VT_LVAL)
++        && arm64_index(IS_FREG(r) ? 0x3c200800 | fltr(r) | (sz & 4) << 21 | (uint32_t)(sz & 3) << 30
++                                  : 0x38200800 | intr(r) | (uint32_t)sz << 30, sz, svr))
++        return;
++#endif
++
+     if (svr == (VT_LOCAL | VT_LVAL)) {
+         if (IS_FREG(r))
+             arm64_strv(sz, fltr(r), 29, svcoff);
+@@ -662,9 +799,9 @@
+ 
+     if (svrv < VT_CONST && (svr & VT_LVAL)) {
+         if (IS_FREG(r))
+-            arm64_strv(sz, fltr(r), intr(svrv), 0);
++            arm64_strv(sz, fltr(r), intr(svrv), IS_VAR_REG(svr) ? svcoff : 0);
+         else
+-            arm64_strx(sz, intr(r), intr(svrv), 0);
++            arm64_strx(sz, intr(r), intr(svrv), IS_VAR_REG(svr) ? svcoff : 0);
+         return;
+     }
+ 
+@@ -1328,12 +1465,32 @@
+     arm64_func_va_list_gr_offs = -64;
+     arm64_func_va_list_vr_offs = -128;
+ 
++    arm64_func_sub_sp_offset = ind;
++    /* In gfunc_epilog these will be replaced with stack setup code. */
++    for (i = 0; i < ARM64_FUNC_STACK_SETUP_SLOTS; ++i)
++        o(ARM64_NOP); // nop
++    loc = 0;
++#ifdef NB_VAR_REGS
++    func_var_regs_loc = loc;
++    for (i = 0; i < NB_VAR_REGS; i++)
++        if (func_var_regs[i])
++            arm64_strx(3, intr(var_regs[i]), 29, loc -= 8);
++    func_var_regs_ind = ind;
++#endif
++
+     for (i = 1, sym = func_type->ref->next; sym; i++, sym = sym->next) {
+         int off = (a[i] < 16 ? 160 + a[i] / 2 * 8 :
+                    a[i] < 32 ? 16 + (a[i] - 16) / 2 * 16 :
+                    224 + ((a[i] - 32) >> 1 << 1));
+ 
++#ifdef NB_VAR_REGS
++        last_param.end = a[i] < 16 && !(a[i] & 1) ? LAST_END : -1;
++        last_param.r = a[i] / 2, last_param.c = off;
++#endif
+         gfunc_set_param(sym, off, a[i] & 1);
++#ifdef NB_VAR_REGS
++        last_param.end = -1;
++#endif
+ 
+         if (a[i] < 16) {
+             int align, size = type_size(&sym->type, &align);
+@@ -1351,9 +1508,9 @@
+             uint32_t j, sz, k = arm64_hfa(&sym->type, &sz);
+             if (k > 0 && sz < 16)
+                 for (j = 0; j < k; j++) {
+-                    o(0x3d0003e0 | -(sz & 8) << 27 | (sz & 4) << 29 |
++                    o(0x3d0003a0 | -(sz & 8) << 27 | (sz & 4) << 29 |
+                       ((a[i] - 16) / 2 + j) | (off / sz + j) << 10);
+-                    // str ([sdq])(j),[sp,#(j * sz)]
++                    // str ([sdq])(j),[x29,#(j * sz)]
+                 }
+         }
+     }
+@@ -1361,11 +1518,6 @@
+     tcc_free(a);
+     tcc_free(t);
+ 
+-    arm64_func_sub_sp_offset = ind;
+-    /* In gfunc_epilog these will be replaced with stack setup code. */
+-    for (i = 0; i < ARM64_FUNC_STACK_SETUP_SLOTS; ++i)
+-        o(ARM64_NOP); // nop
+-    loc = 0;
+ #ifdef CONFIG_TCC_BCHECK
+     if (tcc_state->do_bounds_check)
+         gen_bounds_prolog();
+@@ -1514,7 +1666,8 @@
+ #if !defined(TCC_TARGET_MACHO)
+         b2 = ind; o(ARM64_B); // b lab2
+         // lab1:
+-        write32le(cur_text_section->data + b1, 0x5400000d | (ind - b1) << 3);
++        if (!nocode_wanted)
++            write32le(cur_text_section->data + b1, 0x5400000d | (ind - b1) << 3);
+         o(0xb9001c00 | r1 | r0 << 5); // str w(r1),[x(r0),#28] // __vr_offs
+         o(0xf9400800 | r1 | r0 << 5); // ldr x(r1),[x(r0),#16] // __vr_top
+         if (hfa == 1 || fsize == 16)
+@@ -1534,7 +1687,8 @@
+               (uint32_t)(hfa != 3) << 21); // st(hfa) {v28.(s|d),...}[0],[x(r1)]
+         }
+         // lab2:
+-        write32le(cur_text_section->data + b2, ARM64_B | ((ind - b2) >> 2));
++        if (!nocode_wanted)
++            write32le(cur_text_section->data + b2, ARM64_B | ((ind - b2) >> 2));
+ #endif
+     }
+ #endif /* not pe */
+@@ -1600,6 +1754,14 @@
+         gen_bounds_epilog();
+ #endif
+ 
++#ifdef NB_VAR_REGS
++    {
++        int i, c = func_var_regs_loc;
++        for (i = 0; i < NB_VAR_REGS; i++)
++            if (func_var_regs[i])
++                arm64_ldrx(0, 3, intr(var_regs[i]), 29, c -= 8);
++    }
++#endif
+     if (loc) {
+         // Insert instructions to subtract size of stack frame from SP.
+         int i;
+@@ -1642,6 +1804,20 @@
+     return r;
+ }
+ 
++#ifdef NB_VAR_REGS
++/* The jumps 't' go to this place: the last one is not necessary when it is the
++   last instruction. */
++ST_FUNC int gjmp_remove(int t)
++{
++    /* the jump itself sets CODE_OFF_BIT */
++    if ((nocode_wanted & ~0x20000000) == 0 && t == ind - 4 && label_ind != ind) {
++        t = read32le(cur_text_section->data + t);
++        gen_back(ind - 4);
++    }
++    return t;
++}
++#endif
++
+ // Generate branch to known address:
+ ST_FUNC void gjmp_addr(int a)
+ {
+@@ -1714,7 +1890,17 @@
+     }
+     else {
+         uint32_t ll = (bt == VT_PTR || bt == VT_LLONG);
+-        uint32_t a = intr(gv(RC_INT));
++        uint32_t a;
++#ifdef NB_VAR_REGS
++        if (IS_LAST(cmp) && vtop->r == last_cmp.r) {
++            // the flags of the comparison, and no cset
++            uint32_t c = read32le(cur_text_section->data + last_cmp.start) >> 12 & 15;
++            gen_back(last_cmp.start);
++            o(0x54000040 | (c ^ inv)); // b.cond .+8
++            return gjmp(t);
++        }
++#endif
++        a = intr(gv(RC_INT));
+         o(0x34000040 | a | !!inv << 24 | ll << 31); // cbz/cbnz wA,.+8
+     }
+     return gjmp(t);
+@@ -1788,6 +1974,12 @@
+         return 1;
+     }
+ 
++#ifdef NB_VAR_REGS
++    case TOK_ROTR:
++        o(0x13800000 | l << 31 | l << 22 | x | a << 5 | a << 16 | (uint32_t)val << 10); // ror
++        return 1;
++#endif
++
+     case TOK_SAR:
+     case TOK_SHL:
+     case TOK_SHR: {
+@@ -1813,9 +2005,113 @@
+     return 0;
+ }
+ 
++#ifdef NB_VAR_REGS
++/* sv is in the register of a variable, for an operation with 64 bits (l) or
++   with 32 bits: this register, or -1. */
++static int arm64_var(SValue *sv, int l)
++{
++    int bt = sv->type.t & VT_BTYPE;
++    int ll = bt == VT_PTR || bt == VT_LLONG || bt == VT_FUNC;
++
++    if (!IS_REG_VAR(sv) || (l ? !ll : bt != VT_INT))
++        return -1;
++    return intr(REG_VAR(sv));
++}
++
++/* vtop[-1] + vtop, 64 bits: an address with an index, which can have a shift
++   and an extension. */
++static int arm64_gen_lea(void)
++{
++    int i = vtop->r, r, k = 0, sxtw = 0, start = ind, index, base = arm64_var(vtop - 1, 1);
++
++    if (base < 0) {
++        r = vtop[-1].r;
++        if (r >= VT_CONST || IS_VAR_REG(r))
++            return 0;
++        base = intr(r);
++    }
++    index = arm64_var(vtop, 1);
++    if (index < 0) {
++        if (i >= VT_CONST || !(reg_classes[i] & RC_INT) || count_reg(i) > 1)
++            return 0;
++        index = intr(i);
++        if (IS_LAST(shl) && last_shl.r == i) {
++            start = last_shl.start, k = last_shl.k;
++            sxtw = last_shl.sxtw, index = last_shl.src;
++        } else if (IS_LAST(sxtw) && last_sxtw.r == i) {
++            start = last_sxtw.start, sxtw = 1, index = last_sxtw.src;
++        }
++        gen_back(start);
++    }
++    vtop -= 2;
++    r = get_reg(RC_INT);
++    vtop++;
++    vtop->r = r;
++    vtop->sym = NULL;
++    start = ind; /* get_reg() can save a register */
++    o((sxtw ? 0x8b20c000 | k << 10 : 0x8b000000 | k << 10)
++      | intr(r) | base << 5 | index << 16); // add
++    last_lea.start = start, last_lea.end = LAST_END, last_lea.r = r, last_lea.k = k;
++    last_lea.base = base, last_lea.index = index, last_lea.sxtw = sxtw;
++    last_rd.r = r, last_rd.end = LAST_END;
++    return 1;
++}
++
++/* A comparison of vtop[-1] with the constant vtop. */
++static int arm64_gen_cmp(int op, uint32_t l)
++{
++    static const unsigned char cond[] = { /* the opposite condition, from TOK_ULT on */
++        2, 3, 1, 0, 8, 9, 0, 0, 0, 0, 10, 11, 12, 13 };
++    uint64_t val;
++    uint32_t neg = 0;
++    int a, r;
++
++    if (op < TOK_ULT || op > TOK_GT || !arm64_iconst(&val, vtop))
++        return 0;
++    if (!l)
++        val = (int32_t)val;
++    if (!val && (op == TOK_NE || op == TOK_EQ) && IS_LAST(cmp) && vtop[-1].r == last_cmp.r
++        && count_reg(last_cmp.r) == 1) {
++        // (a < b) != 0
++        if (op == TOK_EQ) {
++            unsigned char *p = cur_text_section->data + last_cmp.start;
++            write32le(p, read32le(p) ^ 1 << 12);
++        }
++        vtop--;
++        return 1;
++    }
++    if (val >> 63)
++        neg = 1, val = -val;
++    if (val >> 12)
++        return 0;
++    vtop--;
++    a = arm64_var(vtop, l);
++    if (a < 0)
++        a = intr(gv(RC_INT));
++    vtop--;
++    r = get_reg(RC_INT);
++    vtop++;
++    vtop->r = r;
++    vtop->sym = NULL;
++    o((neg ? 0x3100001f : 0x7100001f) | l << 31 | a << 5 | (uint32_t)val << 10); // cmp/cmn
++    last_cmp.start = ind, last_cmp.r = r;
++    o(0x1a9f07e0 | (uint32_t)cond[op - TOK_ULT] << 12 | intr(r)); // cset
++    last_cmp.end = last_rd.end = LAST_END, last_rd.r = r;
++    return 1;
++}
++#else
++#define arm64_var(sv, l) -1
++#endif
++
+ static void arm64_gen_opil(int op, uint32_t l)
+ {
+     uint32_t x, a, b;
++    int va, vb;
++
++#ifdef NB_VAR_REGS
++    if (arm64_gen_cmp(op, l) || (op == '+' && l && arm64_gen_lea()))
++        return;
++#endif
+ 
+     // Special treatment for operations with a constant operand:
+     {
+@@ -1827,12 +2123,31 @@
+             rev = 0;
+         }
+         if (arm64_iconst(&val, &vtop[-1])) {
+-            gv(RC_INT);
+-            a = intr(vtop[0].r);
++#ifdef NB_VAR_REGS
++            int start = ind, sxtw = 0, src;
++#endif
++            va = arm64_var(&vtop[0], l);
++            a = va < 0 ? intr(gv(RC_INT)) : va;
++#ifdef NB_VAR_REGS
++            src = a;
++            if (IS_LAST(sxtw) && last_sxtw.r == vtop[0].r && count_reg(vtop[0].r) == 1)
++                start = last_sxtw.start, sxtw = 1, src = last_sxtw.src;
++#endif
+             --vtop;
+             x = get_reg(RC_INT);
+             ++vtop;
++#ifdef NB_VAR_REGS
++            if (!sxtw)
++                start = ind;
++#endif
+             if (arm64_gen_opic(op, l, rev, val, intr(x), a)) {
++#ifdef NB_VAR_REGS
++                last_rd.r = x, last_rd.end = LAST_END;
++                if (op == TOK_SHL && l && val >= 1 && val <= 4 && !rev) {
++                    last_shl.start = start, last_shl.end = LAST_END, last_shl.r = x;
++                    last_shl.src = src, last_shl.k = val, last_shl.sxtw = sxtw;
++                }
++#endif
+                 vtop[0].r = x;
+                 vswap();
+                 --vtop;
+@@ -1843,10 +2158,20 @@
+             vswap();
+     }
+ 
+-    gv2(RC_INT, RC_INT);
+-    assert(vtop[-1].r < VT_CONST && vtop[0].r < VT_CONST);
+-    a = intr(vtop[-1].r);
+-    b = intr(vtop[0].r);
++    va = arm64_var(&vtop[-1], l);
++    vb = arm64_var(&vtop[0], l);
++    if (va < 0 && vb < 0) {
++        gv2(RC_INT, RC_INT);
++        assert(vtop[-1].r < VT_CONST && vtop[0].r < VT_CONST);
++    } else if (va < 0) {
++        vswap();
++        gv(RC_INT);
++        vswap();
++    } else if (vb < 0) {
++        gv(RC_INT);
++    }
++    a = va < 0 ? intr(vtop[-1].r) : va;
++    b = vb < 0 ? intr(vtop[0].r) : vb;
+     vtop -= 2;
+     x = get_reg(RC_INT);
+     ++vtop;
+@@ -1943,6 +2268,11 @@
+     default:
+         assert(0);
+     }
++#ifdef NB_VAR_REGS
++    last_rd.r = vtop->r, last_rd.end = LAST_END;
++    if (op >= TOK_ULT && op <= TOK_GT)
++        last_cmp.start = ind - 4, last_cmp.end = LAST_END, last_cmp.r = vtop->r;
++#endif
+ }
+ 
+ ST_FUNC void gen_opi(int op)
+@@ -2079,8 +2409,30 @@
+ // Generate sign extension from 32 to 64 bits:
+ ST_FUNC void gen_cvt_sxtw(void)
+ {
++#ifdef NB_VAR_REGS
++    int d, src = arm64_var(vtop, 0);
++
++    if (src < 0) {
++        src = intr(d = gv(RC_INT));
++    } else {
++        vtop->r = d = get_reg(RC_INT);
++        vtop->sym = NULL;
++    }
++    last_sxtw.start = ind;
++    o(0x93407c00 | intr(d) | src << 5); // sxtw x(d),w(src)
++    last_sxtw.end = LAST_END, last_sxtw.r = d, last_sxtw.src = src;
++    last_rd.end = LAST_END, last_rd.r = d;
++}
++
++/* The lower 32 bits of a value of 64 bits. */
++ST_FUNC void gen_cvt_trunc(void)
++{
++    uint32_t r = intr(gv(RC_INT));
++    o(ARM64_MOV_REG | r | r << 16); // mov w(r),w(r)
++#else
+     uint32_t r = intr(gv(RC_INT));
+     o(0x93407c00 | r | r << 5); // sxtw x(r),w(r)
++#endif
+ }
+ 
+ /* char/short to int conversion */
+@@ -2232,7 +2584,8 @@
+     lab1 = ind;
+     o(0xd50b7b20 | p); // dc cvau,x(p)
+     o(0x8b000000 | p | p << 5 | dsz << 16); // add x(p),x(p),x(dsz)
+-    write32le(cur_text_section->data + b1, ARM64_B | ((ind - b1) >> 2));
++    if (!nocode_wanted)
++        write32le(cur_text_section->data + b1, ARM64_B | ((ind - b1) >> 2));
+     o(0xeb00001f | p << 5 | end << 16); // cmp x(p),x(end)
+     o(0x54ffffa3 | ((lab1 - ind) << 3 & 0xffffe0)); // b.cc lab1
+     o(0xd5033b9f); // dsb ish
+@@ -2242,7 +2595,8 @@
+     lab1 = ind;
+     o(0xd50b7520 | p); // ic ivau,x(p)
+     o(0x8b000000 | p | p << 5 | isz << 16); // add x(p),x(p),x(isz)
+-    write32le(cur_text_section->data + b1, ARM64_B | ((ind - b1) >> 2));
++    if (!nocode_wanted)
++        write32le(cur_text_section->data + b1, ARM64_B | ((ind - b1) >> 2));
+     o(0xeb00001f | p << 5 | end << 16); // cmp x(p),x(end)
+     o(0x54ffffa3 | ((lab1 - ind) << 3 & 0xffffe0)); // b.cc lab1
+     o(0xd5033b9f); // dsb ish

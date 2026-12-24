@@ -380,10 +380,118 @@ static void copies(void)
     out(s->d.c + s->d.in.s + s->d.in.x[1] + s->last + (s[-1].last == s[0].last));
 }
 
+/* TinyCC keeps local variables in registers, puts the code of a small
+ * static function in place of its call, and tests a loop at its end. */
+static int steps;
+static int fewer(int n) { static int k; return k < n ? ++k : (k = 0); }
+static int maybe(int x) { if (x) return steps += x; return -1; }
+static int64_t down(int64_t n) { return n < 3 ? n + 1 : down(n - 2) * 3 + n; }
+static int in_place(int v, int *p, const char *s) { { extern int steps_at(int); v += steps_at(v); } return v + *p + s[1]; }
+int steps_at(int v) { return v * 100; }
+static u8 low(int v) { return v; }
+static int sizes(int n) { int a[n], i, s = 0; for (i = 0; i < n; i++) a[i] = i * n; for (i = 0; i < n; i++) s += a[i]; return s; }
+static int fill(const int *q, int n)
+{
+    int a[6], i, s = 0;
+    for (i = 0; i < 6; i++) a[i] = q[0] * i + n;
+    for (i = 0; i < 6; i++) s += a[i];
+    return s;
+}
+static u16 part(u16 a, u16 b) { return b == 0 ? a : a / b; }
+static int parts(const u16 *q)
+{
+    int i, s = 0;
+    for (i = 0; i < 4; i++) s = s * 7 + part(q[i + 1], steps_at(i) & 0x1ff);
+    return s;
+}
+static int many(int a, int64_t b, u8 c, s8 d, u16 e, int f, int64_t g, int h, int i, int64_t j)
+{
+    int k, s = 0;
+    for (k = 0; k < 5; k++) a += k, b -= a, c++, d--, e ^= c, f <<= 1, g = g * 3 + b, h -= f, i ^= h, j += i, s += (int)(j ^ g);
+    return s + a + (int)b + c + d + e + f + h + i;
+}
+/* A block in the test of a loop: its labels and its static data are there
+ * one time. wcc does not know a label in an expression. */
+#ifdef __wasm__
+#define NEXT ({ int r; while (!(r = fewer(5)) && s < 3) s++; r; })
+#define STEP ({ if (i != 2) s += i; i++; })
+#else
+#define NEXT ({ int r; again: r = fewer(5); if (!r && s < 3) { s++; goto again; } r; })
+#define STEP ({ if (i == 2) goto on; s += i; on: i++; })
+#endif
+static void loops(void)
+{
+    const uint64_t mask = 0xffffffff;
+    int i, j, s = 0, seven = 7, *p = NULL, n = 2;
+    int64_t t = -5, u = 0;
+    u16 w = 65530;
+    s8 c = 120;
+
+    while (NEXT)
+        s += 10;
+    out(s);
+    for (i = 0; ({ static int k; k = i ? k + 1 : 1; s += k; i < 4; }); STEP)
+        s++;
+    out(s);
+    for (i = 0, j = 10; i < j; i++, j--)
+        if (i == 3) continue; else s += i * j;
+    do s ^= i; while (i-- > 0 && s != 77);
+    out(s), out(maybe(0)), out(maybe(3)), maybe(seven), out(steps), steps = 0;
+    out((int)down(20)), out(low(300 + s)), out(in_place(s, &seven, "xyz"));
+    out(parts((const u16[]){1, 20000, 30000, 40000, 50000}));
+    for (i = 0; i < 300; i++)
+        s += sizes(i % 9 + 1);
+    out(s), out(many(1, 2, 250, -126, 5, 6, 7, 8, 9, 10));
+    /* A pointer to a variable of an earlier round. */
+back:
+    s += fill(&n, seven);
+    if (p)
+        s += *p * 1000;
+    int z = 5 + seven;
+    p = &z;
+    if (seven++ < 10)
+        goto back;
+    out(s);
+    for (i = 0; i < 9; i++)
+        w += 3, c = (s8)(c + 1), t += w * c, u ^= t, u = (u & (int64_t)mask) + (t >> 3);
+    out(w), out(c), out((int)t), out((int)u), out((int)(u >> 32));
+    out((int)((uint64_t)t & mask)), out((s < seven) != 0), out(!(s < seven) + (w > 5 && c < 0));
+}
+
+/* A division by a constant is a multiplication, and a rotation is one
+ * instruction. */
+#define DIVIDE(type, n) out((int)((type)v / (n))), out((int)((type)v % (n)));
+#define DIVIDE4(n) DIVIDE(int, n) DIVIDE(uint32_t, n) DIVIDE(int64_t, n) DIVIDE(uint64_t, n)
+static uint64_t turn(uint64_t x, unsigned n) { return (x >> n) | (x << (64 - n)); }
+static uint32_t turn3(uint32_t x) { return (x << 3) ^ (x >> 29); }
+static uint32_t no_turn(uint32_t x) { return (x << 3) + (x >> 28); }
+static int sign_turn(int x) { return (int)((uint32_t)x << 5) | x >> 27; }
+static void divisions(void)
+{
+    static const int64_t edge[] = {0, 1, -1, 2, 99, -100, INT_MAX, INT_MIN, UINT_MAX, INT64_MAX, INT64_MIN + 1};
+    uint64_t seed = 88172645463325252u;
+    unsigned i;
+    int64_t v;
+    volatile uint32_t shared = 0x80000001u;
+    volatile double x = 0.0010995563195895365, y = -9.95599819498276e-10;
+
+    for (i = 0; i < 200; i++) {
+        seed = turn(seed, 13) * 6364136223846793005u + i;
+        v = i < sizeof(edge) / sizeof(edge[0]) ? edge[i] : (int64_t)(seed >> i % 60);
+        DIVIDE4(3) DIVIDE4(5) DIVIDE4(7) DIVIDE4(8) DIVIDE4(10) DIVIDE4(60) DIVIDE4(641) DIVIDE4(1000) DIVIDE4(4096)
+        DIVIDE4(65535) DIVIDE4(1000000007) DIVIDE4(0x40000000)
+        DIVIDE(int, -3) DIVIDE(int, -8) DIVIDE(int, -1000) DIVIDE(int64_t, -16) DIVIDE(uint32_t, 0xfffffff0u)
+        out((int)turn(v, 1)), out((int)(turn(v, 63) >> 32)), out(turn3(v)), out(no_turn(v)), out(sign_turn(v));
+    }
+    out((shared << 1) | (shared >> 31));
+    /* A constant has the bits of the same operation at run time. */
+    out(x / y == 0.0010995563195895365 / -9.95599819498276e-10);
+}
+
 static ERL_NIF_TERM run(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {
     static void (*const groups[])(void) = {labels, numbers, structs, macros, functions_, builtins, thread_data,
-                                          copies};
+                                          copies, loops, divisions};
     unsigned n;
     if (argc != 1 || !enif_get_uint(env, argv[0], &n) || n >= sizeof(groups) / sizeof(groups[0]))
         return enif_make_badarg(env);

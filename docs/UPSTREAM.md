@@ -4992,6 +4992,68 @@ only in the instruction that reads the thread pointer, so the loader
 needs no stub on Windows and macOS ("Thread-local data on Windows and
 macOS" in [`NIFS.md`](NIFS.md)).
 
+### T6. The code is slow
+
+This is no fault. TinyCC reads the source one time and writes the code of
+each expression at once. It does not know the next uses of a variable, so
+each variable is in memory. Thus the code of a hash or a compression took
+up to 15 times as long as the code of `gcc -O2`, and 0.9 to 2 times as
+long as the code of `gcc -O0`.
+
+`patches/tinycc/0005-division-and-copies.patch` to
+`0008-arm64-registers.patch` make the code 1.1 to 3.7 times as fast
+([`NIFS.md`](NIFS.md), "C code of a project"):
+
+- The parser reads the tokens of a function two times. The first time
+  makes no code and no data. It counts the uses of each variable, with
+  more for a use in a loop, and finds the variables that must be in
+  memory: a use of the address, `volatile`, or a type that is not an
+  integer or a pointer. The second time makes the code. The variables with
+  the most uses are in registers that a call keeps, and two variables can
+  have the same register when their scopes are apart.
+- A function with `asm`, `setjmp()` or `getcontext()` has all its
+  variables in memory. So has each function with `-O0` and `-g`.
+- A small `static` or `inline` function has no call. The parser reads its
+  tokens at the place of the call, in a scope of its own. An argument that
+  is a constant, or a variable that the function does not change, needs no
+  copy. Such functions use the same places in the frame one after the
+  other, except when a `goto` of the caller goes back.
+- A division by a constant, a rotation, a small copy, a comparison with a
+  jump and an address with an index are one or a few instructions.
+- `.eh_frame` has the places of the old values of the registers, so an
+  exception of C++ can go through the C code.
+
+SQLite (9.6 MB of C) compiles in 0.2 seconds in place of 0.1, and its code
+has about the same size. When the two passes do not see the same
+variables, which would be a fault of the patches, the compiler reads the
+file again with all variables in memory and says so.
+
+The checks, for x86_64 and arm64:
+
+- `tests2` of TinyCC, and the 2,296 programs of `gcc.c-torture` and
+  `gcc.dg/torture` of GCC 16 that TinyCC passes with no such patches,
+  give the same result, also with `-g` and `-O0`. One of them, `pr71132`,
+  reads variables with no value, so its result is not fixed.
+- 1,440 random programs of csmith and of expressions, with small functions,
+  and programs with divisions and rotations give the same result as with
+  GCC or Clang.
+- The compiler itself, built with the address and undefined behavior
+  sanitizers of GCC, reports nothing on these files and on SQLite.
+- An exception of C++ goes through a function with variables in registers,
+  and the caller has the values of its registers.
+
+### T7. A constant of the type `double` can have a wrong last bit
+
+`gen_opif()` computes a constant expression such as `0.1 + 0.2` with the
+`long double` of the computer that compiles, and then rounds the result
+to a `double`. A `long double` of x86_64 has 64 bits, which is too few: 1
+of 3,000 random operations had another last bit than the same operation at
+run time. On arm64 it has 113 bits, and the result is right. So the same
+source gave two results.
+
+Workaround: `patches/tinycc/0009-constant-doubles.patch` computes with a
+`double`. The same change is a fix upstream.
+
 ## xcc
 
 The C compiler that makes WebAssembly for the edge (`scripts/xcc.sh`):

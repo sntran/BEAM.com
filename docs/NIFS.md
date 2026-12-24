@@ -305,10 +305,24 @@ The limits:
 - The C library, `libm` and the `enif_*` functions, and no other library:
   a flag `-lNAME` of `port_env` for another library gives an error, as
   does `ei.h`.
-- The code is slower than the code of GCC, because TinyCC does not
-  optimize. Measured on x86_64: 1.5 times the time for a hash of bcrypt,
-  2 times for SQLite, 1.6 to 2.6 times for the SAT solver of
-  picosat_elixir, and 5.6 times for Argon2.
+- The code is slower than the code of `gcc -O2`. In most of the programs
+  below, it is faster than the code of `gcc -O0`. TinyCC is made to
+  compile fast: it reads the source one time and writes the code at once.
+  `patches/tinycc` adds a second time for each function, so that its local
+  variables are in registers, and a few more improvements. The time of a
+  program, with `gcc -O2` as 1, measured on x86_64:
+
+  | Program | `gcc -O0` | TinyCC | TinyCC in `beam.com` |
+  | --- | --- | --- | --- |
+  | bcrypt | 1.8 | 1.6 | 1.5 |
+  | SQLite: insert, query | 1.9, 1.7 | 2.2, 1.8 | 1.7, 1.4 |
+  | the SAT solver of picosat_elixir | 1.5 to 2.5 | 1.7 to 2.6 | 1.3 to 1.7 |
+  | Argon2 | 4.9 | 6.1 | 2.5 |
+  | LZ4: compress, decompress | 7.6, 2.7 | 15, 3.7 | 3.9, 1.3 |
+  | SHA-3 (the reference code) | 5.5 | 11 | 5.8 |
+
+  The option `-O0` in the flags of a project turns the second time off.
+  `beam.com` ignores `-g`.
 
 An error in the C code of the project stops the build. For a dep, or when
 `priv/` has the library of another build, it is a warning that names the
