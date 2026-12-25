@@ -50,7 +50,12 @@ if ! sh "$C/bin/x86_64-linux-cosmo-nm" -u "$o/tls.o" | grep -q __tls_get_addr; t
     echo "rust_link_check: rust_link_tls.o does not call __tls_get_addr" >&2
     exit 1
 fi
-sh "$root/scripts/rust_link.sh" "$C" x86_64 rust_link_tls "$o/tls1.o" "$o/tls.o"
+# 65,600 more sections, as in the object of PDFium: ELF then has the count
+# of the sections at another place.
+awk 'BEGIN { for (i = 0; i < 65600; i++) printf ".section .text.f%d,\"ax\"\nret\n", i
+      print ".section .note.GNU-stack,\"\",@progbits" }' > "$o/many.s"
+sh "$C/bin/x86_64-linux-cosmo-as" -o "$o/many.o" "$o/many.s"
+sh "$root/scripts/rust_link.sh" "$C" x86_64 rust_link_tls "$o/tls1.o" "$o/tls.o" "$o/many.o"
 if [ "$(sh "$C/bin/x86_64-linux-cosmo-nm" -u "$o/tls1.o" | grep -o '__.*tls.*')" != __get_tls_rax ]; then
     echo "rust_link_check: the object of rust_link.sh does not call __get_tls_rax" >&2
     exit 1

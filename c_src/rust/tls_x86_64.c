@@ -79,7 +79,7 @@ int main(int argc, char *argv[])
     const Elf64_Shdr *sh, *text;
     const Elf64_Sym *sym;
     Elf64_Rela *r, *call;
-    size_t size, i, k, n;
+    size_t size, sections, i, k, n;
     unsigned changed = 0;
 
     if (argc != 2) {
@@ -93,9 +93,15 @@ int main(int argc, char *argv[])
         eh->e_machine != EM_X86_64 || eh->e_type != ET_REL)
         fail("not a relocatable x86_64 object", "-", 0);
     sh = (const Elf64_Shdr *)(image + eh->e_shoff);
-    names = (const char *)image + sh[eh->e_shstrndx].sh_offset;
+    /* An object with 65,280 sections or more (PDFium) has these two numbers
+     * in its first section header. */
+    sections = eh->e_shnum ? eh->e_shnum : sh[0].sh_size;
+    names = (const char *)image +
+            sh[eh->e_shstrndx == SHN_XINDEX ? sh[0].sh_link : eh->e_shstrndx].sh_offset;
+    if (!sections)
+        fail("no section", "-", 0);
 
-    for (i = 0; i < eh->e_shnum; i++) {
+    for (i = 0; i < sections; i++) {
         if (sh[i].sh_type != SHT_RELA || !(sh[sh[i].sh_info].sh_flags & SHF_EXECINSTR))
             continue;
         text = &sh[sh[i].sh_info];
@@ -153,6 +159,11 @@ int main(int argc, char *argv[])
             case R_X86_64_DTPOFF32:
                 r[k].r_info = ELF64_R_INFO(ELF64_R_SYM(r[k].r_info), R_X86_64_TPOFF32);
                 break;
+            case R_X86_64_TPOFF32:
+                /* "mov %fs:x@tpoff,%REG": an address with no register. */
+                if (o >= 2 && (code[o - 2] & 0xc7) == 0x04 && code[o - 1] == 0x25)
+                    fail("direct use of a thread-local variable with %fs", section, o);
+                break;
             case R_X86_64_GOTTPOFF:
             case R_X86_64_GOTPC32_TLSDESC:
             case R_X86_64_TLSDESC_CALL:
@@ -166,7 +177,7 @@ int main(int argc, char *argv[])
     }
 
     /* "mov %fs:0,%REG" and "add %fs:0,%REG" have no relocation. */
-    for (i = 0; i < eh->e_shnum; i++) {
+    for (i = 0; i < sections; i++) {
         if (sh[i].sh_type != SHT_PROGBITS || !(sh[i].sh_flags & SHF_EXECINSTR))
             continue;
         code = image + sh[i].sh_offset;
