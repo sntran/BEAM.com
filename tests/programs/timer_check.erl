@@ -1,6 +1,6 @@
 %% Short timers (C67 of docs/UPSTREAM.md). On Windows, a wait ended at a
 %% tick of the system timer, about 15.6 ms, so timer:sleep(1) took about
-%% 15 ms. BEAM.com asks Windows for 1 ms at the start of the VM.
+%% 15 ms. The libc asks Windows for 1 ms at the start of the program.
 %%
 %%   beam.com tests/programs/timer_check.erl [LIMIT_MS]
 %%

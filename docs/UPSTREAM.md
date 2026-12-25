@@ -2196,33 +2196,22 @@ no fallback from `SO_REUSEPORT` to `SO_EXCLUSIVEADDRUSE`.
 
 ### C67. Windows: a timer of 1 ms takes about 15 ms
 
-**Status:** 4.0.2 (`libc/calls/clock_nanosleep-nt.c`), Windows. Erlang/OTP
-for Windows has the same behavior.
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2
+(`libc/calls/clock_nanosleep-nt.c`), Windows. Erlang/OTP for Windows has
+the same behavior.
 
 **Symptom.** On Windows, 100 calls of `timer:sleep(1)` took 1.45 s
 (x86_64) and 1.6 s (ARM64); on Linux, 0.2 s.
 
 **Cause.** The waits of ERTS (`select()`, futexes and
 `pthread_cond_timedwait()`) end at a tick of the system timer, about
-15.6 ms by default. The libc raises the timer resolution only during
-`clock_nanosleep()`, and at the end of the sleep it releases the request
-of the whole process with `NtSetTimerResolution(0, false)`. Erlang/OTP
-for Windows does not raise the resolution.
+15.6 ms by default. The libc of 4.0.2 raised the timer resolution only
+during `clock_nanosleep()`. Erlang/OTP for Windows does not raise it.
 
-**Workaround in BEAM.com.** At the start of the VM on Windows,
-`windows_timer_setup()` of `c_src/cosmo/beam_com.c` asks for 1 ms with
-`NtSetTimerResolution()`, for the life of the process. Since Windows 10
-2004, such a request has an effect on this process only (Microsoft
-documents it for `timeBeginPeriod()`). The link wraps
-`NtSetTimerResolution()` (`TIMER_WRAPS` of `scripts/steps.sh`): after
-the request of the VM, the wrap ignores the calls of the libc, so a
-`nanosleep()` of a NIF does not release the request. The helper programs
-(`erl_child_setup`, `inet_gethost`, `epmd`) do not ask.
-`tests/programs/timer_check.erl` fails on Windows when 100 timers of
-1 ms take 800 ms or more.
-
-**Possible upstream fix.** In `clock_nanosleep()`, count the requests,
-and release only a request of the libc.
+**Fix.** A program of 5.1.0 that has `clock_nanosleep()` calls
+`timeBeginPeriod(1)` at its start, for the life of the process. Before,
+BEAM.com did this itself. `tests/programs/timer_check.erl` fails on Windows
+when 100 timers of 1 ms take 800 ms or more.
 
 ### C68. Windows: rmdir() of a directory that is not empty waits 2 s
 

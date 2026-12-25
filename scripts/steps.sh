@@ -257,9 +257,6 @@ PIPE_WRAPS="-Wl,--wrap=write -Wl,--wrap=writev -Wl,--wrap=select"
 # send() of a non-blocking socket on Windows (c_src/cosmo/beam_com_sock.c,
 # C60 of docs/UPSTREAM.md).
 SOCK_WRAPS="-Wl,--wrap=send"
-# The timer resolution of Windows: the libc must not release the request
-# of the VM (c_src/cosmo/beam_com.c, C67 of docs/UPSTREAM.md).
-TIMER_WRAPS="-Wl,--wrap=NtSetTimerResolution"
 # The execve system call: a port program gets the default action of
 # SIGSYS on macOS and the BSD systems (c_src/cosmo/beam_com.c, C70 of
 # docs/UPSTREAM.md).
@@ -1959,14 +1956,13 @@ step_multicall() {
     # the wrap of MAC_WRAPS (getcwd() in Seatbelt) in beam_com_seatbelt.c,
     # and the wraps of PIPE_WRAPS (pipes on Windows) in beam_com_pipe.c,
     # and the wrap of SOCK_WRAPS (sockets on Windows) in beam_com_sock.c,
-    # and the wrap of TIMER_WRAPS (the timer of Windows) in beam_com.c,
     # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c,
     # and the wrap of NAME_WRAPS (the names of new files) in beam_com.c,
     # and the wraps of PATH_WRAPS (/tmp on Windows) in beam_com.c,
     # and the wraps of DIR_WRAPS (lseek() of a directory) and of
     # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c.
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR \
-        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $NAME_WRAPS $PATH_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
+        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $EXEC_WRAPS $NAME_WRAPS $PATH_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
         "STATIC_NIFS=$nifs" "$ERL_TOP/bin/$t/beam.$FLAVOR"
 }
 
