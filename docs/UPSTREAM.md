@@ -3447,9 +3447,9 @@ thread waits for it with `waitpid(pid)`. When a signal interrupts this
 **Symptom.** After the child stops, `waitpid(pid, &status, WNOHANG)` gives 0
 with no end, and the program gets no `SIGCHLD`.
 
-**Workaround in BEAM.com.** None. No part of BEAM.com has a case that shows
-it. The fix is in the fork: `waitpid()` wakes the worker thread when it stops
-its wait.
+**Workaround in BEAM.com.** None. We saw this fault only in a test program,
+not in BEAM.com. The fix is in the fork: `waitpid()` wakes the worker thread
+when it stops its wait.
 
 ## WAMR (WebAssembly Micro Runtime)
 
