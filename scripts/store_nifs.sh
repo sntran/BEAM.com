@@ -80,6 +80,7 @@ done
 cp "$out/nif_needs.com" "$out/tree/nif_needs.com"
 LC_ALL=C sort -s -k1,1 "$out/parts" > "$out/tree/parts.txt"
 cat "$out/tree/parts.txt"
-find "$out/tree/nifs" -name '*.x86_64.o' -exec "$out/tree/nif_needs.com" {} +
+# Debug: the objects of tailwind.com v0.6.2 are for cosmocc 4.
+find "$out/tree/nifs" -name '*.x86_64.o' ! -name 'libtailwind*' -exec "$out/tree/nif_needs.com" {} +
 tar -czf "$dest" -C "$out/tree" .
 find "$out/tree" -type f -exec ls -l {} +
