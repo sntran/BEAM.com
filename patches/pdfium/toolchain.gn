@@ -21,7 +21,13 @@ template("cosmo_toolchain") {
     ld = cxx
     # gcc_toolchain puts these flags after the flags of Chromium.
     extra_cflags = invoker.extra_flags
-    extra_cxxflags = invoker.extra_flags
+    # The compiler is GCC 16. The libc++ of cosmocc 5.1.0 then uses two
+    # built-in traits that GCC refuses in the signature of a function
+    # template of Abseil (C93 of docs/UPSTREAM.md). With another name for
+    # them, libc++ takes its own templates.
+    extra_cxxflags = invoker.extra_flags +
+                     " -D__remove_extent=__no_remove_extent" +
+                     " -D__remove_all_extents=__no_remove_all_extents"
     toolchain_args = {
       current_cpu = invoker.cpu
       current_os = "linux"

@@ -3097,6 +3097,53 @@ as the compiler, which writes `-MT` in the place of `-MQ`.
 
 **Possible upstream fix.** `-MQ` in the list `kJoinArgs`.
 
+### C92. Linux with no IPv6: `getifaddrs()` fails
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/sock/ifaddrs.c`). 4.0.2 does not read the IPv6 addresses.
+
+**Symptom.** `inet:getifaddrs/0` gives `{error, enoent}` in a container
+with no IPv6, or with `ipv6.disable=1`. Thus the module `peer` does not
+start a node over TCP.
+
+**Cause.** `getifaddrs()` reads `/proc/net/if_inet6`. A kernel with no
+IPv6 does not have this file, and the function gives the error of the open.
+It also leaks its socket and its memory.
+
+**Workaround in BEAM.com.** None. The fix is for the next release of
+sntran/cosmopolitan.
+
+**Possible upstream fix.** When the file does not open, list the IPv4
+addresses only.
+
+### C93. C++: `std::remove_extent_t` in the signature of a function template
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`third_party/libcxx/__type_traits/remove_extent.h` and
+`remove_all_extents.h`). 4.0.2 has GCC 14, which has no such built-in trait.
+
+**Symptom.** Abseil (in PDFium) does not compile: `use of built-in trait
+'__remove_extent(...)' in function signature; use library traits instead`.
+
+**Reproducer.**
+
+```cpp
+#include <type_traits>
+template <class T> int f(const std::remove_extent_t<T> *p) { return *p; }
+int main() { int a[2] = {0}; return f<int[2]>(a); }
+```
+
+**Cause.** The libc++ of Cosmopolitan uses the built-in trait when the
+compiler has it. GCC 16 has it, but GCC cannot give a name to a function
+template with a built-in trait in its signature. For `remove_cv`,
+`remove_pointer` and some others, libc++ has a check for GCC.
+
+**Workaround in BEAM.com.** `patches/pdfium/toolchain.gn` gives the two
+names another meaning with `-D`, so `__has_builtin()` does not find them.
+
+**Possible upstream fix.** `&& !defined(_LIBCPP_COMPILER_GCC)` in the two
+headers.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
