@@ -25,8 +25,8 @@ applications)
   licenses/elixir/.
   https://github.com/elixir-lang/elixir
 
-Cosmopolitan Libc 4.0.2 (the C runtime of the APE file), with the
-changes of cosmocc 4.0.2-patched.9 of sntran/cosmopolitan
+Cosmopolitan Libc 5.1.0 (the C runtime of the APE file), with the
+changes of cosmocc 5.1.0-patched.1 of sntran/cosmopolitan
   Copyright 2020 Justine Alexandra Roberts Tunney.
   ISC License (licenses/cosmopolitan.txt). Cosmopolitan also links code
   of other projects (for example musl, FreeBSD and zlib). Its linker puts
@@ -161,10 +161,10 @@ of NIFs, lib/beam_com/priv/cc/make; only beam.com contains it; a custom
 build with TINYCC=0 does not have it)
   Copyright 1988-2023 Free Software Foundation, Inc.
   GNU General Public License 3.0 or later (licenses/gpl-3.0.txt).
-  The program is bin/make of cosmocc 4.0.2-patched.9, without changes. Its
+  The program is bin/gmake of cosmocc 5.1.0-patched.1, without changes. Its
   source is the folder third_party/make of sntran/cosmopolitan at the tag
-  4.0.2-patched.9: the source code of that release has it.
-  https://github.com/sntran/cosmopolitan/releases/tag/4.0.2-patched.9
+  5.1.0-patched.1: the source code of that release has it.
+  https://github.com/sntran/cosmopolitan/releases/tag/5.1.0-patched.1
   https://www.gnu.org/software/make/
 
 The WebAssembly runtime (beam.wasm and beam.mjs in the zip, for

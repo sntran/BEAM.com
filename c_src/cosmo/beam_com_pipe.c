@@ -54,6 +54,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/select.h>
@@ -78,6 +79,7 @@
 #include "libc/nt/struct/filepipelocalinformation.h"
 #include "libc/nt/struct/iostatusblock.h"
 #include "libc/nt/synchronization.h"
+#include "libc/sysv/pib.h"
 #ifndef BEAM_COM_PIPE_TEST
 #include "beam_com_sock.h"
 #endif
@@ -89,7 +91,7 @@
 /* The parts of an iovec array that one writev() gives to the libc. */
 #define PIPE_IOV 64
 
-extern struct Fds g_fds;
+#define g_fds (__get_pib()->fds) /* the table of the descriptors */
 
 ssize_t __real_write(int fd, const void *buf, size_t size);
 ssize_t __real_writev(int fd, const struct iovec *iov, int iovcnt);

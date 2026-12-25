@@ -40,7 +40,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  COSMOCC_VERSION: "4.0.2-patched.9"
+  COSMOCC_VERSION: "5.1.0-patched.1"
   OPENSSL_VERSION: "4.0.4"
   EMSDK_VERSION: "6.0.10"
 
@@ -208,7 +208,7 @@ jobs:
           AR: cosmoar
           CCACHE: "1"
         run: |
-          build/cosmocc/bin/make
+          build/cosmocc/bin/gmake
           CCACHE_DIR=build/ccache ccache -s
 
       - name: Test
@@ -216,7 +216,7 @@ jobs:
         env:
           CC: cosmocc
           AR: cosmoar
-        run: timeout 120 build/cosmocc/bin/make test
+        run: timeout 120 build/cosmocc/bin/gmake test
 
       - name: Check the versions
         run: |

@@ -39,9 +39,12 @@
 #include <sys/stat.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <stdbool.h>                         /* for libc/intrin/fds.h */
 #include "libc/intrin/fds.h"                 /* struct Fds, kFdZip */
+#include "libc/sysv/pib.h"                   /* __get_pib() */
 #include "libc/dce.h"                        /* IsXnuSilicon() */
 #include "libc/dlopen/dlfcn.h"               /* cosmo_dlopen(), cosmo_dltramp() */
+#include "libc/sysv/errno.h"                 /* __errno_xnu2linux() */
 #include "ape/ape.h"                            /* APE_VERSION_STR */
 #include "libc/calls/pledge.h"                  /* __pledge_mode */
 #include "libc/calls/landlock.h"                /* landlock_create_ruleset() */
@@ -155,7 +158,7 @@ int __real_close(int fd);
  * pass of cosmocc, where no CPU is defined (UPSTREAM.md C23). */
 void __fds_lock(void);
 void __fds_unlock(void);
-extern struct Fds g_fds;
+#define g_fds (__get_pib()->fds) /* the table of the descriptors */
 void __releasefd(int fd);
 void __zipos_drop(struct ZiposHandle *h);
 int sys_close(int fd);
@@ -2799,7 +2802,7 @@ int beam_com_spawn_helper(const char *path, char *const argv[], int fd3,
     x.attr_destroy(&attr);
     x.actions_destroy(&actions);
     verbose("beam.com: posix_spawn of %s with the APE loader %s: %s\n", path, loader,
-            rc == 0 ? "ok" : strerror(rc));
+            rc == 0 ? "ok" : strerror(__errno_xnu2linux(rc)));
     if (rc != 0)
         return -1;
     return pid;
@@ -2840,10 +2843,10 @@ static int helper_fork(void)
     if (!xnu_fork)
         return fork();
     pid = xnu_fork();
-    /* The errno of libSystem: the numbers of the host are the numbers of
-     * Cosmopolitan on XNU. */
+    /* The errno of libSystem has a number of XNU. Cosmopolitan has the
+     * numbers of Linux on each system. */
     if (pid == -1)
-        errno = *xnu_errno();
+        errno = __errno_xnu2linux(*xnu_errno());
     return pid;
 }
 

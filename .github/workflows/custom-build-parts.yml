@@ -206,7 +206,7 @@ jobs:
           PARTS_URL: https://github.com/${{ github.repository }}/releases/download/parts
           PARTS_PUT: ${{ runner.temp }}/parts-new
         run: |
-          build/cosmocc/bin/make
+          build/cosmocc/bin/gmake
           CCACHE_DIR=build/ccache ccache -s
           # The key of each part, for the log.
           sh scripts/steps.sh part_keys

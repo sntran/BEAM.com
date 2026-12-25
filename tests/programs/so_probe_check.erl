@@ -13,9 +13,9 @@
 %% The program loads the build of the CPU. It makes the module
 %% so_probe with the functions of the NIF and calls them: calls of the
 %% program, threads of pthread_create() with a key destructor and
-%% pthread_once(), the locks of C++ as an older g++ takes them, qsort()
-%% with a function of the library, resources with
-%% a destructor, enif_schedule_nif(), threads of enif_thread_create(),
+%% pthread_once(), the locks of C++ as an older g++ takes them, the kinds
+%% of a mutex and the condition variables, qsort() with a function of the
+%% library, resources with a destructor, enif_schedule_nif(), threads of enif_thread_create(),
 %% setjmp() and longjmp() with the signal mask, sigaction() and the
 %% signals of Linux,
 %% nftw(), the unwinder (a personality routine, the cleanup of an
@@ -37,7 +37,7 @@ funcs() ->
      {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}, {deps, 0},
      {dl, 0}, {raw, 0}, {raw2, 0}, {ep, 0}, {ep_raw, 0}, {ep2, 0}, {vm, 0},
      {fault, 0}, {net, 0}, {certs, 0},
-     {tty, 0}, {locks, 0}].
+     {tty, 0}, {locks, 0}, {mutex, 0}].
 
 %% so_probe.so is the build for aarch64, so_probe_x86_64.so the build for
 %% x86_64. beam.com loads a library of Linux on x86_64 on each system,
@@ -65,6 +65,8 @@ run(Lib) ->
           Dtors =:= 16 andalso Onces =:= 1),
     Locks = ?M:locks(),
     check("4 threads with the locks of an older g++ (~b)", [Locks], Locks =:= 7),
+    Mutex = ?M:mutex(),
+    check("the mutexes and condition variables of Linux (~b)", [Mutex], Mutex =:= 127),
     L = [rand:uniform(1000000) || _ <- lists:seq(1, 10000)],
     check("qsort of 10000 integers", [], ?M:sort(L) =:= lists:sort(L)),
     resources(1000),

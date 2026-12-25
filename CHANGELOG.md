@@ -5,6 +5,11 @@ notes of its release.
 
 ## Unreleased
 
+- `beam.com` is a build of Cosmopolitan 5.1.0. An error of the system has
+  the same name on each system, with the numbers of Linux. A native NIF
+  object of cosmocc 4 does not load: compile it again with cosmocc 5.1.0 or
+  later. A precompiled library (`.so`, `.dylib`) needs no change. See
+  "Native NIF objects" in `docs/NIFS.md`.
 - A program with `--allow-net=HOST` starts each time on Windows. Its
   resolver needs one port for UDP and TCP. Windows keeps blocks of ports
   for itself, and in such a block the program stopped at the start with

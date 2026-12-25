@@ -48,6 +48,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -271,12 +272,15 @@ static void (*bcn_missing)(const char *name);
  * BCN_TLS_MARK bytes hold a mark, so the loader finds the template of the
  * area in .tdata of the program: each new thread copies .tdata.
  *
- * The thread pointer is the TIB on x86_64 (%gs:0x30 in the code of
- * cosmocc), and x28 on aarch64 (the TIB + 1). On aarch64, the code of
- * Rust reads tpidr_el0 ("mrs xN, tpidr_el0"). The loader changes each of
- * these instructions to "mov xN, x28" (tls_morph), as cosmocc does in the
- * code of the program (fixupobj). tpidr_el0 equals x28 on Linux and on
- * the BSDs, but not on XNU. */
+ * The thread pointer is the TIB on x86_64, and x28 on aarch64 (the TIB +
+ * 1). The code of cosmocc gets it with a call of __get_tls_REG() of the
+ * program, which changes only REG. On aarch64, a call out of the module
+ * goes through a stub, which changes x16 too, so the loader puts "mov xN,
+ * x28" in place of the call (tls_getter). The code of Rust reads
+ * tpidr_el0 ("mrs xN, tpidr_el0"): the loader changes these instructions
+ * in the same way (tls_morph), as cosmocc does in the code of the program
+ * (fixupobj). tpidr_el0 equals x28 on Linux and on the BSDs, but not on
+ * XNU. */
 /* 64 KiB: the thread-local data of duckdbex 0.7.2 (DuckDB) is 35,000 bytes.
  * Each thread copies the area when it starts: 64 KiB of memory for each
  * thread of the VM. */
@@ -1180,6 +1184,21 @@ static uintptr_t tls_slot(bcn_load_t *l, size_t si, uintptr_t S, int64_t A, int 
     return (uintptr_t)g;
 }
 
+#if defined(__aarch64__)
+/* The register N of a call of __get_tls_xN(), or -1 for another symbol. */
+static int tls_getter(bcn_load_t *l, size_t i)
+{
+    static const char prefix[] = "__get_tls_x";
+    const char *s = sym_name(l, &l->syms[i]);
+    int n = 0;
+    if (sym_shndx(l, i) != BCN_SHN_UNDEF || strncmp(s, prefix, sizeof(prefix) - 1))
+        return -1;
+    for (s += sizeof(prefix) - 1; *s >= '0' && *s <= '9' && n < 30; s++)
+        n = n * 10 + (*s - '0');
+    return *s || n > 30 ? -1 : n;
+}
+#endif
+
 static int relocate(bcn_load_t *l, const bcn_shdr *target, uintptr_t base, const bcn_rela *r)
 {
     uint32_t type = (uint32_t)r->r_info;
@@ -1192,6 +1211,12 @@ static int relocate(bcn_load_t *l, const bcn_shdr *target, uintptr_t base, const
         return fail(l, "a relocation is out of its section");
     if (type == 0)
         return 1;
+#if defined(__aarch64__)
+    if (type == R_AARCH64_CALL26 && tls_getter(l, si) >= 0) {
+        put32(w, 0xaa1c03e0u | (uint32_t)tls_getter(l, si)); /* mov xN, x28 */
+        return 1;
+    }
+#endif
     if (!sym_addr(l, si, &S))
         return 0;
     if (is_tls_reloc(type) != l->tlssym[si])
@@ -1946,41 +1971,18 @@ static int tls_install(bcn_load_t *l)
 }
 
 #if defined(__x86_64__)
-/* The TLS code of cosmocc reads the thread pointer with "mov %gs:0x30" (or
- * "add %gs:0x30"). Cosmopolitan changes these instructions in the program
- * on Windows (the TLS slot of the thread) and on OpenBSD and NetBSD (%fs)
- * at its start (__morph_tls): this does the same in the code of a
- * module, with the same pattern. */
-static void tls_morph(uint8_t *p, size_t n)
+/* The code of cosmocc 5 gets the thread pointer with a call of
+ * __get_tls_REG() of the program. The code of cosmocc 4 reads it at
+ * %gs:0x30 ("mov" or "add"), which is not the thread pointer on each
+ * system any more. 1 when the code P has such an instruction. */
+static int tls_of_cosmocc4(const uint8_t *p, size_t n)
 {
-    static const uint8_t mask[8] = { 0xff, 0xfb, 0xff, 0xc7, 0xff, 0xff, 0xff, 0xff };
-    static const uint8_t mov[8] = { 0x65, 0x48, 0x8b, 0x04, 0x25, 0x30, 0, 0 };
-    static const uint8_t add[8] = { 0x65, 0x48, 0x03, 0x04, 0x25, 0x30, 0, 0 };
-    unsigned dis = 0x1480 + __tls_index * 8;
-    uint8_t *end = p + n;
-    int k, is_mov, is_add;
-
-    if (!IsWindows() && !IsOpenbsd() && !IsNetbsd())
-        return;
-    for (; p + 9 <= end; p++) {
-        if (p[0] != 0x65)
-            continue;
-        for (is_mov = is_add = 1, k = 0; k < 8; k++) {
-            is_mov &= (p[k] & mask[k]) == mov[k];
-            is_add &= (p[k] & mask[k]) == add[k];
-        }
-        if ((!is_mov && !is_add) || p[8])
-            continue;
-        if (IsWindows()) {
-            p[5] = (uint8_t)dis;
-            p[6] = (uint8_t)(dis >> 8);
-            p[7] = (uint8_t)(dis >> 16);
-            p[8] = (uint8_t)(dis >> 24);
-        } else {
-            p[0] = 0x64;
-        }
-        p += 8;
-    }
+    const uint8_t *end = p + n;
+    for (; p + 9 <= end; p++)
+        if (p[0] == 0x65 && (p[1] & 0xfb) == 0x48 && (p[2] == 0x8b || p[2] == 0x03) &&
+            (p[3] & 0xc7) == 0x04 && p[4] == 0x25 && p[5] == 0x30 && !p[6] && !p[7] && !p[8])
+            return 1;
+    return 0;
 }
 #elif defined(__aarch64__)
 /* The code of Rust reads the thread pointer with "mrs xN, tpidr_el0".
@@ -2164,8 +2166,11 @@ struct bcn_module *bcn_load(const uint8_t *bytes, size_t size, bcn_lookup_fn loo
         goto out;
     }
 #if defined(__x86_64__)
-    if (l.tls_size)
-        tls_morph(m->code, (size_t)off[0]);
+    if (tls_of_cosmocc4(m->code, (size_t)off[0])) {
+        fail(&l, "the thread-local data of the object is for Cosmopolitan 4: build the object "
+                 "with cosmocc 5.1.0 or later");
+        goto out;
+    }
 #elif defined(__aarch64__)
     tls_morph(m->code, (size_t)off[0]);
 #endif

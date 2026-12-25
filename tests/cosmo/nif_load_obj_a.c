@@ -4,11 +4,11 @@
  * joins it with nif_load_obj_b.c, as the static library of a NIF.
  */
 #include <errno.h>
-#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 
 /* The program (the check) gives these. */
 extern int host_add(int a, int b);
@@ -55,10 +55,10 @@ int a_switch(int x)
 
 /* The values of Cosmopolitan that change with the system: data of the
  * program, read with PC-relative relocations. */
-int a_errno_values(int *einval, int *ocreat)
+int a_system_values(int *socket, int *reuse)
 {
-    *einval = EINVAL;
-    *ocreat = O_CREAT;
+    *socket = SOL_SOCKET;
+    *reuse = SO_REUSEADDR;
     errno = ERANGE;
     return errno == ERANGE;
 }

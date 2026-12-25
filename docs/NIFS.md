@@ -599,6 +599,12 @@ section, and the code takes its address.
   time, the files, and `__hostos` (the system tests of Cosmopolitan, such
   as `IsWindows()`). A symbol that is not there stops the load, and the
   error of `load_nif/2` names it.
+- An object needs cosmocc 5.1.0 or later. cosmocc 4 makes other code for
+  thread-local data, and it reads `EINVAL`, `O_CREAT`, and `SIGTERM` from
+  variables of the program. These names are constants now, so the program
+  does not have them. The error of `load_nif/2` names the first one, or
+  says that the thread-local data is for Cosmopolitan 4. Compile such an
+  object again. Its source does not change.
 - The constructors of the object run at the load. A second `load_nif/2`
   of the same file (an upgrade of the module) gives the same copy of the
   object, as `dlopen()` does: its static data stays. The program keeps
@@ -618,7 +624,7 @@ section, and the code takes its address.
   the object), `dynamic_cast`, function-local statics, and `thread_local`
   objects with destructors.
 - The module goes near the program: the code of `cosmocc` reads the
-  data of the program (`EINVAL`, `O_CREAT`) with PC-relative
+  data of the program (`__hostos`, `SOL_SOCKET`) with PC-relative
   instructions. On x86_64 that is below 2 GB. On aarch64 it is within
   the smallest range of these instructions, above the program or below
   it: 4 GB for ADRP, and 2 GB for a 32-bit offset in the data
@@ -971,17 +977,21 @@ of the library into the C library goes to `beam.com`.
     bits of precision, not 113.
   - On aarch64, `strtold()`: the `strtold()` of Cosmopolitan writes the
     format of x87 in a `long double` of aarch64, which is binary128.
+  - The mutex and the condition variable
+    (`c_src/cosmo/beam_com_nif_lock.c`). A library has the
+    `pthread_mutex_t` of its C library, with 40 bytes (48 in glibc for
+    aarch64), and that of Cosmopolitan has 64. So a library gets a mutex
+    of 20 bytes, with the kind at the place of glibc, for the static
+    initializers. A thread that waits uses the futex of Cosmopolitan.
   - The timed waits of pthread with a clock of Linux, which the headers
     of libstdc++ use for `std::condition_variable::wait_for()`,
     `std::timed_mutex` and `std::shared_timed_mutex`:
     `pthread_cond_clockwait()`, `pthread_mutex_clocklock()` and
     `timedlock()`, the timed locks of a read-write lock, and the clock of
     `pthread_condattr_setclock()`. Cosmopolitan has no timed lock of a
-    mutex or of a read-write lock: such a lock tries again after a sleep
-    that doubles, up to 1 ms. The functions of pthread with a timeout and
-    the `trylock` functions give the error numbers of Linux
-    (`ETIMEDOUT`, `EBUSY`). The futex of `syscall()` takes
-    `FUTEX_CLOCK_REALTIME` too.
+    read-write lock: such a lock tries again after a sleep that doubles,
+    up to 1 ms. The futex of `syscall()` takes `FUTEX_CLOCK_REALTIME`
+    too.
   A library gets these functions for the names of glibc (`__newlocale`)
   and of POSIX (`newlocale`), because libstdc++ uses both. A function of
   Cosmopolitan with a locale (`strtod_l()`) reads such a locale as the C
@@ -1467,10 +1477,11 @@ does:
   libdispatch, the zones of malloc, `sysctlbyname()`,
   `CCRandomGenerateBytes()`, the streams of stdio (`__stderrp`), the
   guard of the stack protector, and the checked functions of
-  `_FORTIFY_SOURCE`. On macOS, the numbers of `errno` and the flags of
-  `open()` and `mmap()` in Cosmopolitan are the numbers of macOS. A
-  suffix of a name, such as `$INODE64` or `$NOCANCEL` of x86_64, names
-  the variant that macOS uses today.
+  `_FORTIFY_SOURCE`. They also change the numbers of `errno`, the
+  signals, and the flags of `open()`: Cosmopolitan has the numbers of
+  Linux on each system. On macOS, the flags of `mmap()` in Cosmopolitan
+  are the numbers of macOS. A suffix of a name, such as `$INODE64` or
+  `$NOCANCEL` of x86_64, names the variant that macOS uses today.
 - On aarch64, the code of macOS gives the variadic arguments of a call on
   the stack, and its `va_list` is the address of the next one. An entry
   of the loader gives such a call its arguments in the form of

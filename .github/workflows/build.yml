@@ -47,7 +47,7 @@ permissions:
 
 env:
   OTP_VERSION: "29.2"
-  COSMOCC_VERSION: "4.0.2-patched.9"
+  COSMOCC_VERSION: "5.1.0-patched.1"
   OPENSSL_VERSION: "4.0.4"
   EMSDK_VERSION: "6.0.10"
 
@@ -203,7 +203,7 @@ jobs:
           command -v ld64.lld || ls /usr/bin/ld64.lld*
 
       - name: Build
-        run: build/cosmocc/bin/make
+        run: build/cosmocc/bin/gmake
 
       - name: Upload ${{ matrix.out }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -448,7 +448,7 @@ jobs:
 
       - name: Test
         timeout-minutes: 5
-        run: BEAM_COM_VERBOSE=1 timeout 120 build/cosmocc/bin/make test
+        run: BEAM_COM_VERBOSE=1 timeout 120 build/cosmocc/bin/gmake test
 
       # The file formats of the output and of a program that it built
       # (tests/check_format.sh): ZIP, PE, ELF and Mach-O. The Mach-O check

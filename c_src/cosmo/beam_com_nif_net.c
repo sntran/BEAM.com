@@ -435,8 +435,9 @@ static int bcn_net_setsockopt(int fd, int level, int opt, const void *v, socklen
 #include <libc/nt/winsock.h>
 #include <libc/nt/thunk/msabi.h>
 __msabi extern typeof(__sys_getsockopt_nt) *const __imp_getsockopt;
-int __dos2errno(uint32_t);
-extern struct Fds g_fds;
+#include <libc/sysv/pib.h>
+int __errno_windows2linux(int);
+#define g_fds (__get_pib()->fds) /* the table of the descriptors */
 
 static int bcn_net_getsockopt(int fd, int level, int opt, void *v, socklen_t *n)
 {
@@ -475,13 +476,13 @@ static int bcn_net_getsockopt(int fd, int level, int opt, void *v, socklen_t *n)
             }
             if (__imp_getsockopt((uint64_t)g_fds.p[fd].handle, SOL_SOCKET, SO_ERROR, &e, &en))
                 return getsockopt(fd, l, o, v, n);
-            e = e ? __dos2errno((uint32_t)e) : 0;
+            e = e ? __errno_windows2linux(e) : 0;
         } else {
             socklen_t en = sizeof(e);
             if (getsockopt(fd, l, o, &e, &en))
                 return -1;
         }
-        e = e ? linux_errno(e) : 0;
+        e = e ? e : 0;
         memcpy(v, &e, 4);
         *n = 4;
         return 0;

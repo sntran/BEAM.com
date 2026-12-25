@@ -242,23 +242,6 @@ static int bcn_so_dlclose(void *h)
     return h == &bcn_so_self ? 0 : -1;
 }
 
-/* An error number of Linux (beam_rs___errno_location() gives them to a
- * library) as the number of this system. */
-static int bcn_so_host_errno(int linux)
-{
-    size_t i;
-    for (i = 0; i < sizeof(errno_map) / sizeof(errno_map[0]); i++)
-        if (errno_map[i].linux == linux)
-            return *errno_map[i].host;
-    return linux;
-}
-
-/* strerror() of a library: the text of the error of this system. */
-static char *bcn_so_strerror(int e)
-{
-    return strerror(bcn_so_host_errno(e));
-}
-
 /* __xpg_strerror_r() of glibc and strerror_r() of musl (POSIX): 0, or
  * ERANGE (34 on Linux) with the start of the text. The strerror_r() of
  * Cosmopolitan has these results, but its __xpg_strerror_r() gives the
@@ -266,7 +249,7 @@ static char *bcn_so_strerror(int e)
  * result is not 0. */
 static int bcn_so_xpg_strerror_r(int e, char *buf, size_t size)
 {
-    const char *text = strerror(bcn_so_host_errno(e));
+    const char *text = strerror(e);
     size_t n = strlen(text);
     if (!size)
         return 34;
@@ -284,14 +267,14 @@ static int bcn_so_xpg_strerror_r(int e, char *buf, size_t size)
 static char *bcn_so_gnu_strerror_r(int e, char *buf, size_t size)
 {
     (void)buf, (void)size;
-    return strerror(bcn_so_host_errno(e));
+    return strerror(e);
 }
 
 /* statx() of glibc: ENOSYS, so std of Rust takes stat64(). */
 static int bcn_so_statx(int dir, const char *path, int flags, unsigned mask, void *buf)
 {
     (void)dir, (void)path, (void)flags, (void)mask, (void)buf;
-    set_linux_errno(38);
+    errno = ENOSYS;
     return -1;
 }
 
@@ -332,7 +315,7 @@ static int bcn_so_poll(struct pollfd *fds, nfds_t n, int timeout)
     nfds_t i;
     int r;
     if (!saved) {
-        set_linux_errno(12);
+        errno = ENOMEM;
         return -1;
     }
     for (i = 0; i < n; i++) {
@@ -340,8 +323,6 @@ static int bcn_so_poll(struct pollfd *fds, nfds_t n, int timeout)
         fds[i].events = bcn_so_poll_host(fds[i].events);
     }
     r = poll(fds, n, timeout);
-    if (r < 0)
-        set_linux_errno(linux_errno(errno));
     for (i = 0; i < n; i++) {
         fds[i].events = saved[i];
         fds[i].revents = r < 0 ? 0 : bcn_so_poll_linux(fds[i].revents);
@@ -367,7 +348,6 @@ static int bcn_so_sigaltstack(const struct bcn_linux_stack *ss, struct bcn_linux
         h.ss_flags = ((ss->ss_flags & 1) ? SS_ONSTACK : 0) | ((ss->ss_flags & 2) ? SS_DISABLE : 0);
     }
     if (sigaltstack(ss ? &h : NULL, old ? &ho : NULL)) {
-        set_linux_errno(linux_errno(errno));
         return -1;
     }
     if (old) {
@@ -591,6 +571,15 @@ static void bcn_stack_guard_init(void)
     pthread_once(&bcn_stack_guard_once, bcn_stack_guard_set);
 }
 
+/* The code calls it when a function overwrote the guard in its frame. The
+ * libc of Cosmopolitan does not have it. */
+static void bcn_stack_chk_fail(void)
+{
+    static const char text[] = "beam.com: a NIF library wrote over its stack\n";
+    (void)!write(2, text, sizeof(text) - 1);
+    abort();
+}
+
 /* The ctype tables of glibc: 384 entries, from -128 to 255. */
 static unsigned short bcn_ctype_b[384];
 static int32_t bcn_ctype_lower[384], bcn_ctype_upper[384];
@@ -700,7 +689,7 @@ static int bcn_so_fcntl(int fd, int cmd, uintptr_t arg)
             h.l_type = F_UNLCK;
             break;
         default:
-            set_linux_errno(22);
+            errno = EINVAL;
             return -1;
         }
         h.l_whence = l->l_whence;
@@ -717,11 +706,9 @@ static int bcn_so_fcntl(int fd, int cmd, uintptr_t arg)
         }
         break;
     default:
-        set_linux_errno(22); /* EINVAL */
+        errno = EINVAL;
         return -1;
     }
-    if (r < 0)
-        set_linux_errno(linux_errno(errno));
     return r;
 }
 
@@ -753,29 +740,24 @@ static void *bcn_so_mremap(void *old, size_t oldsize, size_t size, int flags, ..
 {
     void *r;
     if (flags & ~1) {
-        set_linux_errno(22);
+        errno = EINVAL;
         return MAP_FAILED;
     }
     if (!(r = bcn_res_mremap(old, oldsize, size, flags)))
-        r = mremap(old, oldsize, size, (flags & 1) ? MREMAP_MAYMOVE : 0);
-    if (r == MAP_FAILED)
-        set_linux_errno(linux_errno(errno));
+        r = IsLinux() ? cosmo_mremap(old, oldsize, size, (flags & 1) ? MREMAP_MAYMOVE : 0)
+                      : (errno = ENOSYS, MAP_FAILED);
     return r;
 }
 
 static int bcn_so_ftruncate(int fd, int64_t size)
 {
     int r = ftruncate(fd, size);
-    if (r < 0)
-        set_linux_errno(linux_errno(errno));
     return r;
 }
 
 static int bcn_so_utimes(const char *path, const struct timeval tv[2])
 {
     int r = utimes(path, tv);
-    if (r < 0)
-        set_linux_errno(linux_errno(errno));
     return r;
 }
 
@@ -787,10 +769,10 @@ static void bcn_so_setbuf(FILE *f, char *buf)
 }
 
 /*
- * The signals of a library of Linux: the numbers, the flags and the masks
- * of Linux. Cosmopolitan has other numbers for some signals on some
- * systems. A handler of the library runs through so_sig_entry(), which
- * gives it the number of Linux, through an enter stub on Windows.
+ * The signals of a library of Linux: Cosmopolitan has the numbers of
+ * Linux on each system, but other flags on some systems, and a mask of 64
+ * bits. A handler of the library runs through so_sig_entry(), and through
+ * an enter stub on Windows.
  */
 struct bcn_linux_sigaction {
     void *handler;
@@ -799,58 +781,10 @@ struct bcn_linux_sigaction {
     void (*restorer)(void);
 };
 
-/* The number of Cosmopolitan of the signal S of Linux, or -1. */
+/* The signal S of Linux, or -1. */
 static int so_sig(int s)
 {
-    int c;
-    switch (s) {
-    case 1: c = SIGHUP; break;
-    case 2: c = SIGINT; break;
-    case 3: c = SIGQUIT; break;
-    case 4: c = SIGILL; break;
-    case 5: c = SIGTRAP; break;
-    case 6: c = SIGABRT; break;
-    case 7: c = SIGBUS; break;
-    case 8: c = SIGFPE; break;
-    case 9: c = SIGKILL; break;
-    case 10: c = SIGUSR1; break;
-    case 11: c = SIGSEGV; break;
-    case 12: c = SIGUSR2; break;
-    case 13: c = SIGPIPE; break;
-    case 14: c = SIGALRM; break;
-    case 15: c = SIGTERM; break;
-    case 16: c = SIGSTKFLT; break;
-    case 17: c = SIGCHLD; break;
-    case 18: c = SIGCONT; break;
-    case 19: c = SIGSTOP; break;
-    case 20: c = SIGTSTP; break;
-    case 21: c = SIGTTIN; break;
-    case 22: c = SIGTTOU; break;
-    case 23: c = SIGURG; break;
-    case 24: c = SIGXCPU; break;
-    case 25: c = SIGXFSZ; break;
-    case 26: c = SIGVTALRM; break;
-    case 27: c = SIGPROF; break;
-    case 28: c = SIGWINCH; break;
-    case 29: c = SIGIO; break;
-    case 30: c = SIGPWR; break;
-    case 31: c = SIGSYS; break;
-    default:
-        /* The real-time signals: 32 to 64 on Linux. */
-        c = s >= 32 && s <= 64 && SIGRTMIN > 0 && SIGRTMIN + (s - 32) <= SIGRTMAX ? SIGRTMIN + (s - 32)
-                                                                                 : -1;
-    }
-    return c > 0 && c <= 64 ? c : -1;
-}
-
-/* The number of Linux of the signal C of Cosmopolitan. */
-static int so_sig_linux(int c)
-{
-    int s;
-    for (s = 1; s <= 64; s++)
-        if (so_sig(s) == c)
-            return s;
-    return c;
+    return s >= 1 && s <= 64 ? s : -1;
 }
 
 /* The flags of Cosmopolitan of the flags F of Linux, with no SA_SIGINFO. */
@@ -893,24 +827,18 @@ static int so_sa_linux(uint64_t c)
     return f;
 }
 
-/* A set of signals of Cosmopolitan of the set of Linux L (128 bytes). */
+/* A set of signals of Cosmopolitan (64 bits) of the set of Linux L (128
+ * bytes): the bits are the same. */
 static void so_sigset(sigset_t *c, const uint64_t *l)
 {
-    int s, cs;
-    sigemptyset(c);
-    for (s = 1; s <= 64; s++)
-        if ((l[(s - 1) / 64] >> ((s - 1) % 64) & 1) && (cs = so_sig(s)) > 0)
-            sigaddset(c, cs);
+    *c = l[0];
 }
 
 /* The set of Linux L (128 bytes) of a set of signals C of Cosmopolitan. */
 static void so_sigset_linux(uint64_t *l, const sigset_t *c)
 {
-    int s, cs;
     memset(l, 0, 128);
-    for (s = 1; s <= 64; s++)
-        if ((cs = so_sig(s)) > 0 && sigismember(c, cs) == 1)
-            l[(s - 1) / 64] |= 1ull << ((s - 1) % 64);
+    l[0] = *c;
 }
 
 /* For each signal of Cosmopolitan with a handler of a library: the
@@ -1298,15 +1226,11 @@ static void so_raw_note(long nr, long err)
 }
 
 /* The system call NR of Linux with the arguments A: the result of Linux,
- * a negative number of Linux for an error. The functions of the shims
- * (above) give errno in the numbers of Linux or of the system: with
- * last_errno at -1, beam_rs___errno_location() gives the number of Linux
- * for both (c_src/rust/cosmo_rust.c). */
+ * a negative error number for an error. */
 static long so_raw_run(long nr, const long *a)
 {
     long r;
     int fl;
-    last_errno = -1;
     switch (so_raw_op(nr)) {
     case SO_RAW_READ: r = bcn_ep_read((int)a[0], (void *)a[1], (size_t)a[2]); break;
     case SO_RAW_WRITE:
@@ -1394,7 +1318,7 @@ static long so_raw_run(long nr, const long *a)
     case SO_RAW_GETCWD:
         /* The system call gives the size with the 0 at the end. */
         if (!getcwd((char *)a[0], (size_t)a[1]))
-            return -(long)*beam_rs___errno_location();
+            return -(long)errno;
         return (long)strlen((char *)a[0]) + 1;
     case SO_RAW_EPOLL_CREATE: r = bcn_glibc_epoll_create((int)a[0]); break;
     case SO_RAW_EPOLL_CREATE1: r = bcn_glibc_epoll_create1((int)a[0]); break;
@@ -1414,7 +1338,7 @@ static long so_raw_run(long nr, const long *a)
         /* The flags of Linux (beam_rs_mmap()). PROT_* are the same. */
         void *p = bcn_glibc_mmap((void *)a[0], (size_t)a[1], (int)a[2], (int)a[3], (int)a[4], a[5]);
         if (p == MAP_FAILED)
-            return -(long)*beam_rs___errno_location();
+            return -(long)errno;
         return (long)p;
     }
     case SO_RAW_MUNMAP: r = bcn_glibc_munmap((void *)a[0], (size_t)a[1]); break;
@@ -1423,7 +1347,7 @@ static long so_raw_run(long nr, const long *a)
     case SO_RAW_MREMAP: {
         void *p = bcn_so_mremap((void *)a[0], (size_t)a[1], (size_t)a[2], (int)a[3], (void *)a[4]);
         if (p == MAP_FAILED)
-            return -(long)*beam_rs___errno_location();
+            return -(long)errno;
         return (long)p;
     }
     case SO_RAW_SOCKET: r = bcn_net_socket((int)a[0], (int)a[1], (int)a[2]); break;
@@ -1465,7 +1389,7 @@ static long so_raw_run(long nr, const long *a)
     case SO_RAW_SYSCALL: r = bcn_glibc_syscall(nr, a[0], a[1], a[2], a[3], a[4], a[5]); break;
     default: return -38; /* ENOSYS */
     }
-    return r < 0 ? -(long)*beam_rs___errno_location() : r;
+    return r < 0 ? -(long)errno : r;
 }
 
 static long so_raw_call(long nr, const long *a)
@@ -1641,7 +1565,7 @@ static void so_sig_entry(int sig, siginfo_t *si, void *ctx)
     if (h && IsWindows() && (sig == SIGSEGV || sig == SIGBUS))
         so_win_fault_addr(si);
     if (h)
-        h(so_sig_linux(sig), si, ctx);
+        h(sig, si, ctx);
     else if (sig == SIGILL)
         so_sig_chain(&so_raw_prev, sig, si, ctx);
     else if (sig == SIGBUS && atomic_load(&so_bus_on))
@@ -1687,7 +1611,7 @@ static int bcn_so_sigaction(int lsig, const struct bcn_linux_sigaction *act,
     int sig = so_sig(lsig), prev_flags = 0, r;
 
     if (sig < 0 || lsig == 9 || lsig == 19) { /* SIGKILL and SIGSTOP */
-        set_linux_errno(22);
+        errno = EINVAL;
         return -1;
     }
     memset(&c, 0, sizeof(c));
@@ -1708,7 +1632,7 @@ static int bcn_so_sigaction(int lsig, const struct bcn_linux_sigaction *act,
             c.sa_handler = (sighandler_t)act->handler;
         } else {
             if (!(call = so_enter(act->handler))) {
-                set_linux_errno(12);
+                errno = ENOMEM;
                 return -1;
             }
             c.sa_sigaction = so_sig_entry;
@@ -1735,10 +1659,8 @@ static int bcn_so_sigaction(int lsig, const struct bcn_linux_sigaction *act,
         so_bus_install(&c);
     }
     pthread_mutex_unlock(&bcn_so_sig_lock);
-    if (r) {
-        set_linux_errno(linux_errno(errno));
+    if (r)
         return -1;
-    }
     if (old) {
         memset(old, 0, sizeof(*old));
         so_sigset_linux(old->mask, &o.sa_mask);
@@ -1765,28 +1687,22 @@ static void *bcn_so_signal(int lsig, void *h)
     return o.handler;
 }
 
-static int bcn_so_raise(int lsig)
+static int bcn_so_raise(int sig)
 {
-    int sig = so_sig(lsig), r;
-    if (sig < 0) {
-        set_linux_errno(22);
+    if (so_sig(sig) < 0) {
+        errno = EINVAL;
         return -1;
     }
-    if ((r = raise(sig)))
-        set_linux_errno(linux_errno(errno));
-    return r;
+    return raise(sig);
 }
 
-static int bcn_so_kill(int pid, int lsig)
+static int bcn_so_kill(int pid, int sig)
 {
-    int sig = lsig ? so_sig(lsig) : 0, r;
-    if (sig < 0) {
-        set_linux_errno(22);
+    if (sig && so_sig(sig) < 0) {
+        errno = EINVAL;
         return -1;
     }
-    if ((r = kill(pid, sig)))
-        set_linux_errno(linux_errno(errno));
-    return r;
+    return kill(pid, sig);
 }
 
 /* The sets of signals of Linux: 128 bytes, a bit for each number. */
@@ -1805,7 +1721,7 @@ static int bcn_so_sigfillset(uint64_t *set)
 static int bcn_so_sigaddset(uint64_t *set, int s)
 {
     if (s < 1 || s > 64) {
-        set_linux_errno(22);
+        errno = EINVAL;
         return -1;
     }
     set[(s - 1) / 64] |= 1ull << ((s - 1) % 64);
@@ -1825,7 +1741,7 @@ static int bcn_so_pthread_sigmask(int how, const uint64_t *set, uint64_t *old)
     if (set)
         so_sigset(&c, set);
     if ((r = pthread_sigmask(h, set ? &c : NULL, &o)))
-        return linux_errno(r);
+        return r;
     if (old)
         so_sigset_linux(old, &o);
     return 0;
@@ -1853,14 +1769,12 @@ static int bcn_so_nftw(const char *dir, void *fn, int fds, int flags)
     void *f = so_enter(fn);
     int r;
     if (!f) {
-        set_linux_errno(12);
+        errno = ENOMEM;
         return -1;
     }
     bcn_so_nftw_fn = (int (*)(const char *, const struct musl_stat *, int, struct FTW *))f;
     r = nftw(dir, so_nftw_entry, fds, flags & (FTW_PHYS | FTW_MOUNT | FTW_DEPTH));
     bcn_so_nftw_fn = prev;
-    if (r == -1)
-        set_linux_errno(linux_errno(errno));
     return r;
 }
 
@@ -1887,7 +1801,6 @@ static const struct {
     { "__cxa_finalize", (void *)bcn_so_cxa_finalize },
     { "__deregister_frame_info", NULL },
     { "__xpg_strerror_r", (void *)bcn_so_xpg_strerror_r },
-    { "__errno_location", (void *)beam_rs___errno_location },
     { "__fprintf_chk", (void *)bcn_fprintf_chk },
     { "__fxstat", (void *)bcn_so_fxstat },
     { "__fxstat64", (void *)bcn_so_fxstat },
@@ -1910,6 +1823,7 @@ static const struct {
     { "__register_frame_info", NULL },
     { "__snprintf_chk", (void *)bcn_snprintf_chk },
     { "__sprintf_chk", (void *)bcn_sprintf_chk },
+    { "__stack_chk_fail", (void *)bcn_stack_chk_fail },
     { "__stack_chk_guard", (void *)&bcn_stack_guard },
     { "__stpcpy_chk", (void *)bcn_stpcpy_chk },
     { "__strcat_chk", (void *)bcn_strcat_chk },
@@ -1998,7 +1912,7 @@ static const struct {
     { "stat", (void *)beam_rs_stat },
     { "stat64", (void *)beam_rs_stat },
     { "statx", (void *)bcn_so_statx },
-    { "strerror", (void *)bcn_so_strerror },
+    { "strerror", (void *)strerror },
     { "syscall", (void *)bcn_glibc_syscall },
     { "utimes", (void *)bcn_so_utimes },
 };
@@ -2425,35 +2339,39 @@ static void so_teb_off_set(void)
  * the stack of a thread.
  *
  * bcn_so_tp_kind: 0 reads the copy of the thread pointer in tpidr_el0
- * (Linux), 1 in the TSD slot __tls_copy_key of libSystem (XNU), 2 in
+ * (Linux), 1 in the TSD slot __tls_xnu_key - 1 of libSystem (XNU), 2 in
  * tpidr_el0 and x18 in the slot bcn_so_teb (Windows). On XNU, a slot with
  * 0 is a thread that the system started (a thread of a dylib that dyld
- * loaded): bcn_so_adopt gives it a thread pointer (below). */
+ * loaded): bcn_so_adopt gives it a thread pointer (below).
+ *
+ * The code that reads tpidr_el0 is in the section .privileged.tpidr.
+ * fixupobj of cosmocc changes "mrs xN, tpidr_el0" to "mov xN, x28" in each
+ * other section. */
+#define BCN_TPIDR_SECTION ".section .privileged.tpidr,\"ax\",%progbits\n"
 int bcn_so_tp_kind __attribute__((visibility("hidden")));
-extern long __tls_copy_key;
 #define BCN_SO_TP_SET                                                                              \
     "\tadrp x9, bcn_so_tp_kind\n"                                                                  \
     "\tldr w9, [x9, #:lo12:bcn_so_tp_kind]\n"                                                      \
     "\tcmp w9, #1\n"                                                                               \
     "\tb.eq 1f\n"                                                                                  \
     "\tmrs x10, tpidr_el0\n"                                                                       \
-    "\thint #0x7f\n" /* fixupobj keeps this mrs */                                                 \
     "\tcbz w9, 2f\n"                                                                               \
     "\tadrp x11, bcn_so_teb_off\n"                                                                 \
     "\tldr x11, [x11, #:lo12:bcn_so_teb_off]\n"                                                    \
     "\tldr x18, [x10, x11]\n"                                                                      \
     "\tb 2f\n"                                                                                     \
-    "1:\tadrp x10, __tls_copy_key\n"                                                               \
-    "\tldr x10, [x10, #:lo12:__tls_copy_key]\n"                                                    \
+    "1:\tadrp x10, __tls_xnu_key\n"                                                                \
+    "\tldr x10, [x10, #:lo12:__tls_xnu_key]\n"                                                     \
     "\tmrs x11, tpidrro_el0\n"                                                                     \
     "\tand x11, x11, #-8\n"                                                                        \
-    "\tldr x10, [x11, x10, lsl #3]\n"                                                              \
+    "\tadd x11, x11, x10, lsl #3\n"                                                                \
+    "\tldr x10, [x11, #-8]\n"                                                                      \
     "\tcbnz x10, 2f\n"                                                                             \
     "\tbl bcn_so_adopt\n"                                                                          \
     "2:\tmov x28, x10\n"
 void bcn_so_tramp(void);
 void bcn_so_tramp_va(void);
-__asm__(".text\n"
+__asm__(BCN_TPIDR_SECTION
         ".balign 16\n"
         ".globl bcn_so_tramp\n"
         ".hidden bcn_so_tramp\n"
@@ -2523,7 +2441,8 @@ __asm__(".text\n"
         "\t.cfi_def_cfa_offset 0\n"
         "\tret\n"
         "\t.cfi_endproc\n"
-        ".size bcn_so_tramp_va, .-bcn_so_tramp_va\n");
+        ".size bcn_so_tramp_va, .-bcn_so_tramp_va\n"
+        ".text\n");
 
 /* The raw system calls of aarch64 (so_raw_stub_write()): the call of the
  * stub, with x16 and x30 in the frame of the stub. */
@@ -2532,7 +2451,7 @@ long so_raw_svc_c(long a0, long a1, long a2, long a3, long a4, long a5, long nr)
 long so_raw_svc_c(long a0, long a1, long a2, long a3, long a4, long a5, long nr)
 {
     long a[6] = { a0, a1, a2, a3, a4, a5 }, r;
-    int e = errno, le = last_errno;
+    int e = errno;
     if (nr == -1) { /* ic ivau (so_raw_ivau_write()) */
         char *line = (char *)(a0 & ~63L);
         __builtin___clear_cache(line, line + 64);
@@ -2541,7 +2460,6 @@ long so_raw_svc_c(long a0, long a1, long a2, long a3, long a4, long a5, long nr)
     }
     r = so_raw_call(nr, a);
     errno = e;
-    last_errno = le;
     return r;
 }
 
@@ -2823,7 +2741,7 @@ static int so_va_name(const char *name, int apple)
 void bcn_so_enter(void);
 void bcn_so_enter_ret(void);
 void *bcn_so_landing __attribute__((visibility("hidden")));
-__asm__(".text\n"
+__asm__(BCN_TPIDR_SECTION
         ".balign 16\n"
         ".globl bcn_so_enter\n"
         ".hidden bcn_so_enter\n"
@@ -2844,7 +2762,6 @@ __asm__(".text\n"
         "\tcbnz x10, 1f\n"
         "\tstr x18, [x28, x9]\n"
         "1:\tmrs x10, tpidr_el0\n"
-        "\thint #0x7f\n" /* fixupobj keeps this mrs */
         "\tcmp x10, x28\n"
         "\tb.eq 2f\n"
         "\tmsr tpidr_el0, x28\n"
@@ -2862,7 +2779,8 @@ __asm__(".text\n"
         "\t.cfi_def_cfa_offset 0\n"
         "\tret\n"
         "\t.cfi_endproc\n"
-        ".size bcn_so_enter, .-bcn_so_enter\n");
+        ".size bcn_so_enter, .-bcn_so_enter\n"
+        ".text\n");
 
 /*
  * The code that runs with the registers of the library (aarch64):
@@ -3334,7 +3252,7 @@ static int bcn_win_pthread_once(pthread_once_t *once, void (*init)(void))
     void *f = so_enter((void *)init);
     if (!f)
         return 12; /* ENOMEM of Linux */
-    return linux_errno(pthread_once(once, (void (*)(void))f));
+    return pthread_once(once, (void (*)(void))f);
 }
 
 static int bcn_win_pthread_key_create(pthread_key_t *key, void (*dtor)(void *))
@@ -3342,7 +3260,7 @@ static int bcn_win_pthread_key_create(pthread_key_t *key, void (*dtor)(void *))
     void *f = so_enter((void *)dtor);
     if (dtor && !f)
         return 12;
-    return linux_errno(pthread_key_create(key, (void (*)(void *))f));
+    return pthread_key_create(key, (void (*)(void *))f);
 }
 
 static int bcn_win_cxa_atexit(void (*fn)(void *), void *arg, void *dso)
@@ -3577,9 +3495,9 @@ static void *so_a64_shim(const char *name)
 #if defined(__x86_64__)
 /* The stack protector of glibc on x86_64 reads its guard at %fs:0x28,
  * with "mov", "sub", "xor" or "cmp". Cosmopolitan has its thread pointer
- * at %gs:0x30 (%fs:0x30 on OpenBSD and NetBSD): on Windows, %gs:0x30 is
- * the address of the TEB. These values stay the same in a thread, so the
- * code reads one of them as its guard. Gives the count of the changes. */
+ * at %fs:0x30, and on macOS at %gs:0x30. On Windows, %gs:0x30 is the
+ * address of the TEB. These values stay the same in a thread, so the code
+ * reads one of them as its guard. Gives the count of the changes. */
 static size_t so_morph_guard(uint8_t *p, size_t n)
 {
     uint8_t *end = p + n;
@@ -3589,7 +3507,7 @@ static size_t so_morph_guard(uint8_t *p, size_t n)
             (p[2] != 0x8b && p[2] != 0x2b && p[2] != 0x33 && p[2] != 0x3b) || (p[3] & 0xc7) != 0x04 ||
             p[4] != 0x25 || p[5] != 0x28 || p[6] || p[7] || p[8])
             continue;
-        if (!IsOpenbsd() && !IsNetbsd())
+        if (IsXnu() || IsWindows())
             p[0] = 0x65;
         p[5] = 0x30;
         p += 8;
@@ -4772,6 +4690,13 @@ static uint32_t so_fs_slot(void)
     return IsWindows() ? 0x1480 + __tls_index * 8 : 0x30;
 }
 
+/* The prefix of the segment of that slot: %gs, and %fs in the test on
+ * Linux, where Cosmopolitan has its thread pointer in %fs. */
+static uint8_t so_fs_seg(void)
+{
+    return IsWindows() || IsXnu() ? 0x65 : 0x64;
+}
+
 static uint8_t *so_put(uint8_t *q, const void *b, size_t n)
 {
     memcpy(q, b, n);
@@ -4781,7 +4706,7 @@ static uint8_t *so_put(uint8_t *q, const void *b, size_t n)
 /* mov %gs:SLOT, R */
 static uint8_t *so_fs_load(uint8_t *q, int r)
 {
-    uint8_t b[5] = { 0x65, (uint8_t)(0x48 | (r >> 3) << 2), 0x8b, (uint8_t)((r & 7) << 3 | 4), 0x25 };
+    uint8_t b[5] = { so_fs_seg(), (uint8_t)(0x48 | (r >> 3) << 2), 0x8b, (uint8_t)((r & 7) << 3 | 4), 0x25 };
     uint32_t slot = so_fs_slot();
     return so_put(so_put(q, b, 5), &slot, 4);
 }
@@ -4983,7 +4908,7 @@ static int so_fs_code(bcn_so_t *s, uint8_t *p, uint8_t *end, int pads)
                     uint8_t *pre = q;
                     while (*pre != 0x64)
                         pre++;
-                    *pre = 0x65;
+                    *pre = so_fs_seg();
                     memcpy(q + x.op.pos_disp, &slot, 4);
                     s->fs_nsites++;
                 }

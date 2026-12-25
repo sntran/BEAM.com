@@ -128,7 +128,7 @@ concurrency:
 # OPENSSL_VERSION, with their commits. So the env here has no version of
 # OpenSSL: the keys of its caches come from the choice.
 env:
-  COSMOCC_VERSION: "4.0.2-patched.9"
+  COSMOCC_VERSION: "5.1.0-patched.1"
   EMSDK_VERSION: "6.0.10"
 
 jobs:
@@ -396,7 +396,7 @@ jobs:
           PARTS_PUT: ${{ runner.temp }}/parts-new
         run: |
           export OUT="$GITHUB_WORKSPACE/build/$OUT_NAME"
-          build/cosmocc/bin/make
+          build/cosmocc/bin/gmake
           CCACHE_DIR=build/ccache ccache -s
 
       # The step test of the Makefile: the file runs a program, and builds one
@@ -409,7 +409,7 @@ jobs:
         env:
           CC: cosmocc
           AR: cosmoar
-        run: OUT="$GITHUB_WORKSPACE/build/$OUT_NAME" timeout 120 build/cosmocc/bin/make test
+        run: OUT="$GITHUB_WORKSPACE/build/$OUT_NAME" timeout 120 build/cosmocc/bin/gmake test
 
       # The NIF files of FILE_NIFS (scripts/file_nifs.sh): the native NIF
       # objects of a release of another project, with their SHA-256 of

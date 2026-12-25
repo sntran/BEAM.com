@@ -47,6 +47,8 @@
 #define AGENT_SQOS_PRESENT 0x00100000u
 #define AGENT_SQOS_IDENTIFICATION 0x00010000u
 
+#define AGENT_NO_HANDLE (-1) /* INVALID_HANDLE_VALUE of Windows */
+
 /* The agent: a handle of Windows, or a socket. */
 struct agent {
     int64_t handle;
@@ -55,7 +57,7 @@ struct agent {
 
 static int agent_open(const char *path, struct agent *a)
 {
-    a->handle = kNtInvalidHandleValue;
+    a->handle = AGENT_NO_HANDLE;
     a->fd = -1;
     if (IsWindows()) {
         char16_t name[AGENT_PATH];
@@ -74,7 +76,7 @@ static int agent_open(const char *path, struct agent *a)
                                    kNtOpenExisting,
                                    AGENT_SQOS_PRESENT | AGENT_SQOS_IDENTIFICATION,
                                    0);
-            if (a->handle != kNtInvalidHandleValue)
+            if (a->handle != AGENT_NO_HANDLE)
                 return 0;
             /* All the instances of the pipe are in use: try again after
              * 100 ms, for 5 s. Cosmopolitan has no WaitNamedPipe(). */

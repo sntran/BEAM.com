@@ -27,7 +27,7 @@
 #
 # Environment:
 #   OTP_VERSION      OTP git tag without "OTP-" (default 29.2)
-#   COSMOCC_VERSION  cosmocc release to download (default 4.0.2-patched.9:
+#   COSMOCC_VERSION  cosmocc release to download (default 5.1.0-patched.1:
 #                    the cosmocc of github.com/sntran/cosmopolitan, with
 #                    the changes of its PATCHES.md). For another release,
 #                    give COSMOCC_URL and COSMOCC_SHA256 too
@@ -147,14 +147,14 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OTP_VERSION=${OTP_VERSION:-29.2}
-COSMOCC_VERSION=${COSMOCC_VERSION:-4.0.2-patched.9}
+COSMOCC_VERSION=${COSMOCC_VERSION:-5.1.0-patched.1}
 OPENSSL_VERSION=${OPENSSL_VERSION:-4.0.4}
 EMSDK_VERSION=${EMSDK_VERSION:-6.0.10}
 # The pins of the sources of the default versions: the commit of each
 # git tag (a tag can move), and the SHA-256 of each download (a release
 # asset can change). For another version, give its pin too.
 OTP_COMMIT=${OTP_COMMIT:-4a11817e5a5d17296c59884a4639e6e81ea56da3}
-COSMOCC_SHA256=${COSMOCC_SHA256:-5f0085245cf28d0623d2a72b0440b625607bc4e9e0e5e69b57e3f8ab5e0192f2}
+COSMOCC_SHA256=${COSMOCC_SHA256:-3b1e45764b0cc02c98cda6131f69bf4cf0cc7df7ed2361552c002bd43bd61af9}
 COSMOCC_URL=${COSMOCC_URL:-https://github.com/sntran/cosmopolitan/releases/download/$COSMOCC_VERSION/cosmocc-$COSMOCC_VERSION.zip}
 OPENSSL_COMMIT=${OPENSSL_COMMIT:-17b1bb350226597ba99c8670164dc63576f0d715}
 EMSDK_COMMIT=${EMSDK_COMMIT:-a2b92777574c2feda07994cd4f1079a3dfc151f8}
@@ -670,6 +670,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_nif_so.c "$ROOT"/c_src/cosmo/beam_com_nif_macho.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_glibc.c "$ROOT"/c_src/cosmo/beam_com_nif_epoll.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_net.c "$ROOT"/c_src/cosmo/beam_com_nif_tty.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_lock.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_iso.c "$ROOT"/c_src/cosmo/beam_com_ldbl.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_libc.h "$ROOT"/c_src/cosmo/beam_com_nif_cxx.h \
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
@@ -915,7 +916,7 @@ build_vix_nif() {
 # The calls of the C library that a Rust NIF makes with the numbers of
 # Linux (c_src/rust/cosmo_rust.c), and dlopen() and dlsym(), with which
 # Rustler finds the NIF functions of ERTS (c_src/rust/enif_table.c).
-RUST_SHIM_SYMS="syscall clock_gettime clock_nanosleep __errno_location
+RUST_SHIM_SYMS="syscall clock_gettime clock_nanosleep
     pthread_attr_init pthread_attr_destroy pthread_attr_setstacksize
     pthread_attr_getstack pthread_attr_getguardsize pthread_getattr_np
     pthread_create open openat mmap getauxval sched_getaffinity fstat stat
@@ -2091,7 +2092,8 @@ stage_tcc() {
         echo "$key $COSMOCC_VERSION" > "$d/stamp"
     fi
     mkdir -p "$STAGE/lib/beam_com/priv/cc"
-    cp -p "$d"/out/tcc-* "$COSMOCC/bin/make" "$STAGE/lib/beam_com/priv/cc/"
+    cp -p "$d"/out/tcc-* "$STAGE/lib/beam_com/priv/cc/"
+    cp -p "$COSMOCC/bin/gmake" "$STAGE/lib/beam_com/priv/cc/make"
     cp -Rp "$d/out/include" "$STAGE/lib/beam_com/priv/cc/"
     # The file of the C++ compiler that beam.com downloads for C++ code
     # (src/beam_com/beam_com_cxx.erl).
@@ -2637,7 +2639,7 @@ step_test() {
         sh "$ROOT/tests/cosmo/cxx_probe.sh" "$BUILD"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
             log "Checking the shims with a NIF library of Linux for x86_64"
-            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12 dl:7 locks:7; do
+            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12 dl:7 locks:7 mutex:127; do
                 "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
@@ -2687,7 +2689,7 @@ step_test() {
             # personality routine; mask: the mask of sigsetjmp(); deps: the
             # libraries in the folder of the NIF; dl: dlopen(), dlsym() and
             # dladdr() of these libraries; locks: the locks of an older g++.
-            for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0x6f mask:0x2 deps:0xc dl:0x7 locks:0x7; do
+            for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0x6f mask:0x2 deps:0xc dl:0x7 locks:0x7 mutex:0x7f; do
                 $probe_run -w -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"

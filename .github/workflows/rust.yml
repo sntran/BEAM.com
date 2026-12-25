@@ -35,7 +35,7 @@ concurrency:
 
 env:
   OTP_VERSION: "29.2"
-  COSMOCC_VERSION: "4.0.2-patched.9"
+  COSMOCC_VERSION: "5.1.0-patched.1"
   OPENSSL_VERSION: "4.0.4"
 
 jobs:
@@ -157,7 +157,7 @@ jobs:
           CC: cosmocc
           AR: cosmoar
         run: |
-          build/cosmocc/bin/make ELIXIR=1 SQLITE=0 WASM=0 WASM_RUNTIME=none \
+          build/cosmocc/bin/gmake ELIXIR=1 SQLITE=0 WASM=0 WASM_RUNTIME=none \
             EXTRA_NIFS=rusty_csv bundle
           build/beam.com --version | tee version.txt
           grep -q 'Linked NIFs.* rusty_csv-' version.txt

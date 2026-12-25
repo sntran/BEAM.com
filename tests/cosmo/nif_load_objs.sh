@@ -31,6 +31,9 @@ x86_64-linux-cosmo-objcopy --keep-global-symbol=dead_live dead.x86_64.r dead.x86
 aarch64-linux-cosmo-objcopy --keep-global-symbol=dead_live dead.aarch64.r dead.aarch64.o
 x86_64-linux-cosmo-ld -r -o tlsbig.x86_64.o nif_load_tls_big.o
 aarch64-linux-cosmo-ld -r -o tlsbig.aarch64.o .aarch64/nif_load_tls_big.o
+# The thread pointer as the code of cosmocc 4 reads it: x86_64 only.
+printf '\t.globl old_tls\nold_tls:\tmovq %%gs:0x30, %%rax\n\tret\n' > old_tls.s
+x86_64-linux-cosmo-as -o oldtls.x86_64.o old_tls.s
 # A module far from the program: aarch64 only (map_module).
 aarch64-unknown-cosmo-cc -O2 -mcmodel=large -c "$here/nif_load_far.c" -o far.aarch64.o
 # The range of PREL32 to the program: aarch64 only (map_module).
@@ -51,6 +54,7 @@ emit() {
     emit tls_aarch64 tls.aarch64.o
     emit tlsbig_x86_64 tlsbig.x86_64.o
     emit dead_x86_64 dead.x86_64.o
+    emit oldtls_x86_64 oldtls.x86_64.o
     emit dead_aarch64 dead.aarch64.o
     emit tlsbig_aarch64 tlsbig.aarch64.o
     emit far_aarch64 far.aarch64.o

@@ -30,7 +30,7 @@ order, with `git apply`.
 | | `erts/emulator/beam/sys.h` | No `ERTS_LOW_WRITE` section with Cosmopolitan. | C1, O3 |
 | | `erts/emulator/sys/common/erl_mmap.h` | No `MAP_FIXED` over a reservation (Windows). | C12 |
 | | `erts/emulator/sys/common/erl_poll.c` | `FD_SETSIZE` when `sysconf(_SC_OPEN_MAX)` fails. | C15 |
-| | `erts/emulator/sys/unix/erl_main.c`, `erl_child_setup.c` | The helper programs are linked into the file, another program of `/zip` runs from a real file (`beam_com_exec_helper()`), and an APE file starts with the APE loader. `erl_child_setup`: the `fork()` of libSystem on macOS arm64, and the loop over `/dev/fd` when `closefrom()` fails. | O9, C11, C31, C36, C37 |
+| | `erts/emulator/sys/unix/erl_main.c`, `erl_child_setup.c` | The helper programs are linked into the file, another program of `/zip` runs from a real file (`beam_com_exec_helper()`), and an APE file starts with the APE loader. `erl_child_setup`: the `fork()` of libSystem on macOS arm64. | O9, C11, C31, C36 |
 | | `erts/emulator/sys/unix/sys.c` | Stop when `/dev/null` does not open. | O15 |
 | | `erts/emulator/sys/unix/sys_drivers.c` | The linked helper programs; no `erl_child_setup` on Windows or when `fork()` fails; the child closes the end of the emulator; `posix_spawn()` of libSystem for `erl_child_setup` on macOS arm64. | O9, O12, O16, C16, C32 |
 | | `erts/emulator/sys/unix/sys_uds.c` | The `struct cmsghdr` of BSD and XNU. | C17 |
@@ -169,26 +169,12 @@ order, with `git apply`.
 ## Cosmopolitan
 
 The fixes of Cosmopolitan are in the toolchain, not in this directory:
-the build uses cosmocc 4.0.2-patched.9 of
+the build uses cosmocc 5.1.0-patched.1 of
 [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan). Its
 [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md)
-lists one commit for each fix:
-
-| Fix | Items |
-|---|---|
-| The code of the x86_64 APE loader can be read. | C49 |
-| The APE loader of macOS arm64 checks that the fixed addresses of the program are free. | C51, C57 |
-| `pledge()` "inet" allows the buffer options of a socket. | C47 |
-| `unveil()` "c" controls the removal of files. | C50 |
-| `poll()` of Windows for any count of sockets, with a wait of the wall clock. | C61, C62 |
-| `select()` of Windows above 128 fds, and an error in each set that asked for it. | C61, C63 |
-| `close()` of Windows does not flush a written file. | C64 |
-| `rmdir()` of Windows fails at once for a directory with a real entry. | C68 |
-| The Windows layer of the aarch64 libc, and the loader `bin/ape-arm64.exe`. | C58 |
-| A wait of macOS with a deadline that passed ends at once. | C69 |
-| A semaphore wait of nsync on NetBSD waits again after EINTR. | C71 |
-| `siglongjmp()` on aarch64 keeps x19 of the caller. | C72 |
-| A signal handler on aarch64 gets the thread pointer when the interrupted code holds another value in x28. | C73 |
+lists one commit for each fix, with the systems and the item of
+`docs/UPSTREAM.md`: C34, C45, C47 to C51, C53, C57, C58, C61 to C63, C69,
+C72, C73, C75, C76, C78, C81, C82, C86 and C87.
 
 ## Changes that are not patch files
 

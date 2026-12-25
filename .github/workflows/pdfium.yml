@@ -35,7 +35,7 @@ concurrency:
 
 env:
   OTP_VERSION: "29.2"
-  COSMOCC_VERSION: "4.0.2-patched.9"
+  COSMOCC_VERSION: "5.1.0-patched.1"
   OPENSSL_VERSION: "4.0.4"
 
 jobs:
@@ -182,7 +182,7 @@ jobs:
           AR: cosmoar
         run: |
           ls -l build/pdfium/x64/libpdfium.a build/pdfium/arm64/libpdfium.a
-          build/cosmocc/bin/make ELIXIR=1 SQLITE=0 WASM=0 WASM_RUNTIME=none \
+          build/cosmocc/bin/gmake ELIXIR=1 SQLITE=0 WASM=0 WASM_RUNTIME=none \
             EXTRA_NIFS=ex_pdfium PDFIUM="$PWD/build/pdfium" bundle
           build/beam.com --version | tee version.txt
           grep -q 'Linked NIFs.* ex_pdfium-' version.txt

@@ -15,7 +15,7 @@ applies the patches, builds a small OTP and makes `build/beam.com`:
 
 ```sh
 make toolchain               # downloads cosmocc, with its own GNU make 4.4
-build/cosmocc/bin/make       # all the steps
+build/cosmocc/bin/gmake       # all the steps
 ```
 
 Any GNU make 4.3 or later works. CI uses the make of cosmocc, so the
@@ -23,9 +23,9 @@ build does not depend on the make of the host.
 
 The build downloads:
 
-- cosmocc 4.0.2-patched.9 (the compiler and Cosmopolitan Libc) of
+- cosmocc 5.1.0-patched.1 (the compiler and Cosmopolitan Libc) of
   [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
-  official cosmocc 4.0.2 with the fixes of its
+  official cosmocc 5.1.0 with the fixes of its
   [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md),
   the Windows layer of the aarch64 libc, and the loader
   `bin/ape-arm64.exe` of Windows on ARM64;
@@ -74,7 +74,7 @@ versions, `JIT=0` (the interpreter, `beam-emu.com`), `SQLITE=0`,
 start on Windows on ARM64). For example:
 
 ```sh
-build/cosmocc/bin/make JIT=0 OUT=build/beam-emu.com
+build/cosmocc/bin/gmake JIT=0 OUT=build/beam-emu.com
 ```
 
 The OTP build runs the APE tools that it builds. If Linux cannot run
