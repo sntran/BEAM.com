@@ -1606,8 +1606,8 @@ the wrap of `bind()` gave the libc a longer copy of the address.
 
 ### C54. symlink() on Windows reads a relative target from the working directory
 
-**Status:** HEAD (`libc/calls/symlinkat-nt.c`). Seen on Windows Server
-2025 (x86_64).
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2
+(`libc/calls/symlinkat-nt.c`). Seen on Windows Server 2025 (x86_64).
 
 **Symptom.** `mix release` of a Phoenix app on Windows makes a release
 with no `priv` of the app, so the server gives 404 for each static
@@ -1637,15 +1637,9 @@ int main(void) {
 }
 ```
 
-**Workaround in BEAM.com.** `__wrap_symlink()` and `__wrap_symlinkat()`
-of `c_src/cosmo/beam_com_fs.c` read a relative target from the
-directory of the link. When it is a directory, they add a `/` at the end
-of the target, and Cosmopolitan then makes a link to a directory.
-`readlink()` gives the target with the `/`.
-
-**Possible upstream fix.** For a relative target, call
-`GetFileAttributes()` on the directory of the link joined with the
-target.
+**Fix.** `sys_symlinkat_nt()` of 5.1.0 reads a relative target from the
+directory of the link. `tests/programs/file_names_check.erl` checks it.
+Before, the wrap of `symlink()` in BEAM.com added a `/` to such a target.
 
 ### C55. The path functions change the name of a named pipe
 
