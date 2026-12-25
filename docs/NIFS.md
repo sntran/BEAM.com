@@ -683,6 +683,11 @@ name that the object needs and that the table does not have, all in one
 run. CI runs it on the objects of the store before a program loads
 them.
 
+A header of the libc can put a different function in place of the one
+that the code calls. Example: with cosmocc 5.1.0, `fcntl(fd, F_GETFD)`
+calls `__fcntl_getfd()`. `tests/cosmo/nif_names.c` uses such macros, and
+`steps.sh test` checks with `nif_needs.com` that the table has the names.
+
 ### The NIF files of beam.com
 
 The directory `lib/beam_com/priv/nifs/APP-VSN` of the zip of `beam.com`

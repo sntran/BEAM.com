@@ -2611,6 +2611,13 @@ step_test() {
         fi
         cat "$BUILD/test.out"
         grep -q ': no no_such_function$' "$BUILD/test.out"
+        # The table holds each function that a header of the libc puts in
+        # place of another function (tests/cosmo/nif_names.c).
+        for opt in -O0 -O2; do
+            x86_64-unknown-cosmo-cc $opt -Wall -c -o "$BUILD/nif_names.o" \
+                "$ROOT/tests/cosmo/nif_names.c"
+            "$BUILD/nif_needs.com" "$BUILD/nif_names.o"
+        done
         # The check of the precompiled NIF libraries of Linux and macOS
         # (tests/cosmo/nif_so_check.c) builds: tests/run.sh loads such a
         # library in beam.com (tests/programs/so_check.erl).
