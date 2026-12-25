@@ -3293,6 +3293,29 @@ first file, and starts again after an error.
 
 **Possible upstream fix.** A larger buffer.
 
+### C102. Windows: PowerShell stops at once when no console window exists
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/proc/creationflags-nt.c`). Not in 4.0.2.
+
+**Cause.** When `GetConsoleWindow()` gives nothing, 5.1.0 starts each new
+program with `DETACHED_PROCESS`, so that no window opens for it. The program
+then has no console. PowerShell and other programs of .NET stop at once
+without a console. A process has no console window when it is a service or a
+scheduled task, or when another program starts it with `CREATE_NO_WINDOW`,
+as in CI.
+
+**Symptom.** `powershell -Command "Write-Output hi; exit 3"` from a port
+gives no output and the status 0.
+
+**Workaround in BEAM.com.** `__wrap___get_creation_flags_nt()` of
+`c_src/cosmo/beam_com.c`. When this process has a console, also one with no
+window, the program gets it. Else the program gets a new console with no
+window (`CREATE_NO_WINDOW`). 4.0.2 opened a window in the second case.
+`tests/programs/peer_check.erl` checks PowerShell.
+
+**Possible upstream fix.** The same in `__get_creation_flags_nt()`.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +

@@ -54,9 +54,11 @@
 
 /* Cosmopolitan internals used for the Windows setup (see below). */
 #include "libc/calls/sysdir.internal.h"     /* GetHostsTxtPath() */
+#include "libc/nt/console.h"                /* GetConsoleCP() */
 #include "libc/nt/dll.h"                    /* LoadLibrary(), GetProcAddress() */
 #include "libc/nt/enum/creationdisposition.h" /* kNtCreateAlways */
 #include "libc/nt/enum/fileflagandattributes.h" /* kNtFileAttributeHidden */
+#include "libc/nt/enum/processcreationflags.h" /* kNtCreateNoWindow */
 #include "libc/nt/files.h"                  /* GetFileAttributes() */
 #include "libc/nt/runtime.h"                /* ExitProcess() */
 #include "libc/nt/systeminfo.h"             /* GetTempPath() */
@@ -355,6 +357,24 @@ int64_t __wrap_CreateFile(const char16_t *path, uint32_t access, uint32_t share,
     if (disposition == kNtCreateAlways && (old = GetFileAttributes(path)) != -1u)
         attributes |= old & (kNtFileAttributeHidden | kNtFileAttributeSystem);
     return __real_CreateFile(path, access, share, security, disposition, attributes, from);
+}
+
+/* The console of a new program on Windows (UPSTREAM.md C102). When a process
+ * has no console window (a service, or a program that another one starts
+ * with no window), 5.1.0 starts each program with no console at all
+ * (DETACHED_PROCESS), so that no window opens. But PowerShell and other
+ * programs of .NET then stop at once, with status 0 and no output. This
+ * gives the program the console of this process, or a new one with no
+ * window when this process has none (CONSOLE_WRAPS). */
+uint32_t __wrap___get_creation_flags_nt(void);
+
+uint32_t __wrap___get_creation_flags_nt(void)
+{
+    uint32_t flags = __get_pib()->dwCreationFlags;
+
+    if (!(flags & kNtDetachedProcess) && !GetConsoleCP())
+        flags |= kNtCreateNoWindow;
+    return flags;
 }
 
 /* readdir() of a directory with large offsets (UPSTREAM.md C80). The

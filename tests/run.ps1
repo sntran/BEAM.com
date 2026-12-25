@@ -393,7 +393,7 @@ if (Test-Path "examples") {
     if (Test-Path (Join-Path $Dir "peer_check.b.com")) {
         $peerLine = 'release [0-9]+, sum 6, own code true, error boom, bytes 1000000, sent 1000000'
         Check "peer_check.b.com" ("(?m)^peer standard_io: $peerLine`$@@(?m)^peer tcp: $peerLine`$@@(?m)^exit status 3`$@@(?m)^cmd hello`$@@(?m)^slow reader 200000`$@@(?m)^halt reader 65537`$" +
-            '@@(?m)^native reader true$@@(?m)^closed listen socket refused$@@(?m)^find executable true$@@(?m)^script ok$@@(?m)^nouse_stdio fd ping$@@(?m)^arguments true$') @()
+            '@@(?m)^native reader true$@@(?m)^powershell ok$@@(?m)^closed listen socket refused$@@(?m)^find executable true$@@(?m)^script ok$@@(?m)^nouse_stdio fd ping$@@(?m)^arguments true$') @()
     }
     # A run: the executable in the cache, with the arguments after "--"
     # and the exit status of the program (no port program: also here).

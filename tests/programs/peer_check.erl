@@ -27,12 +27,14 @@
 %%   halt reader 65537
 %%
 %% Then, on Windows only, a native port program that waits in large reads
-%% (the free space of the write end of the pipe is then 0), and on each
-%% system a listen socket that a port program must not get,
-%% os:find_executable/1 (on Windows, with the suffix .exe), a "#!" script
-%% as a port program, and a port program with nouse_stdio (fds 3 and 4):
+%% (the free space of the write end of the pipe is then 0), and PowerShell,
+%% which needs a console (docs/UPSTREAM.md, C102). Then, on each system, a
+%% listen socket that a port program must not get, os:find_executable/1 (on
+%% Windows, with the suffix .exe), a "#!" script as a port program, and a
+%% port program with nouse_stdio (fds 3 and 4):
 %%
 %%   native reader true
+%%   powershell ok
 %%   closed listen socket refused
 %%   find executable true
 %%   script ok
@@ -57,6 +59,7 @@ main(_) ->
     slow_reader(200000),
     halt_reader(Exe),
     native_reader(),
+    powershell(),
     closed_socket(Exe),
     find_executable(),
     script(Exe),
@@ -112,6 +115,27 @@ native_reader() ->
             io:format("native reader ~p~n", [Ok]);
         _ ->
             ok
+    end.
+
+%% On Windows: PowerShell needs a console, but this process can have none, or
+%% one with no window, for example in CI.
+powershell() ->
+    case os:type() of
+        {unix, windows} ->
+            Port = open_port({spawn_executable, os:find_executable("powershell")},
+                             [binary, exit_status,
+                              {args, ["-NoProfile", "-Command", "Write-Output ok; exit 3"]}]),
+            io:format("powershell ~ts~n", [powershell(Port, <<>>)]);
+        _ ->
+            ok
+    end.
+
+powershell(Port, Acc) ->
+    receive
+        {Port, {data, Data}} -> powershell(Port, <<Acc/binary, Data/binary>>);
+        {Port, {exit_status, 3}} -> string:trim(Acc);
+        {Port, {exit_status, Status}} -> io_lib:format("~s, status ~b", [string:trim(Acc), Status])
+    after 60000 -> "no end in 60 s"
     end.
 
 native_lines(_Port, 10001) ->
