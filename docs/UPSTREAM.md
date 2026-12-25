@@ -2813,10 +2813,10 @@ back `msg_controllen` and `msg_flags`. `recvmsg()` must not convert the
 address buffer before the call: it can give the kernel a buffer of
 `sizeof(union sockaddr_storage_bsd)` bytes.
 
-On Linux, the `pledge()` of Cosmopolitan puts `sendmsg` under the
-promise `sendfd` and `recvmsg` under `recvfd`. Under `--allow-net`
-without `--allow-run`, these calls of the NIF thus give `eperm`
-(`docs/SANDBOX.md`). This is not a fault.
+On Linux, the `pledge()` of 5.1.0 permits `sendmsg` and `recvmsg` with the
+promise `dns`, which `--allow-net` gives. In 4.0.2 they needed the promises
+`sendfd` and `recvfd`, so these calls of the NIF gave `eperm` with no
+`--allow-run`.
 
 ### C80. `readdir()` stops the program for a directory with large offsets
 

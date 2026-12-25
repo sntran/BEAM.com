@@ -5,6 +5,9 @@ notes of its release.
 
 ## Unreleased
 
+- `socket:sendmsg/2` and `socket:recvmsg/2` work on Linux with
+  `--allow-net`, also with no `--allow-run`. A host that is not in the
+  list gives `{error, eacces}`.
 - `beam.com` is a build of Cosmopolitan 5.1.0. An error of the system has
   the same name on each system, with the numbers of Linux. A native NIF
   object of cosmocc 4 does not load: compile it again with cosmocc 5.1.0 or

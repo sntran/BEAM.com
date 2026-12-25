@@ -613,13 +613,13 @@ if (Test-Path "examples") {
             $tcp = $ports[2].Value
             $env:BEAM_COM_ALLOW = "net=*.test.example:$tcp"
             $env:BEAM_COM_DNS_UPSTREAM = "127.0.0.1:$dns"
-            Check "sandbox_none.com" 'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg 127.0.0.1: error eacces@@done' `
+            Check "sandbox_none.com" 'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg a.test.example: ok@@nifmsg 127.0.0.1: error eacces@@done' `
                 @("connect", "a.test.example", $tcp, "connect", "big.test.example", $tcp,
                   "connect", "alias.test.example", $tcp, "connect", "test.example", $tcp,
                   "connect", "other.example", $tcp, "connect", "a.test.example", $dns,
                   "connect", "127.0.0.2", $tcp, "udp", "127.0.0.1", $dns,
                   "nifconnect", "a.test.example", $tcp, "nifconnect", "127.0.0.2", $tcp,
-                  "nifudp", "127.0.0.1", $dns, "nifmsg", "127.0.0.1", $dns)
+                  "nifudp", "127.0.0.1", $dns, "nifmsg", "a.test.example", $tcp, "nifmsg", "127.0.0.1", $dns)
             Remove-Item Env:BEAM_COM_ALLOW, Env:BEAM_COM_DNS_UPSTREAM
         }
         Stop-Process -Id $fake.Id -Force -ErrorAction SilentlyContinue

@@ -1337,19 +1337,13 @@ time.sleep(120)' "$claims/in/srv.sock" &
         if [ "$os" = linux ]; then
             supervisor='the supervisor checks the calls@@'
         fi
-        # sendmsg needs the promise sendfd of pledge() on Linux, which
-        # only --allow-run gives (docs/SANDBOX.md).
-        msgerr=eacces
-        if [ "$os" = linux ]; then
-            msgerr=eperm
-        fi
-        check sandbox_none.com "${supervisor}"'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg 127.0.0.1: error '"$msgerr"'@@done' \
+        check sandbox_none.com "${supervisor}"'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg a.test.example: ok@@nifmsg 127.0.0.1: error eacces@@done' \
             connect a.test.example "$tcp" connect big.test.example "$tcp" \
             connect alias.test.example "$tcp" connect test.example "$tcp" \
             connect other.example "$tcp" connect a.test.example "$dns" \
             connect 127.0.0.2 "$tcp" udp 127.0.0.1 "$dns" \
             nifconnect a.test.example "$tcp" nifconnect 127.0.0.2 "$tcp" \
-            nifudp 127.0.0.1 "$dns" nifmsg 127.0.0.1 "$dns"
+            nifudp 127.0.0.1 "$dns" nifmsg a.test.example "$tcp" nifmsg 127.0.0.1 "$dns"
         # On Linux, without the supervisor of the calls: the wraps of the
         # libc (as on the other systems).
         if [ "$os" = linux ]; then
