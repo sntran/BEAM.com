@@ -3157,13 +3157,13 @@ headers.
 ### C94. The error of a socket (`SO_ERROR`) is not a number of Linux
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
-(`libc/sock/getsockopt.c` and `getsockopt-nt.c`). On Windows, 4.0.2 has
-the same fault. On macOS and the BSDs, 4.0.2 does not have it, because
-its `errno` has the numbers of the system.
+(`libc/sock/getsockopt.c` and `getsockopt-nt.c`). On macOS and the BSDs,
+4.0.2 does not have it, because its `errno` has the numbers of the
+system.
 
 **Symptom.** On macOS, FreeBSD, NetBSD and OpenBSD, `gen_tcp:connect/3` to
 a port with no listener gives `{error, enodata}`, not `econnrefused`. On
-Windows, a program gets 0, thus "no error".
+Windows, a program gets the number of Winsock (10061).
 
 **Reproducer.** A `connect()` with `O_NONBLOCK` to such a port, then
 `poll()`, then `getsockopt(fd, SOL_SOCKET, SO_ERROR, ...)`
@@ -3174,8 +3174,8 @@ Windows, a program gets 0, thus "no error".
 wrapper of a system call changes the number, but `getsockopt()` gives the
 value of `SO_ERROR` as the kernel wrote it. On Windows,
 `sys_getsockopt_nt()` reads the error and changes its number. Then it
-continues and asks Winsock again. Winsock clears the error at the first
-read, so the second value is 0.
+continues and asks Winsock again. This writes the number of Winsock over
+the first value.
 
 **Workaround in BEAM.com.** `__wrap_getsockopt()` in
 `c_src/cosmo/beam_com_sock.c`, for the emulator and the NIF libraries.

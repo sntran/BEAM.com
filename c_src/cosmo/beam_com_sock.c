@@ -38,8 +38,8 @@
  * docs/UPSTREAM.md). After a connect() that does not wait, ERTS and the
  * NIF libraries read it with getsockopt(). The numbers of errno are the
  * ones of Linux, but the libc gives the number of the kernel on macOS and
- * the BSDs: a refused connection was enodata (61). On Windows, the libc
- * asks Winsock two times, and the second answer is always 0.
+ * the BSDs: a refused connection was enodata (61). On Windows, it gives the
+ * number of Winsock (10061).
  */
 #include <errno.h>
 #include <fcntl.h>
