@@ -35,11 +35,13 @@ defmodule BeamCom.CheckFormatTest do
     # ELF copy of assimilate.
     elf = File.read!(Path.join(copies, "good.com.x86_64.elf"))
 
+    # Each message is a regular expression: cosmocc selects the address of
+    # the program.
     broken = [
       {"zip.com", binary_part(data, 0, byte_size(data) - 22), "zip: "},
-      {"pe.com", writable_text(data), "pe: .text: writable code"},
+      {"pe.com", writable_text(data), "pe: \\.text: writable code"},
       {"elf.com", rwx_load(data, elf),
-       "elf x86_64: LOAD at 0x0000000000400000: writable and executable"},
+       "elf x86_64: LOAD at 0x[0-9a-f]{16}: writable and executable"},
       {"macho.com", rwx_segment(data), "macho: __APE1: starts writable and executable"}
     ]
 
@@ -47,7 +49,7 @@ defmodule BeamCom.CheckFormatTest do
       file = write(dir, name, bytes)
       {out, status} = check(file, copies)
       assert status == 1, out
-      assert out =~ "FAIL #{file}: #{message}"
+      assert out =~ Regex.compile!("^FAIL #{Regex.escape(file)}: #{message}", "m")
       File.rm!(file)
     end
 

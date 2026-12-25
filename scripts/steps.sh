@@ -264,6 +264,9 @@ TIMER_WRAPS="-Wl,--wrap=NtSetTimerResolution"
 # SIGSYS on macOS and the BSD systems (c_src/cosmo/beam_com.c, C70 of
 # docs/UPSTREAM.md).
 EXEC_WRAPS="-Wl,--wrap=__sys_execve"
+# The check of the names of new files (c_src/cosmo/beam_com.c, C89 of
+# docs/UPSTREAM.md).
+NAME_WRAPS="-Wl,--wrap=__is_evil_path"
 # lseek() of a directory on FreeBSD and NetBSD, for readdir()
 # (c_src/cosmo/beam_com.c, C80 of docs/UPSTREAM.md).
 DIR_WRAPS="-Wl,--wrap=lseek"
@@ -1956,10 +1959,11 @@ step_multicall() {
     # and the wrap of SOCK_WRAPS (sockets on Windows) in beam_com_sock.c,
     # and the wrap of TIMER_WRAPS (the timer of Windows) in beam_com.c,
     # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c,
+    # and the wrap of NAME_WRAPS (the names of new files) in beam_com.c,
     # and the wraps of DIR_WRAPS (lseek() of a directory) and of
     # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c.
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR \
-        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
+        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $NAME_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
         "STATIC_NIFS=$nifs" "$ERL_TOP/bin/$t/beam.$FLAVOR"
 }
 

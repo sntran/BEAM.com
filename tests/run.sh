@@ -1748,6 +1748,9 @@ ln -s "$tmp.loop2" "$tmp.loop1"
 ln -s "$tmp.loop1" "$tmp.loop2"
 check beam.com '^eloop$' elixir -e "{:error, e} = File.read(\"$tmp.loop1\"); IO.puts(e)"
 rm -f "$tmp.loop1" "$tmp.loop2"
+# The names of new files, and mkdir() of a path that ends with ".." (C89
+# of docs/UPSTREAM.md).
+check beam.com '^file_names_check: ok$' tests/programs/file_names_check.erl
 check beam.com '^Mix 1\.' mix --version
 if [ -f "$dir/beam.com" ]; then
     here=$(pwd)

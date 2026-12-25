@@ -197,6 +197,31 @@ int __wrap_mkdir(const char *path, mode_t mode)
     return rc;
 }
 
+/* The names of new files and directories (UPSTREAM.md C89). Since 5.1.0,
+ * mkdir(), rename(), mknod() and open() with O_CREAT refuse a name (EILSEQ)
+ * that has a newline, a tab or bytes that are not UTF-8, or that ends with
+ * a dot or a space. The check permits "." and "..", but it finds them only
+ * in a path with no slash: mkdir("a/..") gave EILSEQ, not EEXIST, and thus
+ * File.mkdir_p("a/../b") of Elixir failed. The emulator is linked with
+ * -Wl,--wrap=__is_evil_path (NAME_WRAPS of steps.sh). As in a native BEAM,
+ * the kernel of a Unix system decides. On Windows, "foo." would make the
+ * file "foo", so the check stays, for the last part of the path only. */
+bool __real___is_evil_path(const char *path);
+bool __wrap___is_evil_path(const char *path);
+
+bool __wrap___is_evil_path(const char *path)
+{
+    const char *name, *end = path + strlen(path);
+
+    if (!beam_com_is_windows())
+        return false;
+    while (end > path && end[-1] == '/')
+        end--;
+    for (name = end; name > path && name[-1] != '/';)
+        name--;
+    return __real___is_evil_path(name);
+}
+
 /* readdir() of a directory with large offsets (UPSTREAM.md C80). The
  * emulator is linked with -Wl,--wrap=lseek (DIR_WRAPS of steps.sh). On
  * FreeBSD and NetBSD, readdir() of Cosmopolitan asks for the offset of the

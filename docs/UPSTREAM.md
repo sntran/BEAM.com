@@ -3042,6 +3042,44 @@ of `__tls_get_addr()` before the link. It knows the general dynamic and the
 local dynamic form, and gives an error for each other form.
 `tests/cosmo/rust_link_check.sh` checks both forms.
 
+### C89. mkdir() of a path that ends with `..` gives `EILSEQ`
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/isevilpath.c`). 4.0.2 does not have this check.
+
+**Symptom.** `File.mkdir_p("a/../b")` of Elixir fails with `unknown POSIX
+error: eilseq` on each system.
+
+**Reproducer.**
+
+```c
+#include <errno.h>
+#include <stdio.h>
+#include <sys/stat.h>
+int main(void) {
+  mkdir("a", 0755);
+  if (mkdir("a/..", 0755)) printf("%s\n", errno == EEXIST ? "ok" : "not EEXIST");
+}
+```
+
+**Cause.** `mkdir()`, `mknod()`, `rename()`, and `open()` with `O_CREAT` ask
+`__is_evil_path()`. It refuses a name that has a control character or bytes
+that are not UTF-8, or that ends with a dot or a space, because Windows
+changes such a name. It permits `.` and `..`. But the loop that looks for
+the last part of the path stops at the slash, not after it. So for `a/..`
+the last part is `/..`, which ends with a dot.
+
+**Workaround in BEAM.com.** The emulator is linked with
+`-Wl,--wrap=__is_evil_path` (`NAME_WRAPS` of `scripts/steps.sh`). On
+Windows, `__wrap___is_evil_path()` in `c_src/cosmo/beam_com.c` gives the
+real function only the last part of the path. On Unix it permits each name,
+and the kernel decides, as with a native BEAM: a program of Erlang can make
+the file `foo.`. `tests/programs/file_names_check.erl` checks both on each
+system.
+
+**Possible upstream fix.** In the loop of `__is_evil_path()`, compare
+`c[-1]` with the slash before `--c`.
+
 ### C91. The compilers do not know `-MQ`
 
 **Status:** 5.1.0 and the master branch of 2026-12-24

@@ -817,6 +817,8 @@ Set-Content -Path $escript -Encoding ascii -Value @(
     'main(Args) -> io:format("escript: ~p ~p~n", [Args, erlang:system_info(schedulers)]).')
 Check "beam.com" 'escript: \["a","b c"\] 1' @("escript", $escript, "a", "b c")
 Check "beam.com" '(?m)^55\r?$' @("elixir", "-e", "IO.puts(Enum.sum(1..10))")
+# mkdir() of a path that ends with ".." (C89 of docs/UPSTREAM.md).
+Check "beam.com" '(?m)^file_names_check: ok' @("tests/programs/file_names_check.erl")
 foreach ($t in @("mix", "elixir")) {
     New-Item -ItemType HardLink -Path (Join-Path $Dir "$t.com") -Target (Join-Path $Dir "beam.com") -Force | Out-Null
 }
