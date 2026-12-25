@@ -355,7 +355,7 @@ That is a large change.
 
 ### C15. Windows: `sysconf(_SC_OPEN_MAX)` fails with `EINVAL`
 
-**Status:** 4.0.2 in CI (`windows-latest`).
+**Status: fixed upstream** in 5.1.0, which gives 1024. Open in 4.0.2.
 
 **Effect.** ERTS stops at boot with
 `erts_poll_init(): Failed to get max number of files: einval`.
@@ -767,7 +767,7 @@ Before, `__wrap_close()` of BEAM.com did this (0 of 400 runs failed).
 
 ### C27. mkdir() of a drive root gives EACCES on Windows
 
-**Status:** cosmocc 4.0.2 (`libc/calls/mkdirat-nt.c`).
+**Status:** 4.0.2 and 5.1.0 (`libc/calls/mkdirat-nt.c`).
 
 **Symptom.** On Windows, `beam.com INPUT -o OUTPUT` of Elixir code failed:
 `File.Error ... reason: eacces, action: "make directory (with -p)"` for
@@ -788,7 +788,7 @@ says that `mkdir()` of an existing path gives `EEXIST`.
 
 ### C28. chown() gives ENOSYS on Windows, also with -1 and -1
 
-**Status:** cosmocc 4.0.2 (`libc/calls/chown.c`, `fchownat.c`).
+**Status:** 4.0.2 and 5.1.0 (`libc/calls/chown.c`, `fchownat.c`).
 
 **Symptom.** On Windows, `mix test` stopped at the start: `File.Error
 could not touch ".../mix_user_check_...": function not implemented`, in
@@ -1684,7 +1684,8 @@ already does for `\\?\`.
 
 ### C56. fexecve() of an ELF file with FD_CLOEXEC fails with ENOEXEC
 
-**Status:** 4.0.2 (`libc/proc/fexecve.c`), Linux x86_64.
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2
+(`libc/proc/fexecve.c`), Linux x86_64.
 
 **Symptom.** `fexecve()` of a memfd with `MFD_CLOEXEC` that holds an
 ELF program gives `ENOEXEC`. Without `MFD_CLOEXEC`, and with glibc, the
@@ -1879,8 +1880,8 @@ Windows on ARM64 selects. The patch shows the parts that need a change.
 
 ### C59. Windows: select() sees a pipe up to 10 ms late when the set has sockets
 
-**Status:** 4.0.2 (`libc/calls/poll-nt.c`), Windows on x86_64 and on
-ARM64.
+**Status:** 4.0.2 and 5.1.0 (`libc/calls/poll-nt.c`), Windows on x86_64
+and on ARM64. With 5.1.0, the file below gives a mean of 30 ms.
 
 **Symptom.** On Windows, a download with `httpc` got about 0.6 MB/s. A
 ping-pong of one byte over loopback TCP in the mode `{active, once}`
@@ -1978,8 +1979,8 @@ pipes.
 
 ### C60. Windows: send() on a non-blocking socket blocks
 
-**Status:** 4.0.2 (`libc/sock/send-nt.c`, `libc/sock/sendto-nt.c`),
-Windows on x86_64 and on ARM64.
+**Status:** 4.0.2 and 5.1.0 (`libc/sock/send-nt.c`,
+`libc/sock/sendto-nt.c`), Windows on x86_64 and on ARM64.
 
 **Symptom.** On Windows, a transfer of 64 MB over loopback TCP between
 two processes of one VM got about 1.1 MB/s, and in some runs it did not
@@ -2137,8 +2138,8 @@ sharing error can wait and try again, as `rmdir()` does (C68).
 
 ### C65. Windows: close() of a socket with a linger leaks the connection
 
-**Status:** 4.0.2 (`libc/sock/closesocket-nt.c`, `libc/calls/close.c`),
-Windows.
+**Status:** 4.0.2 and 5.1.0 (`libc/sock/closesocket-nt.c`,
+`libc/calls/close.c`), Windows.
 
 **Symptom.** On Windows, after `gen_tcp:close/1` of a socket with
 `{linger, {true, 10}}` and data in flight, the peer got the data but
@@ -2167,8 +2168,8 @@ the fd when `closesocket()` fails.
 
 ### C66. Windows: SO_REUSEADDR is SO_EXCLUSIVEADDRUSE, and SO_REUSEPORT is missing
 
-**Status:** 4.0.2 (`libc/sysv/consts.sh`, `libc/sock/setsockopt.c`),
-Windows.
+**Status:** 4.0.2 and 5.1.0 (`libc/sysv/consts.sh`,
+`libc/sock/setsockopt.c`), Windows.
 
 **Symptom.** On Windows, a second UDP socket on one port with
 `[{reuseaddr, true}, {reuseport, true}]` gave `{error, eaddrinuse}`
@@ -2837,8 +2838,8 @@ promise `dns`, which `--allow-net` gives. In 4.0.2 they needed the promises
 
 ### C80. `readdir()` stops the program for a directory with large offsets
 
-**Status:** open in 4.0.2-patched.9 (`libc/stdio/dirstream.c`), FreeBSD
-and NetBSD.
+**Status:** 4.0.2 and 5.1.0 (`libc/stdio/dirstream.c`), FreeBSD and
+NetBSD.
 
 **Symptom.** On FreeBSD 15.1 with ZFS,
 `file:list_dir("/etc/ssl/certs")` stopped the VM (`SIGILL`):
@@ -2952,7 +2953,7 @@ number has only characters of ASCII, and a text goes through UTF-8.
 
 ### C85. Windows x86_64: the FPU of a thread has a precision of 53 bits
 
-**Status:** 4.0.2 and the master branch of 2026-11-19.
+**Status:** 4.0.2 and 5.1.0.
 
 **Symptom.** In a thread on Windows, `truncl()`, `roundl()`, `rintl()`,
 `lroundl()`, `modfl()` and `exp10l()` give wrong values, and
