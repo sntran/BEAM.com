@@ -138,6 +138,8 @@ int beam_rs_clock_nanosleep(int clock, int flags, const struct timespec *t, stru
 #define SYS_MEMBARRIER 283
 #endif
 
+int gettid(void); /* not in each set of headers of the tests */
+
 long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
   if (n == SYS_FUTEX) {
     int op = b & ~128; /* FUTEX_PRIVATE_FLAG */
