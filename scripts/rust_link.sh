@@ -33,7 +33,7 @@ C=$1 cpu=$2 name=$3 out=$4
 shift 4
 root=$(cd "$(dirname "$0")/.." && pwd)
 ld=$C/bin/$cpu-linux-cosmo-ld
-objcopy=$C/bin/$cpu-unknown-cosmo-objcopy
+objcopy=$C/bin/$cpu-linux-cosmo-objcopy
 readelf=$C/bin/$cpu-linux-cosmo-readelf
 eh_frame_mod8() {
     sh "$objcopy" -O binary --only-section=.eh_frame "$out.r" "$out.eh"

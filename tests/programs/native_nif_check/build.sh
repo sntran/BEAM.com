@@ -35,9 +35,9 @@ x86_64-linux-cosmo-ld -r -o nif.x86_64.o native_nif_check.o native_nif_check_uti
 aarch64-linux-cosmo-ld -r -o nif.aarch64.o .aarch64/native_nif_check.o \
     .aarch64/native_nif_check_util.o .aarch64/native_nif_check_tls.o .aarch64/tls_asm.o \
     .aarch64/native_nif_check_cxx.o "$lib/aarch64-linux-cosmo/lib/libcxx.a"
-x86_64-unknown-cosmo-objcopy --keep-global-symbol=nif_init --strip-debug \
+x86_64-linux-cosmo-objcopy --keep-global-symbol=nif_init --strip-debug \
     nif.x86_64.o "$here/priv/native_nif_check.x86_64.o"
-aarch64-unknown-cosmo-objcopy --keep-global-symbol=nif_init --strip-debug \
+aarch64-linux-cosmo-objcopy --keep-global-symbol=nif_init --strip-debug \
     nif.aarch64.o "$here/priv/native_nif_check.aarch64.o"
 cp native_nif_check_missing.o "$here/priv/missing.x86_64.o"
 cp .aarch64/native_nif_check_missing.o "$here/priv/missing.aarch64.o"

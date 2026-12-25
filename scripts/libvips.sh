@@ -123,8 +123,8 @@ setup_cpu() {
     mkdir -p "$P" "$W" "$bin"
     # meson starts its tools without a shell, and the tools of cosmocc are
     # APE files, which a shell starts. cosmocc has no ranlib: "ar s".
-    printf '#!/bin/sh\nexec %s "$@"\n' "$COSMOCC/bin/$cpu-unknown-cosmo-ar" > "$bin/$cpu-ar"
-    printf '#!/bin/sh\nexec %s s "$@"\n' "$COSMOCC/bin/$cpu-unknown-cosmo-ar" > "$bin/$cpu-ranlib"
+    printf '#!/bin/sh\nexec %s "$@"\n' "$COSMOCC/bin/$cpu-linux-cosmo-ar" > "$bin/$cpu-ar"
+    printf '#!/bin/sh\nexec %s s "$@"\n' "$COSMOCC/bin/$cpu-linux-cosmo-ar" > "$bin/$cpu-ranlib"
     chmod +x "$bin/$cpu-ar" "$bin/$cpu-ranlib"
     ar=$bin/$cpu-ar ranlib=$bin/$cpu-ranlib
     if [ "$cpu" = x86_64 ]; then

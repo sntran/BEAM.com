@@ -33,7 +33,7 @@ for cpu in x86_64 aarch64; do
   fi
   args=; for s in $SYMS; do args="$args --redefine-sym $s=beam_rs_$s"; done
   # shellcheck disable=SC2086
-  sh "$C/bin/$cpu-unknown-cosmo-objcopy" $args "$d/librust_probe.a"
+  sh "$C/bin/$cpu-linux-cosmo-objcopy" $args "$d/librust_probe.a"
   sh "$C/bin/$cpu-unknown-cosmo-cc" -O2 -c -o "$d/shim.o" "$shim"
   # As build_rust_nif in scripts/steps.sh: one object with one global
   # name, rs_probe.

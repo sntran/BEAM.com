@@ -505,7 +505,7 @@ step_openssl() {
         (
             cd "$ob/$arch"
             "$src/Configure" "linux-$arch" CC="$arch-unknown-cosmo-cc" \
-                AR="$arch-unknown-cosmo-ar" RANLIB=true \
+                AR="$arch-linux-cosmo-ar" RANLIB=true \
                 --prefix="$OPENSSL" --libdir=lib \
                 no-shared no-dso no-engine no-async no-tests no-apps \
                 no-docs no-module no-afalgeng no-uplink no-secure-memory \
@@ -895,7 +895,7 @@ build_vix_nif() {
         # names of the NIF (such as raise_exception) are also in other
         # static NIFs (crypto).
         "$bin/$cpu-linux-cosmo-ld" -r -o "$obj/vix_nif.r" "$obj"/*.o
-        "$bin/$cpu-unknown-cosmo-objcopy" --keep-global-symbol=vix_nif_init \
+        "$bin/$cpu-linux-cosmo-objcopy" --keep-global-symbol=vix_nif_init \
             "$obj/vix_nif.r" "$obj/vix_nif.o.all"
         {
             echo "CREATE $a"
@@ -908,7 +908,7 @@ build_vix_nif() {
             esac
             echo SAVE
             echo END
-        } | "$bin/$cpu-unknown-cosmo-ar" -M
+        } | "$bin/$cpu-linux-cosmo-ar" -M
     done
 }
 
@@ -1030,7 +1030,7 @@ build_rust_nif() {
             ${features:+--features "$features"} "$@")
         cp "$out/cargo-$lib/$t/release/lib$lib.a" "$obj/lib$lib.a"
         # shellcheck disable=SC2086
-        "$bin/$cpu-unknown-cosmo-objcopy" $redefine "$obj/lib$lib.a"
+        "$bin/$cpu-linux-cosmo-objcopy" $redefine "$obj/lib$lib.a"
         # shellcheck disable=SC2086
         for c in cosmo_rust enif_table; do
             "$bin/$cpu-unknown-cosmo-cc" -O2 -I"$gen" $cflags \
@@ -1040,7 +1040,7 @@ build_rust_nif() {
         sh "$ROOT/scripts/rust_link.sh" "$COSMOCC" "$cpu" "$global" \
             "$obj/$lib.o" "$obj/cosmo_rust.o" "$obj/enif_table.o" "$obj/lib$lib.a"
         case $cpu in x86_64) a=$out/$lib.a ;; *) a=$out/.aarch64/$lib.a ;; esac
-        "$bin/$cpu-unknown-cosmo-ar" rcs "$a" "$obj/$lib.o"
+        "$bin/$cpu-linux-cosmo-ar" rcs "$a" "$obj/$lib.o"
     done
 }
 

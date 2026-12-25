@@ -571,9 +571,9 @@ libc++abi: the exceptions, `__gxx_personality_v0`, the type info, and
 cosmoc++ -O2 -I"$include" -c c_src/my_nif.cpp -o my_nif.o
 lib=$(dirname "$(command -v cosmocc)")/..
 x86_64-linux-cosmo-ld -r -o nif.o my_nif.o "$lib/x86_64-linux-cosmo/lib/libcxx.a"
-x86_64-unknown-cosmo-objcopy --keep-global-symbol=nif_init nif.o priv/my_nif.x86_64.o
+x86_64-linux-cosmo-objcopy --keep-global-symbol=nif_init nif.o priv/my_nif.x86_64.o
 aarch64-linux-cosmo-ld -r -o nif64.o .aarch64/my_nif.o "$lib/aarch64-linux-cosmo/lib/libcxx.a"
-aarch64-unknown-cosmo-objcopy --keep-global-symbol=nif_init nif64.o priv/my_nif.aarch64.o
+aarch64-linux-cosmo-objcopy --keep-global-symbol=nif_init nif64.o priv/my_nif.aarch64.o
 ```
 
 The loader removes the sections that no live section names, as

@@ -39,6 +39,6 @@ o=$out/rust_link_x86_64
 cxx=$C/bin/x86_64-unknown-cosmo-c++
 "$cxx" -O0 -c "$here/rust_link_b.cc" -o "$o/b.o"
 rm -f "$o/b.a"
-sh "$C/bin/x86_64-unknown-cosmo-ar" rcs "$o/b.a" "$o/b.o"
+sh "$C/bin/x86_64-linux-cosmo-ar" rcs "$o/b.a" "$o/b.o"
 "$cxx" -O0 -c "$here/rust_link_main.cc" -o "$o/main.o"
 "$cxx" -o "$out/rust_link_check.com" "$o/main.o" "$o/a1.o" "$o/b.a"

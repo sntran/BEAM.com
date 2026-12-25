@@ -27,8 +27,8 @@ aarch64-linux-cosmo-ld -r -o tls.aarch64.o .aarch64/nif_load_tls.o tls_asm.aarch
 cosmocc -O2 -ffunction-sections -fdata-sections -c "$here/nif_load_dead.c" -o nif_load_dead.o
 x86_64-linux-cosmo-ld -r -o dead.x86_64.r nif_load_dead.o
 aarch64-linux-cosmo-ld -r -o dead.aarch64.r .aarch64/nif_load_dead.o
-x86_64-unknown-cosmo-objcopy --keep-global-symbol=dead_live dead.x86_64.r dead.x86_64.o
-aarch64-unknown-cosmo-objcopy --keep-global-symbol=dead_live dead.aarch64.r dead.aarch64.o
+x86_64-linux-cosmo-objcopy --keep-global-symbol=dead_live dead.x86_64.r dead.x86_64.o
+aarch64-linux-cosmo-objcopy --keep-global-symbol=dead_live dead.aarch64.r dead.aarch64.o
 x86_64-linux-cosmo-ld -r -o tlsbig.x86_64.o nif_load_tls_big.o
 aarch64-linux-cosmo-ld -r -o tlsbig.aarch64.o .aarch64/nif_load_tls_big.o
 # A module far from the program: aarch64 only (map_module).
