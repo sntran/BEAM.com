@@ -45,9 +45,12 @@ steps(Dir) ->
     ok = file:write_file(filename:join(Dir, "t.c"), "int f(int a) { return a + 1; }\n"),
     Recipe = "cc -c -o t.o t.c && echo made",
     ok = file:write_file(filename:join(Dir, "Makefile"), ["all:\n\t", Recipe, "\n"]),
-    {0, Out} = run(Dir, "/zip/bin/cc_links", [], []),
+    %% CI sets BEAM_COM_VERBOSE, and beam.com then writes more lines.
+    Quiet = {"BEAM_COM_VERBOSE", false},
+    {0, Out} = run(Dir, "/zip/bin/cc_links", [], [Quiet]),
     Links = lists:last(string:lexemes(binary_to_list(Out), "\r\n")),
-    Env = [{"BEAM_COM_CC_ARCH", "x86_64"}, {"PATH", Links ++ ":" ++ os:getenv("PATH")}],
+    Env = [Quiet, {"BEAM_COM_CC_ARCH", "x86_64"},
+           {"PATH", Links ++ ":" ++ os:getenv("PATH")}],
     %% beam.com brings its sh only on Windows.
     Sh = case os:type() of
              {unix, windows} -> filename:join(Links, "sh");
