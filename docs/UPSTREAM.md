@@ -422,9 +422,10 @@ forker port starts no `erl_child_setup`
   `libc/calls/pipe-nt.c`). Cosmopolitan cancels a non-blocking write
   that does not fit, and gives `EAGAIN` (`libc/calls/readwrite-nt.c`).
   It does this also when a reader waits and a part of the data went
-  into the pipe: that data is lost. And `poll()` and `select()` report a write end as ready at once,
-  also when the pipe is full. In a test, 3000 bytes to `cat` came back
-  in 27 ms, and of 5000 bytes, only 40 came back in 20 s. The wraps of
+  into the pipe: that data is lost. And `poll()` and `select()` report a
+  write end as ready at once, also when the pipe is full. In a test, 3000
+  bytes to `cat` came back in 27 ms, and of 5000 bytes, only 40 came back
+  in 20 s. The wraps of
   `write()`, `writev()` and `select()` in `c_src/cosmo/beam_com_pipe.c`
   get the free space of the pipe with `NtQueryInformationFile()`
   (`WriteQuotaAvailable`). A write gives at most that number of bytes to
@@ -432,6 +433,12 @@ forker port starts no `erl_child_setup`
   `select()` does not report a full pipe: it waits in steps of 5 ms and
   reports the pipe when it has space again. `tests/cosmo/pipe_check.c`
   checks this on Windows; with no wraps, it fails.
+- On Unix, `select()` reports a pipe only when `PIPE_BUF` (4096) bytes fit.
+  Without this rule, a reader that takes one byte at a time (`dd bs=1`)
+  got 1 or 2 bytes for each `select()` of the VM: 200,000 bytes were not
+  complete after 60 s. So the wrap of `select()` waits for 4096 free bytes,
+  but at most 5 ms, because a reader that waits for many bytes also makes
+  the free space small.
 - Windows subtracts the size of a read that waits from
   `WriteQuotaAvailable`. A reader that waits for as many bytes as an empty
   pipe holds gives 0, as a full pipe does. Most native programs read

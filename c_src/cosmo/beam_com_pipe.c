@@ -22,16 +22,22 @@
  *
  * Windows subtracts the size of a read that waits from this free space.
  * The pipe of Cosmopolitan holds 64 KiB. A reader that waits for as many
- * bytes on an empty pipe gives 0, as a full pipe does. So, for the value 0, the wrap starts a write of 1
- * byte with its own OVERLAPPED, and gives 1. To a reader that waits, this
- * write completes at once, and the free space is correct again. To a full
- * pipe, it waits in the pipe until the reader reads, as on Unix the data
- * waits in the buffer of a pipe. The wrap never cancels it: Windows can
- * cancel a write of a pipe after the reader took the byte, and report 0
- * bytes, so the caller would write the byte two times. While the byte
- * waits, a write gives EAGAIN, and select() does not report the pipe. It
- * waits in steps of at most PIPE_STEP_MS, and reports the pipe when the
- * write of the byte ends. So a full pipe uses no CPU.
+ * bytes on an empty pipe gives 0, as a full pipe does. So, for the value 0,
+ * the wrap starts a write of 1 byte with its own OVERLAPPED, and gives 1.
+ * To a reader that waits, this write completes at once, and the free space
+ * is correct again. To a full pipe, it waits in the pipe until the reader
+ * reads, as on Unix the data waits in the buffer of a pipe. The wrap never
+ * cancels it: Windows can cancel a write of a pipe after the reader took
+ * the byte, and report 0 bytes, so the caller would write the byte two
+ * times. While the byte waits, a write gives EAGAIN, and select() does not
+ * report the pipe. It waits in steps of at most PIPE_STEP_MS, and reports
+ * the pipe when the write of the byte ends. So a full pipe uses no CPU.
+ *
+ * On Unix, select() reports a pipe only when a write of PIPE_BUF bytes fits.
+ * Without this rule, a reader that takes one byte at a time gets one byte
+ * for each select() of the writer, and 200,000 bytes take minutes. A reader
+ * that waits for many bytes also makes the free space small, so select()
+ * waits at most PIPE_STEP_MS for PIPE_BUF free bytes.
  *
  * The close of the write end (__wrap_close() of beam_com.c calls
  * beam_com_pipe_forget()) keeps a copy of the handle while the byte waits:
@@ -86,6 +92,8 @@
 
 /* The longest wait of select() for a full pipe. */
 #define PIPE_STEP_MS 5
+/* The free space that select() waits for (PIPE_BUF of Linux). */
+#define PIPE_SPACE 4096
 /* The reads of the free space in one write(), at most. */
 #define PIPE_ROUNDS 4
 /* The parts of an iovec array that one writev() gives to the libc. */
@@ -113,9 +121,11 @@ struct pipe_byte {
     unsigned char byte;
 };
 
-/* For each fd: the write of 1 byte that waits, or NULL. The bytes of the
- * closer threads. The lock guards both. */
+/* For each fd: the write of 1 byte that waits, or NULL, and the time when
+ * select() first saw less than PIPE_SPACE free bytes, or 0. The bytes of
+ * the closer threads. The lock guards them. */
 static struct pipe_byte *pipe_bytes[FD_SETSIZE];
+static int64_t pipe_small[FD_SETSIZE];
 static struct pipe_byte *pipe_closing;
 static pthread_mutex_t pipe_lock = PTHREAD_MUTEX_INITIALIZER;
 /* The wait at exit: one atexit() handler, for the process that added it. */
@@ -430,18 +440,32 @@ static void pipe_exit_init(void)
     atexit(pipe_exit_wait);
 }
 
-/* 1 when FD is the write end of a pipe with a byte that waits. */
+/* 1 when FD is the write end of a pipe that is not ready for a write: a
+ * byte waits in it, or it has less than PIPE_SPACE free bytes, for less
+ * than PIPE_STEP_MS. For no free space, the write knows if a reader waits. */
 static int pipe_waits(int fd)
 {
     uint32_t quota;
-    int busy;
+    int64_t now;
+    int waits;
 
     if (!pipe_quota(fd, &quota))
         return 0;
     pthread_mutex_lock(&pipe_lock);
-    busy = pipe_busy(fd);
+    waits = pipe_busy(fd);
+    if (waits || quota == 0 || quota >= PIPE_SPACE) {
+        pipe_small[fd] = 0;
+    } else {
+        now = now_ms();
+        if (!pipe_small[fd])
+            pipe_small[fd] = now;
+        if (now - pipe_small[fd] < PIPE_STEP_MS)
+            waits = 1;
+        else
+            pipe_small[fd] = 0;
+    }
     pthread_mutex_unlock(&pipe_lock);
-    return busy;
+    return waits;
 }
 
 int __wrap_select(int nfds, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv)

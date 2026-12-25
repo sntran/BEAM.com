@@ -9,6 +9,8 @@
  * - A blocking reader that waits in a read of 1, 4096, 65535 or 65536
  *   bytes gets all the data. On Windows, this reader makes the free space
  *   of the write end smaller, also to 0 for an empty pipe.
+ * - A reader that takes one byte at a time does not make the writer write
+ *   one byte at a time.
  * - After the close of the write end, the reader gets the byte that waits,
  *   and then the end of the file.
  * - After the reader closes its end, a write gives EPIPE, also when
@@ -163,6 +165,51 @@ static void blocking_reader(size_t size, int late_ms)
     CHECK(memcmp(r.got, data, PART) == 0);
     printf("pipe_check: reads of %zu bytes, %d ms late: %zu bytes, %d ms\n",
            size, late_ms, r.ngot, (int)(now_ms() - t0));
+    free(r.got);
+}
+
+/* A reader that takes one byte at a time. The writer writes as ERTS does:
+ * after a write of a part of the data, it waits with select(). On Windows,
+ * select() must wait for free space, so the writer does not write one byte
+ * at a time too. */
+static void byte_reader(void)
+{
+    struct reader r = {0};
+    int fds[2], writes = 0, ms;
+    int64_t t0 = now_ms();
+    size_t sent = 0;
+    pthread_t t;
+    ssize_t n;
+
+    CHECK(pipe(fds) == 0);
+    CHECK(fcntl(fds[1], F_SETFL, O_NONBLOCK) == 0);
+    r.fd = fds[0];
+    r.size = 1;
+    r.total = PART;
+    r.got = malloc(PART);
+    CHECK(pthread_create(&t, 0, reader, &r) == 0);
+    while (sent < PART) {
+        n = __wrap_write(fds[1], data + sent, PART - sent);
+        if (n < 0 && errno != EAGAIN)
+            break;
+        if (n > 0)
+            sent += n;
+        writes++;
+        if (sent < PART && !writable(fds[1], 2000))
+            break;
+    }
+    CHECK(sent == PART);
+    beam_com_pipe_forget(fds[1]);
+    close(fds[1]);
+    pthread_join(t, 0);
+    close(fds[0]);
+    CHECK(r.ngot == PART);
+    CHECK(memcmp(r.got, data, PART) == 0);
+    ms = (int)(now_ms() - t0);
+    printf("pipe_check: a reader of single bytes: %d writes, %d ms\n", writes, ms);
+    /* Each write came after 4096 free bytes, or after a wait of 5 ms and
+     * perhaps one more write of 1 byte. */
+    CHECK(!IsWindows() || writes < PART / 4096 + 2 * ms / PIPE_STEP_MS + 5);
     free(r.got);
 }
 
@@ -381,6 +428,7 @@ int main(int argc, char **argv)
         blocking_reader(sizes[i], 0);
         blocking_reader(sizes[i], 300);
     }
+    byte_reader();
 
     /* The close of the write end while a byte waits: the reader gets the
      * byte, then the end of the file. */
