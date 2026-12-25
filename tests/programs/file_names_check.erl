@@ -5,8 +5,9 @@
 %% The target of a link counts from the directory of the link: on Windows,
 %% a link to a directory is another kind of link (C54). /tmp is a directory
 %% for temporary files on each system, also on Windows (C90). There, the
-%% work directory has its drive (C97), and a file that had a dot at the
-%% start of its name is not hidden, so a program can write it again (C100).
+%% work directory and the path of the program have their drive (C97), and a
+%% file that had a dot at the start of its name is not hidden, so a program
+%% can write it again (C100).
 %%   beam.com tests/programs/file_names_check.erl
 -module(file_names_check).
 -export([main/1]).
@@ -26,7 +27,8 @@ main(_) ->
         ok = file:delete(Tmp),
         ok = file:set_cwd(Dir),
         {ok, Cwd} = file:get_cwd(),
-        true = not is_windows() orelse match =:= re:run(Cwd, "^/[A-Za-z]/", [{capture, none}]),
+        {ok, [[Exe]]} = init:get_argument(beam_com_exe),
+        [match = re:run(P, "^/[A-Za-z]/", [{capture, none}]) || is_windows(), P <- [Cwd, Exe]],
         ok = dot_name(Dir),
         ok = file:set_cwd(tmp()),
         io:format("file_names_check: ok~n")

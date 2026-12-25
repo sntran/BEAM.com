@@ -3247,8 +3247,10 @@ only when the path starts with a drive. So a program of Windows gets
 `/Users/me/hello/deps`.
 
 **Workaround in BEAM.com.** `__wrap___mkunixpath()` of
-`c_src/cosmo/beam_com.c` gives the path its drive again.
-`tests/programs/file_names_check.erl` checks the work directory.
+`c_src/cosmo/beam_com.c` gives the path its drive again. It reads the drive
+before the call of the libc, because `GetProgramExecutableName()` gives one
+buffer for the two paths. `tests/programs/file_names_check.erl` checks the
+work directory and the path of the program.
 
 ### C98. FreeBSD: posix_openpt() and openpty() fail with EINVAL
 
