@@ -40,7 +40,7 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <stdbool.h>                         /* for libc/intrin/fds.h */
-#include "libc/intrin/fds.h"                 /* struct Fds, kFdZip */
+#include "libc/intrin/fds.h"                 /* struct Fds, kFdEmpty */
 #include "libc/sysv/pib.h"                   /* __get_pib() */
 #include "libc/dce.h"                        /* IsXnuSilicon() */
 #include "libc/dlopen/dlfcn.h"               /* cosmo_dlopen(), cosmo_dltramp() */
@@ -130,28 +130,17 @@ int __wrap___sys_execve(const char *path, char *const argv[], char *const envp[]
     return rc;
 }
 
-/* close() with the lock of the file descriptor table (UPSTREAM.md C25
- * and C26). The emulator is linked with -Wl,--wrap=close (build.sh), so
- * each call of close() comes here.
+/* close() with the lock of the file descriptor table (UPSTREAM.md C25).
+ * The emulator is linked with -Wl,--wrap=close (build.sh), so each call
+ * of close() comes here.
  *
- * C25: Cosmopolitan's close() of a kernel descriptor calls the close
- * system call, and then clears the entry of the descriptor in its table,
- * without the lock. In that gap, another thread can open a /zip file, get
- * the same number from the kernel (zipos reserves it with dup()), and
- * write its entry, which close() then clears. The lock prevents it: the
- * /zip open takes it too. The lock is recursive.
- *
- * C26: the close() of a /zip descriptor calls the close system call, and
- * only then frees the zipos handle and clears the entry. In that gap,
- * another thread can open a real file (which does not take the lock) and
- * get the same number from the kernel; its fstat() or read() then sees
- * the old /zip entry, and uses the freed handle (SIGSEGV in
- * __zipos_fstat). Here the entry is cleared first, then the kernel
- * descriptor is closed, then the handle is freed. Only in the process
- * itself: in a child of vfork(), which shares the memory, Cosmopolitan
- * only closes the kernel descriptor (the real close() does that).
- * Windows has no kernel descriptor for /zip files. */
-struct ZiposHandle;
+ * The close() of Cosmopolitan 5.1.0 marks the entry of a descriptor in
+ * its table as reserved, calls the close system call, and then clears the
+ * entry. In that gap, another thread can open a file and get the same
+ * number from the kernel. When that thread closes its file before the
+ * first thread clears the entry, close() gives EBADF, and the file stays
+ * open for ever. With the lock, the second close() waits for the first.
+ * The lock is recursive. */
 int __real_close(int fd);
 /* From libc/calls/state.internal.h, which cannot be included here: it
  * includes libc/thread/tls.h, which stops with #error in the dependency
@@ -159,9 +148,6 @@ int __real_close(int fd);
 void __fds_lock(void);
 void __fds_unlock(void);
 #define g_fds (__get_pib()->fds) /* the table of the descriptors */
-void __releasefd(int fd);
-void __zipos_drop(struct ZiposHandle *h);
-int sys_close(int fd);
 
 /* beam_com_pipe.c: at the close of a pipe, a byte that waits in it
  * stays until the reader takes it. Weak: not each program of this file
@@ -169,16 +155,8 @@ int sys_close(int fd);
 void beam_com_pipe_forget(int fd) __attribute__((__weak__));
 void beam_com_sock_close(int fd) __attribute__((__weak__));
 
-static int close_pid;
-
-__attribute__((__constructor__)) static void close_init(void)
-{
-    close_pid = getpid();
-}
-
 int __wrap_close(int fd)
 {
-    struct ZiposHandle *h;
     int rc;
 
     /* Before the lock: it can call getsockopt() and setsockopt(). */
@@ -187,15 +165,7 @@ int __wrap_close(int fd)
     __fds_lock();
     if (beam_com_pipe_forget)
         beam_com_pipe_forget(fd);
-    if (fd >= 0 && (size_t)fd < g_fds.n && g_fds.p[fd].kind == kFdZip &&
-        !beam_com_is_windows() && getpid() == close_pid) {
-        h = (struct ZiposHandle *)(intptr_t)g_fds.p[fd].handle;
-        __releasefd(fd);
-        rc = sys_close(fd);
-        __zipos_drop(h);
-    } else {
-        rc = __real_close(fd);
-    }
+    rc = __real_close(fd);
     __fds_unlock();
     return rc;
 }
@@ -293,10 +263,6 @@ int __wrap_chown(const char *path, uid_t owner, gid_t group)
     return -1;
 }
 
-/* memchr() and strncpy() that read no byte past their buffer, and the
- * command line of a process of Windows (UPSTREAM.md C33, C34 and C86).
- * tests/cosmo/libc_edges.c tests the same file. */
-#include "beam_com_libc.h"
 #include "beam_com_net.h"
 #include "beam_com_seatbelt.h"
 #include "beam_com_nif.h"

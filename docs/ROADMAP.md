@@ -97,15 +97,15 @@ systems.
 ## Watch list (checked 2026-10-08)
 
 All the parts of the build are at their latest stable release (cosmocc
-4.0.2, Erlang/OTP 29.2, Elixir 1.20.5, OpenSSL 4.0.3, SQLite 3.53.4,
+5.1.0, Erlang/OTP 29.2, Elixir 1.20.5, OpenSSL 4.0.3, SQLite 3.53.4,
 WAMR 2.4.5, emsdk 6.0.10).
 
-- **Cosmopolitan master** has fixes that are not in a release yet: in
-  threads and locks (`EINTR` in condition variables, the lock on NetBSD,
-  the locks on Windows and XNU), and in `memchr()` of 0 bytes (C33).
-  Take the next cosmocc release when it comes, run the stress tests
-  again (C25 in [`UPSTREAM.md`](UPSTREAM.md)), and remove the wrap of
-  `memchr()`. C25 and C26 are candidates to send upstream.
+- **Cosmopolitan** is at 5.1.0, with the fixes of
+  [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan). When
+  upstream takes a fix, the next release of the fork leaves it out. The
+  items of [`UPSTREAM.md`](UPSTREAM.md) whose status names only 4.0.2 need a
+  check with 5.1.0, and then their workarounds can go. C25 and C87 are
+  candidates to send upstream.
 - **OpenSSL:** the default is 4.0, which has support until 2027-05-14. A
   custom build can choose 3.5, the long-term support release (until
   2030-04-08). 4.1 is a feature release with short support. The next

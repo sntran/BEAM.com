@@ -237,10 +237,6 @@ AR=${AR:-cosmoar}
 CXX=${CXX:-${CC%cc}c++}
 JIT=${JIT:-1}
 if [ "$JIT" = 1 ]; then FLAVOR=jit; else FLAVOR=emu; fi
-# The functions of the libc that the emulator takes from
-# c_src/cosmo/beam_com_libc.h (docs/UPSTREAM.md C33, C34 and C86). The link of
-# the emulator and the check of step_test use the same list.
-LIBC_WRAPS="-Wl,--wrap=memchr -Wl,--wrap=strncpy -Wl,--wrap=mkntcmdline"
 # The calls that the host list of --allow-net checks (only the link of
 # the emulator; see c_src/cosmo/beam_com_net.c).
 NET_WRAPS="-Wl,--wrap=connect -Wl,--wrap=bind -Wl,--wrap=sendto -Wl,--wrap=sendmsg -Wl,--wrap=socket"
@@ -662,7 +658,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_epmd.c "$ROOT"/c_src/cosmo/beam_com_epmd_srv.c \
        "$ROOT"/c_src/cosmo/beam_com_epmd_cli.c "$ROOT"/c_src/cosmo/beam_com_watch.c \
        "$ROOT"/c_src/cosmo/beam_com_agent.c "$ROOT"/c_src/cosmo/beam_com_pipe.c \
-       "$ROOT"/c_src/cosmo/beam_com_libc.h "$ROOT"/c_src/cosmo/beam_com_net.c \
+       "$ROOT"/c_src/cosmo/beam_com_net.c \
        "$ROOT"/c_src/cosmo/beam_com_net.h "$ROOT"/c_src/cosmo/beam_com_fs.c \
        "$ROOT"/c_src/cosmo/beam_com_fs.h "$ROOT"/c_src/cosmo/beam_com_seatbelt.c \
        "$ROOT"/c_src/cosmo/beam_com_seatbelt.h "$ROOT"/c_src/cosmo/beam_com_nif.c \
@@ -1953,7 +1949,6 @@ step_multicall() {
     nifs="$nifs $fd_nif.a"
     # --wrap=close, --wrap=mkdir and --wrap=chown: see __wrap_close(),
     # __wrap_mkdir() and __wrap_chown() in c_src/cosmo/beam_com.c. The
-    # wraps of LIBC_WRAPS are in c_src/cosmo/beam_com_libc.h, and the
     # wraps of NET_WRAPS (--allow-net=HOST,...) in beam_com_net.c, and
     # the wraps of FS_WRAPS (the paths on Windows) in beam_com_fs.c, and
     # the wrap of MAC_WRAPS (getcwd() in Seatbelt) in beam_com_seatbelt.c,
@@ -1964,7 +1959,7 @@ step_multicall() {
     # and the wraps of DIR_WRAPS (lseek() of a directory) and of
     # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c.
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR \
-        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $LIBC_WRAPS $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
+        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
         "STATIC_NIFS=$nifs" "$ERL_TOP/bin/$t/beam.$FLAVOR"
 }
 
@@ -2519,18 +2514,12 @@ step_test() {
         "$BUILD/sqlite_check.com" | tee "$BUILD/test.out"
         grep -q '^sqlite: json \["alpha","beta","gamma"\]' "$BUILD/test.out"
     fi
-    # The functions of the libc at the edges of a mapping
-    # (tests/cosmo/libc_edges.c): first as the libc has them, for the log
-    # (a new cosmocc can make a wrap unnecessary), then with the wraps of
-    # the emulator, which must not fault.
+    # The functions of the libc at the edges of a mapping, and the command
+    # line of Windows (tests/cosmo/libc_edges.c).
     if [ "$CC" = cosmocc ]; then
         log "Checking the functions of the libc at the edges of a mapping"
         cosmocc -O2 -fno-builtin -o "$BUILD/libc_edges.com" "$ROOT/tests/cosmo/libc_edges.c"
-        "$BUILD/libc_edges.com"
-        # shellcheck disable=SC2086 # LIBC_WRAPS is a list of flags.
-        cosmocc -O2 -fno-builtin -DBEAM_COM_LIBC_WRAPS $LIBC_WRAPS \
-            -o "$BUILD/libc_edges_wrap.com" "$ROOT/tests/cosmo/libc_edges.c"
-        "$BUILD/libc_edges_wrap.com" | tee "$BUILD/test.out"
+        "$BUILD/libc_edges.com" | tee "$BUILD/test.out"
         grep -q '^results: ok$' "$BUILD/test.out"
         grep -q '^functions with a fault: 0$' "$BUILD/test.out"
         grep -q '^command line: 0 of 5467 arguments wrong$' "$BUILD/test.out"

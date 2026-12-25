@@ -23,15 +23,18 @@ Status words of the Cosmopolitan items:
 
 An item that is not a problem now says so in a line
 **Status: obsolete** (the part that needed it is not in BEAM.com now) or
-**Status: fixed upstream**. No item has been sent upstream yet.
+**Status: fixed upstream**.
 
-BEAM.com uses cosmocc 4.0.2-patched.9 of
+BEAM.com uses cosmocc 5.1.0-patched.1 of
 [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
-official cosmocc 4.0.2 with one commit for each fix of its
+official cosmocc 5.1.0 with one commit for each fix of its
 [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md).
-The status of such an item starts with "fixed in sntran/cosmopolitan
-4.0.2-patched.N" (the first release with the fix), and its part "Fix in sntran/cosmopolitan" names the
-commit.
+That file has the commit of each item that the fork fixes, and names the
+items that upstream fixed in 5.1.0. The status of an item that the
+fork fixes starts with "fixed in sntran/cosmopolitan 4.0.2-patched.N" (the
+first release with the fix), and its part "Fix in sntran/cosmopolitan"
+names the commit of that branch. An item whose status names only 4.0.2 is
+from the time before 5.1.0: check it again before you use it.
 
 The reproducers are small C files. Compile them with `cosmocc` (the fat
 x86_64 + aarch64 compiler) unless the text says something else.
@@ -664,43 +667,65 @@ the process (`/proc/self/exe`, see C31), and its own file.
 **Possible upstream fix.** Document it next to `unveil()`, or unveil the
 loader that started the process automatically.
 
-### C25. close() and a /zip open() in another thread: a race
+### C25. close() and the open of a file in another thread: a race
 
-**Status:** cosmocc 4.0.2 (`libc/calls/close.c`, `libc/runtime/zipos-open.c`).
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/close.c`). 4.0.2 had another race at the same place.
 
-**Symptom.** About 1 start in 100, when the machine is busy, kernel
-does not start: `File operation error: ebadf. Target:
-/zip/lib/kernel-11.0.4/ebin/inet_parse.beam. Function: read_file`, then
-`undef` for `inet_parse`. Seen first when `kernel` and `stdlib` were
-stored in the zip without compression (7 of 600 starts with 4 starts at
-the same time); 0 of 600 with compressed entries, but the race is the
-same.
+**Symptom.** `close()` of an open file gives -1 with `EBADF`, and the file
+stays open for ever. With 8 threads that open and close `/dev/null`, after
+16 to 856 calls of a thread (6 of 6 runs, Linux x86_64).
 
-**Cause.** `close()` of a kernel descriptor calls the `close` system
-call and then clears the entry of the descriptor in `g_fds`, without the
-lock of the table. A `/zip` open in another thread reserves a number
-with `fcntl(2, F_DUPFD)` and writes its entry under the lock. When the
-open comes between the two steps of `close()`, it gets the number that
-the kernel has just freed, and `close()` then clears its entry. After
-that, the number is a copy of stderr: `fstat()` shows the size of the
-log file, and `read()` fails with `EBADF`. In BEAM.com, the poll thread
-closes the UDP socket of `inet_db` while a file thread reads
-`inet_parse.beam`. A stored entry opens faster (no inflate), so the open
-comes into the gap more often.
+**Reproducer.** The table of the descriptors must have an entry for the
+number. An open of `/zip` files makes the table larger.
+
+```c
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+static void *work(void *arg) {
+  for (int i = 0; i < 100000; ++i) {
+    int fd = open("/dev/null", O_RDONLY);
+    if (close(fd)) printf("close(%d): errno %d\n", fd, errno);
+  }
+  return 0;
+}
+int main(void) {
+  int z[40];
+  pthread_t t[8];
+  for (int i = 0; i < 40; ++i) z[i] = open("/zip/.cosmo", O_RDONLY);
+  for (int i = 0; i < 40; ++i) close(z[i]);
+  for (int i = 0; i < 8; ++i) pthread_create(t + i, 0, work, 0);
+  for (int i = 0; i < 8; ++i) pthread_join(t[i], 0);
+}
+```
+
+**Cause.** `close()` marks the entry of the descriptor as reserved
+(`kFdReserved`), calls the `close` system call, and then clears the entry.
+Between the last two steps, another thread can open a file and get the
+same number from the kernel. Its `close()` then finds the mark of the first
+thread, gives `EBADF`, and does not call the system.
+
+In 4.0.2, `close()` cleared the entry with no mark. When a `/zip` open of
+another thread came into the gap, `close()` cleared the entry of that open,
+and its `read()` gave `EBADF`. About 1 start in 100 of a busy machine
+stopped with `File operation error: ebadf` for a file of kernel. The mark
+of 5.1.0 prevents this case.
 
 **Workaround in BEAM.com.** The emulator is linked with
 `-Wl,--wrap=close`, and `__wrap_close()` in `c_src/cosmo/beam_com.c` holds
-`__fds_lock()` around the real `close()` (the lock is recursive). With
-it: 0 of 600 starts fail.
+`__fds_lock()` around the real `close()` (the lock is recursive). The
+second `close()` then waits for the first.
 
-**Possible upstream fix.** Clear the entry of a kernel descriptor under
-`__fds_lock()`, and only when it is still empty (not a `kFdZip` entry of
-another thread); or hold the lock around the system call and the
-release, as `close()` already does for `/zip` descriptors.
+**Possible upstream fix.** On Unix, call `sys_close()` at once when the
+entry is empty (`kFdEmpty`), and do not touch the table: the descriptor
+belongs to the kernel alone. With it, 8 of 8 runs of the reproducer pass.
 
 ### C26. close() of a /zip file and the open of a real file: a race
 
-**Status:** cosmocc 4.0.2 (`libc/runtime/zipos-close.c`,
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2 (`libc/runtime/zipos-close.c`,
 `libc/calls/close.c`, `libc/calls/fstat.c`).
 
 **Symptom.** A build of an Elixir project (`beam.com
@@ -719,17 +744,9 @@ number that the kernel has just freed, and calls `fstat()` on it.
 `fstat()` (and `read()` and the others) sees the old `kFdZip` entry, and
 uses the freed handle.
 
-**Workaround in BEAM.com.** `__wrap_close()` in `c_src/cosmo/beam_com.c`
-(the wrapper of C25) closes a `/zip` descriptor in the safe order: it
-clears the entry (`__releasefd()`), then calls the `close` system call,
-then frees the handle (`__zipos_drop()`), all under the lock. It does
-this only in the process itself, not in a child of `vfork()` (which
-shares the memory, and where Cosmopolitan only closes the kernel
-descriptor), and not on Windows (no kernel descriptor for `/zip` files).
-With it: 0 of 400 runs fail.
-
-**Possible upstream fix.** In `close()` of a `kFdZip` descriptor, clear
-the entry before the `close` system call, and free the handle after it.
+**Fix.** The `close()` of 5.1.0 clears the entry of a `/zip` descriptor
+first, then calls the `close` system call, and then frees the handle.
+Before, `__wrap_close()` of BEAM.com did this (0 of 400 runs failed).
 
 ### C27. mkdir() of a drive root gives EACCES on Windows
 
@@ -946,10 +963,9 @@ that executes a program at once.
 
 ### C33. x86_64: memchr() of 0 bytes reads 16 bytes
 
-**Status:** 4.0.2 (`libc/intrin/memchr.c`). The `memchr()` of the
-`master` branch of Cosmopolitan gives `NULL` at once when `n` is 0, but
-4.0.2 does not have that change. Seen in CI one time in about 50 runs
-of the unit tests (October 2026).
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2
+(`libc/intrin/memchr.c`). Seen in CI one time in about 50 runs of the unit
+tests (October 2026).
 
 **Symptom.** `beam.com test --cover` stopped with `Uncaught SIGSEGV
 (SEGV_MAPERR)` in `memchr`, which `decode_packet_3` called. `RDX` (n)
@@ -985,30 +1001,20 @@ faults. The C standard permits `memchr(end, c, 0)`, and the result is
 at the end of a mapping stopped the VM. `memrchr()` reads nothing when
 `n` is 0. On aarch64, `memchr()` has another implementation.
 
-**Workaround in BEAM.com.** The emulator is linked with
-`-Wl,--wrap=memchr` (`LIBC_WRAPS` in `scripts/steps.sh`), and
-`__wrap_memchr()` in `c_src/cosmo/beam_com_libc.h` gives `NULL` when `n`
-is 0. Else it calls the `memchr()` of Cosmopolitan. `memccpy()` calls
-`memchr()`, so the wrap also covers it.
-
 **The other functions.** `tests/cosmo/libc_edges.c` calls 20 functions
 with buffers that end at the end of a mapping, and with buffers that
 start after a page that is not mapped, for each length from 0 to 80.
 With cosmocc 4.0.2 on x86_64, three functions fault: `memchr()` and
-`memccpy()` with a length of 0, and `strncpy()` (C34). The other 17 do
-not fault: `memrchr()`, `memcmp()`, `bcmp()`, `memmem()`, `memcpy()`,
-`memmove()`, `strnlen()`, `strncmp()`, `strncasecmp()`, `strndup()`,
-`wmemchr()`, `wcsnlen()`, `strlen()`, `strchr()`, `strrchr()`,
-`strstr()` and `strcmp()`. `step_test` runs the program without the
-wraps, for the log, and with them, where no function must fault.
-
-**Possible upstream fix.** A release after 4.0.2 that has the
-`memchr()` of `master`. Then remove the wrap, when the log of
-`step_test` shows no fault of `memchr()` and `memccpy()`.
+`memccpy()` with a length of 0, and `strncpy()` (C34). With 5.1.0, no
+function faults, on x86_64 and aarch64. `step_test` runs the program, and
+a fault stops the build. Before, a wrap of the emulator gave `NULL` for a
+length of 0.
 
 ### C34. strncpy() reads the source past n bytes
 
-**Status:** 4.0.2 and `master` (`libc/str/strncpy.c`).
+**Status:** fixed in sntran/cosmopolitan 5.1.0-patched.1 ("Fix overread
+in strncpy() and stpncpy()"). Open in 4.0.2 and 5.1.0
+(`libc/str/strncpy.c`).
 
 **Symptom.** `tests/cosmo/libc_edges.c` (C33): `strncpy(dst, src, n)`
 faults for each `n` when the `n` bytes of `src` end at the end of a
@@ -1022,19 +1028,13 @@ function reads only `n` bytes. The two calls of `strncpy()` in ERTS
 so ERTS does not get the fault today. C code that copies a field of a
 fixed size can get it.
 
-**Workaround in BEAM.com.** The emulator is linked with
-`-Wl,--wrap=strncpy`, and `__wrap_strncpy()` in
-`c_src/cosmo/beam_com_libc.h` reads at most `n` bytes: `strnlen()`,
-`memcpy()`, and `memset()` for the rest of `dst`.
-
 **Possible upstream fix.** `srclen = strnlen(src, dstlen)` in place of
 `strlen(src)` in `strncpy()`.
 
 ### C35. The `#if` guards of ERTS cannot compare two errno names
 
-**Status:** 4.0.2 (`libc/errno.h`), with Erlang/OTP 29.1.1
-(`erts/emulator/beam/erl_errno_str.c`). In `master`, each errno name is
-an integer constant with the number of Linux.
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2 (`libc/errno.h`), with
+Erlang/OTP 29.1.1 (`erts/emulator/beam/erl_errno_str.c`).
 
 **Symptom.** The VM gave the atom `errno_N` in place of the name of the
 BEAM for 11 to 13 POSIX errors, by host. On Linux, a loop of symbolic
@@ -1046,8 +1046,8 @@ names of the errors that only one host has, such as `eremoteio` on Linux
 and `eauth` on macOS and the BSDs, were also `errno_N`. The differential
 test of `wasm_tcp` (`tests/support/tcp_diff.ex`) found it.
 
-**Cause.** In Cosmopolitan, each errno name is a variable, because its
-value comes from the host at run time. `libc/errno.h` has
+**Cause.** In Cosmopolitan 4.0.2, each errno name is a variable, because
+its value comes from the host at run time. `libc/errno.h` has
 `#define ELOOP ELOOP`, so `#ifdef ELOOP` is true. But in `#if`, the
 preprocessor reads the name as 0. `errno_name()` of ERTS has a guard
 for each pair of names that can have one value, for example
@@ -1063,28 +1063,22 @@ Also, for a name that a host does not have, Cosmopolitan can give the
 value of a near name: `ETIME` is `ETIMEDOUT` (60) on FreeBSD and
 OpenBSD, and `ENOSR` is `ENOMSG` (90) on OpenBSD.
 
-**Workaround in BEAM.com.** `patches/otp/0001-cosmopolitan.patch` adds
-`cosmo_errno_name()` to `erl_errno_str.c`. `errno_name()` calls it
-before the fallback. It does the 13 guards at run time, in the order of
-`errno_name()`, with two more guards for `ETIME` and `ENOSR`. Then it
-reads a table of the names of one host, with the numbers of the
-`errno.h` of Linux, macOS, FreeBSD, OpenBSD, and NetBSD, and
-`IsLinux()` and the other host functions of `<cosmo.h>`. A check with
-the patched file found the names of a native BEAM for each number on
-these five hosts: a native build with the values of each host, and a
-cosmocc build with the values of Cosmopolitan for each host. In CI,
-`tests/errno_test.exs` checks `eloop` and `ealready`, and `tests/run.sh`
-checks `eloop` on each system. On Windows, the names stay as before: a
-native BEAM on Windows reads the codes of Windows.
+**Fix.** In 5.1.0, each errno name is a constant with the number of Linux,
+on each system. The libc changes the numbers of the host. Thus the guards of
+ERTS work, and the same error has the same name on each system. An error
+that only one system has gets the name of the nearest error of Linux: for
+example, `EPWROFF` of macOS is `enodev`.
 
-The patch compiles this code only when `ELOOP == 0` in `#if`, that is,
-when the errno names are variables. With a later cosmocc, the code goes
-away. Then check the names that only one host has again, because
-`master` gives the numbers of Linux on each host.
+**What stays in BEAM.com.** `libc/errno.h` leaves out 37 numbers that a
+Linux kernel can give, such as `EUCLEAN` and `EREMOTEIO`.
+`patches/otp/0001-cosmopolitan.patch` defines 36 of them in
+`erl_errno_str.c`, and `errno_name_fallback()` then has their names.
+`ELIBACC` (79) stays out, because 79 is `EFTYPE` in `libc/errno.h`. A check
+of the numbers 1 to 133 gives the names of a native BEAM on Linux for all
+others. In CI, `tests/errno_test.exs` checks `eloop` and `ealready`, and
+`tests/run.sh` checks `eloop` on each system.
 
-**Possible upstream fix.** In Cosmopolitan, `master` already has an
-integer constant for each errno name. In ERTS: the comparisons of the
-guards in C code at run time, when the errno names are not constants.
+**Possible upstream fix.** The other names of Linux in `libc/errno.h`.
 
 ### C36. macOS arm64: a child of fork() faults with all signals blocked
 
@@ -1132,7 +1126,8 @@ fault) stop the child, and block the signals in each call of
 
 ### C37. closefrom() does nothing on macOS
 
-**Status:** 4.0.2 and `master` (`libc/calls/closefrom.c`).
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2
+(`libc/calls/closefrom.c`).
 
 **Symptom.** On macOS, each port program got the descriptors of the
 emulator that do not have `FD_CLOEXEC`: in CI, `lsof` showed pipes of
@@ -1145,32 +1140,27 @@ The `configure` of OTP finds `closefrom()` in Cosmopolitan, so
 The native build on macOS has no `closefrom()`, and closes each
 descriptor of `/dev/fd`.
 
-**Workaround in BEAM.com.** When `closefrom(4)` fails, `erl_child_setup`
-closes each descriptor of `/dev/fd` from 4, as on the systems with no
-`closefrom()` (`patches/otp/0001-cosmopolitan.patch`). `tests/run.sh`
-checks that a port program gets only the descriptors 0, 1 and 2, on
-Linux and macOS.
-
-**Possible upstream fix.** On XNU, a loop over the descriptors of
-`/dev/fd`, or over `getdtablesize()`, in `closefrom()`.
+**Fix.** The `closefrom()` of 5.1.0 closes each number up to the limit of
+the descriptors (`ulimit -n`) on macOS. `erl_child_setup` calls it one
+time for each start of the VM. The loop takes 1.4 ms for a limit of
+10,240, and 130 ms for 1,048,576 (measured on Linux). `tests/run.sh`
+checks that a port program gets only the descriptors 0, 1 and 2, on Linux
+and macOS.
 
 ### C38. O_NONBLOCK and FD_CLOEXEC are not constants
 
-**Status:** 4.0.2.
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2.
 
 **Symptom.** glib 2.90.0 does not compile: "expression in static
 assertion is not constant" for `G_STATIC_ASSERT (O_NONBLOCK !=
 FD_CLOEXEC)` in `glib/glib-unix.c`.
 
-**Cause.** Cosmopolitan finds the values of `O_NONBLOCK` and of some
+**Cause.** Cosmopolitan 4.0.2 finds the values of `O_NONBLOCK` and of some
 other flags at run time, for the OS that runs the file. So they are
 variables, not constants.
 
-**Workaround in BEAM.com.** `patches/libvips/glib-cosmopolitan.patch`
-removes the assertion when `__COSMOPOLITAN__` is defined.
-
-**Possible upstream fix.** None in Cosmopolitan: this is its design. In
-glib, a check at run time, or no check for Cosmopolitan.
+**Fix.** In 5.1.0, the flags of `open()` and `FD_CLOEXEC` are constants with
+the numbers of Linux, on each system.
 
 ### C39. MCAST_JOIN_SOURCE_GROUP with no struct group_source_req
 
@@ -1220,7 +1210,7 @@ of meson with a limit of 20 s, so the check fails, and libvips uses no
 
 ### C41. aarch64: the Rust code of Linux uses x18 and x28
 
-**Status:** 4.0.2, aarch64. Rust nightly-2026-07-27 and nightly-2026-11-01.
+**Status:** 4.0.2 and 5.1.0, aarch64. Rust nightly-2026-07-27 and nightly-2026-11-01.
 
 **Symptom.** A staticlib of Rust (std of `aarch64-unknown-linux-musl`)
 links with cosmocc, and crashes on Linux and macOS in the unwinding of
@@ -1242,7 +1232,8 @@ flag of rustc that reserves a register.
 
 ### C42. The std of Rust for musl has the numbers of Linux
 
-**Status:** 4.0.2.
+**Status:** 4.0.2, and in part 5.1.0, where errno, the signals and the
+flags of `open()` have the numbers of Linux on each system.
 
 **Symptom.** A staticlib of Rust (std of `*-unknown-linux-musl`) runs on
 Linux x86_64, and fails on the other systems: the clocks, errno, the
@@ -1250,13 +1241,13 @@ flags of `open()` and `mmap()`, and the futex. On Linux aarch64,
 `available_parallelism()` crashes.
 
 **Cause.** The std of Rust has the values of Linux in its code.
-Cosmopolitan sets these values for each system at run time, and its
+Cosmopolitan sets many of these values for each system at run time, and its
 `syscall()` takes only the numbers of Linux x86_64. Also, the
 `pthread_attr_t` of musl has 56 bytes (64 in Cosmopolitan), and the
 `struct stat` of musl aarch64 has 128 bytes (144 in Cosmopolitan).
 
 **Workaround in BEAM.com.** `c_src/rust/cosmo_rust.c` translates the
-calls: errno, the clocks, the futex (to `cosmo_futex_wait()` and
+calls: the clocks, the futex (to `cosmo_futex_wait()` and
 `cosmo_futex_wake()`), `getrandom`, `pthread_attr_*` (a box with a
 pointer), `open`, `openat`, `mmap`, `getauxval`, and the `stat` family.
 Each other system call gives `ENOSYS`, and the std then takes its
@@ -2990,7 +2981,8 @@ start of each thread on Windows.
 
 ### C86. Windows: a backslash before a quote moves behind it in an argument
 
-**Status:** 4.0.2 and the master branch of 2026-11-19.
+**Status:** fixed in sntran/cosmopolitan 5.1.0-patched.1 ("Fix backslashes
+before quotes in Windows command lines"). Open in 4.0.2 and 5.1.0.
 
 **Symptom.** A program that `posix_spawn()` or `execve()` starts on Windows
 gets `"\a"\` for the argument `\"a\"`. For example, `make` starts `sh -c`
@@ -3006,15 +2998,49 @@ next character that is not a quote. At a quote, it writes `"""` and keeps
 the count. The comment of the function says that it round-trips with
 `GetDosArgv()`.
 
-**Workaround in BEAM.com.** The emulator is linked with
-`-Wl,--wrap=mkntcmdline` (`LIBC_WRAPS` of `scripts/steps.sh`).
-`__wrap_mkntcmdline()` of `c_src/cosmo/beam_com_libc.h` writes two
-backslashes for each one before the quote. The `make` of `cosmocc` is a
-program of its own, so its recipes still have the fault
-(`docs/NIFS.md`, "A Makefile").
-
 **Possible upstream fix.** In the branch for `"` of `mkntcmdline()`: write
 `slashes * 2` backslashes, and set `slashes` to 0.
+
+### C87. Windows: execve() of a program that a native program started
+
+**Status:** fixed in sntran/cosmopolitan 5.1.0-patched.1 ("Fix execve()
+on Windows when the parent isn't cosmo"). Open in 5.1.0. 4.0.2 does not
+have this fault.
+
+**Symptom.** `cmd.exe` starts an APE program, which calls `execve()`. Then
+`cmd.exe` reads an exit code such as 587202792 at once, and the new program
+still runs.
+
+**Cause.** On Windows, `execve()` gives the new process to its parent, and
+exits with a number that only a parent of Cosmopolitan knows. In 5.1.0,
+`getppid()` gives the number of each parent, also of a native program, so
+`execve()` finds a parent of Cosmopolitan in each case.
+
+**Fix in sntran/cosmopolitan.** `sys_getppid_nt_win32()` gives 0 for a
+parent that is not a process of Cosmopolitan. `execve()` then waits for the
+new process, and gives its exit code.
+
+### C88. x86_64: the thread-local code of another compiler
+
+**Status:** 5.1.0, by design. Not a bug of Cosmopolitan.
+
+**Symptom.** A crash on macOS and Windows x86_64 in Rust code that uses a
+thread-local variable. No fault on Linux.
+
+**Cause.** The std of Rust gets the address of a thread-local variable from
+`__tls_get_addr()`. In the link of a program, `ld` makes
+`mov %fs:0,%rax` from this call. macOS and Windows keep the thread
+pointer at another place. A program of 4.0.2 changed these instructions at
+its start (`__morph_tls()`). A program of 5.1.0 does not. The compiler of `cosmocc` puts a call
+of `__get_tls_REG()` into the assembly code of C and C++ (`tlscc`), and the
+code of another compiler does not get it. On aarch64, `fixupobj` changes
+the code of each object.
+
+**Workaround in BEAM.com.** `c_src/rust/tls_x86_64.c`, which
+`scripts/rust_link.sh` runs, puts a call of `__get_tls_rax()` in the place
+of `__tls_get_addr()` before the link. It knows the general dynamic and the
+local dynamic form, and gives an error for each other form.
+`tests/cosmo/rust_link_check.sh` checks both forms.
 
 ## WAMR (WebAssembly Micro Runtime)
 

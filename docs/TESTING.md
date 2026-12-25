@@ -71,8 +71,7 @@ the tests.
   See "File formats" below.
 - `tests/errno_test.exs`: the errors of the VM have the names of the
   BEAM, such as `eloop` and `ealready` (C35 in
-  [`UPSTREAM.md`](UPSTREAM.md)). In CI, the tests run in `beam.com`, so
-  the test checks the patch of `erl_errno_str.c`.
+  [`UPSTREAM.md`](UPSTREAM.md)). In CI, the tests run in `beam.com`.
 - `examples/studio/test`: the tests of the import rewrite of the studio.
   `make unit` runs them after the tests of the root project.
 
@@ -309,11 +308,9 @@ of a tool cannot make a check pass with no notice. The test needs
 
 `tests/cosmo/libc_edges.c` calls 20 functions of the libc of
 Cosmopolitan with buffers at the edges of a mapping (C33 and C34 in
-[`UPSTREAM.md`](UPSTREAM.md)). `make test` builds it with cosmocc two
-times. Without the wraps of the emulator, it logs the functions that
-fault, so a new cosmocc shows which wraps are no longer necessary. With
-the wraps, no function must fault, and the wrapped functions must give
-the correct results.
+[`UPSTREAM.md`](UPSTREAM.md)), and makes the command lines of Windows
+(C86). `make test` builds it with cosmocc. No function must fault, and the
+results must be correct.
 
 ## 5. Systems
 
