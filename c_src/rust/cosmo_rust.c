@@ -127,10 +127,12 @@ int beam_rs_clock_nanosleep(int clock, int flags, const struct timespec *t, stru
 
 /* syscall(): the futex and getrandom on each system, else Linux only. */
 #ifdef __x86_64__
+#define SYS_GETTID 186
 #define SYS_FUTEX 202
 #define SYS_GETRANDOM 318
 #define SYS_MEMBARRIER 324
 #else
+#define SYS_GETTID 178
 #define SYS_FUTEX 98
 #define SYS_GETRANDOM 278
 #define SYS_MEMBARRIER 283
@@ -167,6 +169,10 @@ long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
     ssize_t r = getrandom((void *)a, (size_t)b, 0);
     return r < 0 ? (set_linux_errno(linux_errno(errno)), -1) : r;
   }
+  /* libc++ asks for the number of the thread when two threads use a
+   * function-local static for the first time. With one error for all
+   * threads, it takes the second one for a recursion, and aborts. */
+  if (n == SYS_GETTID) return gettid();
   /* membarrier(): wasmtime makes each core of the process run the code
    * that it wrote (aarch64). On Linux, the system call itself. */
   if (n == SYS_MEMBARRIER && IsLinux()) return linux_syscall(n, a, b, c, 0, 0, 0);

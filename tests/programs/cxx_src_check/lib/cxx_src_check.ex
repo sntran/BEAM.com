@@ -11,6 +11,7 @@ defmodule CxxSrcCheck do
     no_memory: "bad_alloc",
     classes: "3 Both bad_cast",
     threads: "108 28 10",
+    first_use: "4 1",
     waits: "timeout shared async",
     streams: "0xff 3.142 ****42 2577.000   42|ab  |0xff|1e+100",
     files: "hello 12 3 8 none",
