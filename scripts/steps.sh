@@ -283,6 +283,9 @@ THREAD_WRAPS="-Wl,--wrap=pthread_create"
 # The unlock of a mutex that another thread destroys
 # (c_src/cosmo/beam_com_mutex.c, C95 of docs/UPSTREAM.md).
 LOCK_WRAPS="-Wl,--wrap=pthread_mutex_unlock"
+# The memory that a NIF library gets from the system itself
+# (c_src/cosmo/beam_com_mem.c, C99 of docs/UPSTREAM.md).
+MEM_WRAPS="-Wl,--wrap=__kisdangerous"
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 
 # The OTP applications in the zip. "beam.com INPUT -o OUTPUT" copies the ones that
@@ -685,7 +688,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
        "$ROOT"/c_src/cosmo/beam_com_sock.h "$ROOT"/c_src/cosmo/beam_com_cc.c \
-       "$ROOT"/c_src/cosmo/beam_com_mutex.c \
+       "$ROOT"/c_src/cosmo/beam_com_mutex.c "$ROOT"/c_src/cosmo/beam_com_mem.c \
        "$ROOT"/c_src/cosmo/beam_com_sh.c \
        "$ERL_TOP/erts/emulator/sys/unix/"
     # beam_com_nif_so.c includes the shims of the Rust objects of the
@@ -1942,7 +1945,7 @@ step_multicall() {
     objs="$objs $objdir/beam_com_fs.o $objdir/beam_com_pipe.o $objdir/beam_com_sha1dc.o"
     objs="$objs $objdir/beam_com_seatbelt.o $objdir/beam_com_nif.o $objdir/beam_com_nif_syms.o"
     objs="$objs $objdir/beam_com_zipexec.o $objdir/beam_com_sock.o $objdir/beam_com_cc.o"
-    objs="$objs $objdir/beam_com_sh.o $objdir/beam_com_mutex.o"
+    objs="$objs $objdir/beam_com_sh.o $objdir/beam_com_mutex.o $objdir/beam_com_mem.o"
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR $objs
     rm -f "$ERL_TOP/bin/$t/beam.$FLAVOR"
     # The table of static NIFs depends on STATIC_NIFS, and make does not
@@ -1976,9 +1979,10 @@ step_multicall() {
     # and the wraps of DIR_WRAPS (lseek() of a directory) and of
     # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c,
     # and the wrap of LOCK_WRAPS (the unlock of a mutex) in
-    # beam_com_mutex.c.
+    # beam_com_mutex.c, and the wrap of MEM_WRAPS (the memory of a NIF
+    # library) in beam_com_mem.c.
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR \
-        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $EXEC_WRAPS $NAME_WRAPS $PATH_WRAPS $FILE_WRAPS $CONSOLE_WRAPS $DIR_WRAPS $THREAD_WRAPS $LOCK_WRAPS" \
+        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $EXEC_WRAPS $NAME_WRAPS $PATH_WRAPS $FILE_WRAPS $CONSOLE_WRAPS $DIR_WRAPS $THREAD_WRAPS $LOCK_WRAPS $MEM_WRAPS" \
         "STATIC_NIFS=$nifs" "$ERL_TOP/bin/$t/beam.$FLAVOR"
 }
 
@@ -2564,6 +2568,11 @@ step_test() {
         cosmocc -O2 -Wall $LOCK_WRAPS -o "$BUILD/mutex_check.com" "$ROOT/tests/cosmo/mutex_check.c"
         "$BUILD/mutex_check.com" | tee "$BUILD/test.out"
         grep -q '^mutex_check: ok$' "$BUILD/test.out"
+        # The memory of a NIF library (c_src/cosmo/beam_com_mem.c).
+        log "Checking the memory that the libc did not map"
+        cosmocc -O2 -Wall $MEM_WRAPS -o "$BUILD/mem_check.com" "$ROOT/tests/cosmo/mem_check.c"
+        (cd "$BUILD" && ./mem_check.com) | tee "$BUILD/test.out"
+        grep -q '^mem_check: ok$' "$BUILD/test.out"
         # The sends on a non-blocking socket (c_src/cosmo/beam_com_sock.c).
         # Here only the data; tests/run.ps1 runs the check on Windows.
         log "Checking the sends on a non-blocking socket"

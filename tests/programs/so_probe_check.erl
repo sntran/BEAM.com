@@ -37,7 +37,7 @@ funcs() ->
      {enif_thread, 1}, {jump, 0}, {sig, 0}, {walk, 1}, {unwind, 0}, {mask, 0}, {deps, 0},
      {dl, 0}, {raw, 0}, {raw2, 0}, {ep, 0}, {ep_raw, 0}, {ep2, 0}, {vm, 0},
      {fault, 0}, {net, 0}, {certs, 0},
-     {tty, 0}, {locks, 0}, {mutex, 0}].
+     {tty, 0}, {locks, 0}, {mutex, 0}, {mem, 0}].
 
 %% so_probe.so is the build for aarch64, so_probe_x86_64.so the build for
 %% x86_64. beam.com loads a library of Linux on x86_64 on each system,
@@ -85,6 +85,7 @@ run(Lib) ->
     epoll(ep_raw, "raw system calls of epoll and eventfd"),
     more(ep2, "more of epoll and eventfd", 4095, []),
     more(vm, "64 mappings of 4 GB with PROT_NONE", 127, [darwin, freebsd, netbsd, openbsd]),
+    mem(Dir),
     Net = ?M:net(),
     check("the network functions of Linux (~b)", [Net], Net =:= 4095),
     certs(),
@@ -217,6 +218,17 @@ cosmo_path([D, $: | Rest]) when (D >= $A andalso D =< $Z) orelse (D >= $a andals
     [$/, D | [case C of $\\ -> $/; _ -> C end || C <- Rest]];
 cosmo_path(Path) ->
     Path.
+
+%% The program writes binaries with memory of the library to a file (C99
+%% of docs/UPSTREAM.md).
+mem(Dir) ->
+    {A, B} = ?M:mem(),
+    File = filename:join(Dir, "so_probe_mem.bin"),
+    Results = [file:write_file(File, Data) =:= ok andalso
+               file:read_file(File) =:= {ok, iolist_to_binary(Data)} || Data <- [A, B, [A, "x", B]]],
+    _ = file:delete(File),
+    check("a file with memory of the library", [],
+          A =:= binary:copy(<<"m">>, 65536) andalso A =:= B andalso Results =:= [true, true, true]).
 
 %% N resources: the garbage collection of the process runs their
 %% destructors.

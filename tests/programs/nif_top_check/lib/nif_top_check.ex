@@ -54,7 +54,20 @@ defmodule NifTopCheck do
        end},
       {"ex_secp256k1", "ExSecp256k1",
        fn m -> <<4, 0x79, 0xBE, _::binary-size(62)>> = ok(m.create_public_key(<<1::256>>)) end},
-      {"explorer", "Explorer.Series", fn m -> 6 = [1, 2, 3] |> m.from_list() |> m.sum() end},
+      {"explorer", "Explorer.Series",
+       fn m ->
+         6 = [1, 2, 3] |> m.from_list() |> m.sum()
+
+         # Binaries with memory of the library, which its own allocator
+         # made. The VM writes them to a file (docs/UPSTREAM.md, C99).
+         series = m.from_list(Enum.to_list(1..100_000))
+         data = m.to_iovec(series)
+         file = Path.join(System.tmp_dir!(), "nif_top_check.#{System.pid()}")
+         :ok = File.write(file, data)
+         {:ok, written} = File.read(file)
+         File.rm!(file)
+         true = written == IO.iodata_to_binary(for i <- 1..100_000, do: <<i::64-native>>)
+       end},
       {"html5ever", "Html5ever", fn m -> true = inspect(ok(m.parse("<p>hi</p>"))) =~ "hi" end},
       {"lazy_html", "LazyHTML",
        fn m -> "<b>hi</b>" = "<b>hi</b>" |> m.from_fragment() |> m.to_html() end},

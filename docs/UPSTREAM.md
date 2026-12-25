@@ -3242,6 +3242,35 @@ only when the path starts with a drive. So a program of Windows gets
 `c_src/cosmo/beam_com.c` gives the path its drive again.
 `tests/programs/file_names_check.erl` checks the work directory.
 
+### C99. The libc gives EFAULT for memory that it did not map
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/readv.c`, `libc/sock/recv-nt.c` and many other functions). Not
+in 4.0.2. Fixed in the fork, for its release after 5.1.0-patched.1.
+
+**Effect.** `read()`, `write()`, `open()`, `recv()` and other functions ask
+`__kisdangerous()` for each address, and give `EFAULT` when the memory is
+not in the list of the libc. Only `mmap()` of the libc makes an entry of
+this list. So these functions refuse memory that a program gets from the
+system itself: `VirtualAlloc()` on Windows, a raw system call on Linux, and
+the `malloc()` of a library that `cosmo_dlopen()` loads.
+
+**Symptom.** On Windows, explorer cannot make an HTTPS request: the `read()`
+of the root certificates and the `recv()` of its NIF library give `EFAULT`.
+On each system, Erlang can fail to write a binary of a NIF library to a file
+or a socket.
+
+**Reproducer.** `tests/cosmo/mem_check.c`, without the wrap.
+
+**Workaround in BEAM.com.** `c_src/cosmo/beam_com_mem.c`: for an address that
+the libc does not know, `__wrap___kisdangerous()` asks the system. On
+Windows, it uses `VirtualQuery()`. On the other systems, it calls
+`sigprocmask()` with an operation that does not exist: the kernel first reads
+the set of signals at the address, and gives `EFAULT` for bad memory and
+`EINVAL` for good memory.
+
+**Possible upstream fix.** The same in `__kisdangerous()`.
+
 ### C100. Windows: a file with another name than `.name` stays hidden
 
 **Status:** 5.1.0 and the master branch of 2026-12-24

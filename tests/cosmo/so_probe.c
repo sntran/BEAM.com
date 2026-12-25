@@ -97,6 +97,10 @@
  *                   changes (64)
  *                   when the program has threads, as std::mutex does (the
  *                   comment of locks()).
+ *   mem()           {A, B}: two binaries of 65536 bytes "m", with memory
+ *                   of the library: of mmap(), and of a raw system call.
+ *                   The program can write them to a file (C99 of
+ *                   docs/UPSTREAM.md).
  *   certs()         1 when SSL_CERT_FILE names a file of certificates
  *                   (the comment of certs()).
  *   fault()         7: handlers of SIGSEGV and SIGILL that return, the
@@ -118,6 +122,7 @@ term enif_make_int(env_t *, int);
 term enif_make_tuple(env_t *, unsigned, ...);
 term enif_make_badarg(env_t *);
 term enif_make_resource(env_t *, void *);
+term enif_make_resource_binary(env_t *, void *, const void *, size_t);
 term enif_make_list_from_array(env_t *, const term *, unsigned);
 int enif_get_int(env_t *, term, int *);
 int enif_get_list_cell(env_t *, term, term *, term *);
@@ -2376,6 +2381,31 @@ static term tty(env_t *env, int argc, const term *argv)
     RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
+/* mem(): see the comment at the top. The memory stays mapped. */
+static term mem(env_t *env, int argc, const term *argv)
+{
+#if defined(__x86_64__)
+    const long nr_mmap = 9;
+#else
+    const long nr_mmap = 222;
+#endif
+    term t[2];
+    int i;
+    (void)argc, (void)argv;
+    for (i = 0; i < 2; i++) {
+        /* PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS */
+        void *p = i ? (void *)raw6(nr_mmap, 0, 65536, 3, 0x22, -1, 0) : mmap(0, 65536, 3, 0x22, -1, 0);
+        void *r = rtype ? enif_alloc_resource(rtype, 16) : NULL;
+        if ((unsigned long)p > -4096ul || !r)
+            RET(enif_make_badarg(env));
+        memset(p, 'm', 65536);
+        t[i] = enif_make_resource_binary(env, r, p, 65536);
+        enif_release_resource(r);
+    }
+    CLOBBER();
+    RET(enif_make_tuple(env, 2, t[0], t[1]));
+}
+
 static struct func funcs[] = {
     { "regs", 0, regs, 0 },         { "threads", 1, threads, 0 },
     { "sort", 1, sort, 0 },         { "resource", 0, resource, 0 },
@@ -2390,6 +2420,7 @@ static struct func funcs[] = {
     { "fault", 0, fault, 0 },       { "net", 0, net, 0 },
     { "certs", 0, certs, 0 },       { "tty", 0, tty, 0 },
     { "locks", 0, locks, 0 },       { "mutex", 0, mutex, 0 },
+    { "mem", 0, mem, 0 },
 };
 static struct {
     int major, minor;
