@@ -3173,6 +3173,32 @@ read, so the second value is 0.
 **Possible upstream fix.** Call `__errno_host2linux()` for `SO_ERROR` in
 `getsockopt()`, and return after the first read in `sys_getsockopt_nt()`.
 
+### C95. pthread_mutex_unlock() writes into the mutex after the unlock
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/intrin/pthread_mutex_unlock.c`), each system. 4.0.2 does not have
+this fault.
+
+**Symptom.** A program with threads stops with SIGSEGV or with a panic of
+nsync, each time at another place. With vix as a native NIF object, 4 of
+30 runs failed on Linux x86_64, and 1 of 2 on OpenBSD. With 4.0.2, 0 of
+150 runs failed.
+
+**Reproducer.** `tests/cosmo/mutex_check.c`: a thread waits for another
+one with a mutex and a condition variable, destroys them, and uses their
+memory again. Of 100,000 mutexes, 100 to 300 got a write after that.
+
+**Cause.** A mutex of 5.1.0 has a pointer to its unlock function, which the
+first unlock sets. `pthread_mutex_unlock_impl()` calls `nsync_mu_unlock()`
+first, and then writes the pointer. In between, another thread can take
+the lock, release it, destroy the mutex and free its memory. POSIX permits
+this. The write then changes the memory of another object.
+
+**Workaround in BEAM.com.** `__wrap_pthread_mutex_unlock()` in
+`c_src/cosmo/beam_com_mutex.c`, for the emulator and the NIFs.
+
+**Possible upstream fix.** Write the pointer before `nsync_mu_unlock()`.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
