@@ -3412,6 +3412,45 @@ cases.
 
 **Possible upstream fix.** The same in `ntspawn()`.
 
+### C104. Windows: waitpid() right after posix_spawn() has no end
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/proc/wait4-nt.c`). Not in 4.0.2. Fixed in the fork, for its release
+after 5.1.0-patched.1.
+
+**Cause.** `posix_spawn()` uses `vfork()`. The child of `vfork()` is first an
+event object, and after `execve()` a worker thread of the libc closes the
+event and takes the handle of the process. `waitpid()` reads the handle,
+makes a semaphore for the signals, and then waits for both. The worker
+thread can close the event between these steps. Windows gives the number of
+a closed handle to the next object, which is then the semaphore. So
+`waitpid()` waits two times for its own semaphore, and not for the child.
+
+**Symptom.** On Windows on ARM64, about 5 of 100 processes that start their
+first child wait with no end, although the child stopped. The programs `sh`,
+`make` and `cc` of `beam.com` are such processes. On Windows x64, 2,160
+chains of processes under load did not show it.
+
+**Workaround in BEAM.com.** None. The fix is in the fork: `waitpid()` waits
+for its own copy of the handle. With it, 1,200 chains had no hang.
+
+### C105. Windows: a child is lost after a signal interrupts waitpid()
+
+**Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-24
+(`libc/proc/wait4-nt.c`). Fixed in the fork, for its release after
+5.1.0-patched.1.
+
+**Cause.** The worker thread of the libc does not look at a child while a
+thread waits for it with `waitpid(pid)`. When a signal interrupts this
+`waitpid()`, nothing tells the worker thread to look at the child again.
+
+**Symptom.** After the child stops, `waitpid(pid, &status, WNOHANG)` gives 0
+with no end, and the program gets no `SIGCHLD`.
+
+**Workaround in BEAM.com.** None. No part of BEAM.com has a case that shows
+it. The fix is in the fork: `waitpid()` wakes the worker thread when it stops
+its wait.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
