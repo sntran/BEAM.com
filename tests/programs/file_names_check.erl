@@ -2,6 +2,8 @@
 %% that ends with ".." or "." exists, so file:make_dir/1 gives eexist:
 %% File.mkdir_p/1 of Elixir needs it. On Unix, a name with a newline or a
 %% tab, or with a dot or a space at its end, is a name as each other one.
+%% /tmp is a directory for temporary files on each system, also on Windows
+%% (C90).
 %%   beam.com tests/programs/file_names_check.erl
 -module(file_names_check).
 -export([main/1]).
@@ -14,6 +16,9 @@ main(_) ->
         [{error, eexist} = file:make_dir(Dir ++ P) || P <- ["/a/..", "/a/.", "/a/../a/../", "/a/"]],
         ok = file:make_dir(Dir ++ "/a/../b"),
         [ok = name(Dir, N) || {unix, _} <- [os:type()], N <- ["new\nline", "tab\tx", "dot.", "space "]],
+        Tmp = "/tmp/file_names_check.tmp." ++ os:getpid(),
+        ok = file:write_file(Tmp, "x"),
+        ok = file:delete(Tmp),
         io:format("file_names_check: ok~n")
     after
         ok = file:del_dir_r(Dir)

@@ -3080,6 +3080,29 @@ system.
 **Possible upstream fix.** In the loop of `__is_evil_path()`, compare
 `c[-1]` with the slash before `--c`.
 
+### C90. Windows: `/tmp` is not the temporary directory
+
+**Status:** 5.1.0, by design. 4.0.2 took `/tmp` for the directory of
+`GetTempPath()`.
+
+**Symptom.** On Windows, a program that writes to `/tmp/x` gets `ENOENT`.
+The probe of Rust stopped at its first file, because
+`std::env::temp_dir()` gives `/tmp` when `TMPDIR` is not set.
+
+**Cause.** `__mkntpath()` of 5.1.0 makes `C:\tmp\x` from `/tmp/x`, as from
+each other path that starts with a slash. Most computers have no `C:\tmp`.
+
+**Workaround in BEAM.com.** The emulator is linked with
+`-Wl,--wrap=__mkntpath` and `-Wl,--wrap=__mkntpathat` (`PATH_WRAPS` of
+`scripts/steps.sh`). In `c_src/cosmo/beam_com.c`, the wraps put the
+directory of `GetTempPath()` in the place of `/tmp`, as 4.0.2 did. Thus a
+project for Unix, the std of Rust, SQLite and the NIF libraries of Linux
+find their temporary directory. `tests/programs/file_names_check.erl`
+checks it.
+
+**Possible upstream fix.** None: this is the design. `__get_tmpdir()` and
+`tmpfile()` of the libc use `GetTempPath()`.
+
 ### C91. The compilers do not know `-MQ`
 
 **Status:** 5.1.0 and the master branch of 2026-12-24

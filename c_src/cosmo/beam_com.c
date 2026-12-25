@@ -54,6 +54,7 @@
 #include "libc/nt/dll.h"                    /* LoadLibrary(), GetProcAddress() */
 #include "libc/nt/ntdll.h"                  /* NtSetTimerResolution() */
 #include "libc/nt/runtime.h"                /* ExitProcess() */
+#include "libc/nt/systeminfo.h"             /* GetTempPath() */
 #include "libc/runtime/runtime.h"           /* __get_tmpdir() */
 #include <pthread.h>                        /* pthread_attr_t */
 #include "net/http/escape.h"                /* EncodeBase64() */
@@ -220,6 +221,53 @@ bool __wrap___is_evil_path(const char *path)
     for (name = end; name > path && name[-1] != '/';)
         name--;
     return __real___is_evil_path(name);
+}
+
+/* /tmp on Windows (UPSTREAM.md C90). Before 5.1.0, Cosmopolitan took /tmp
+ * for the temporary directory of the user. Now it is \tmp of the system
+ * drive, which most computers do not have. Code for Unix writes to /tmp
+ * when no variable names another directory: a project, the std of Rust,
+ * SQLite, and the NIF libraries of Linux. The emulator is linked with
+ * -Wl,--wrap for the two functions that make a path of Windows (PATH_WRAPS
+ * of steps.sh). */
+int __real___mkntpath(const char *path, char16_t *out);
+int __real___mkntpathat(int dir, const char *path, char16_t *out);
+int __wrap___mkntpath(const char *path, char16_t *out);
+int __wrap___mkntpathat(int dir, const char *path, char16_t *out);
+
+/* PATH, or for a path in /tmp the same path in the directory of
+ * GetTempPath(), in the SIZE bytes of BUF. */
+static const char *windows_tmp(const char *path, char *buf, size_t size)
+{
+    char16_t dir[PATH_MAX];
+    const char *rest = path + 4;
+    size_t n;
+
+    if (strncmp(path, "/tmp", 4) != 0 || (*rest && *rest != '/') ||
+        !(n = GetTempPath(PATH_MAX, dir)) || n >= PATH_MAX)
+        return path;
+    while (*rest == '/')
+        rest++;
+    /* The result of GetTempPath() ends with a backslash. */
+    n = tprecode16to8(buf, size, dir).ax;
+    if (n + strlen(rest) >= size)
+        return path;
+    strcpy(buf + n, rest);
+    return buf;
+}
+
+int __wrap___mkntpath(const char *path, char16_t *out)
+{
+    char buf[PATH_MAX * 4];
+
+    return __real___mkntpath(windows_tmp(path, buf, sizeof(buf)), out);
+}
+
+int __wrap___mkntpathat(int dir, const char *path, char16_t *out)
+{
+    char buf[PATH_MAX * 4];
+
+    return __real___mkntpathat(dir, windows_tmp(path, buf, sizeof(buf)), out);
 }
 
 /* readdir() of a directory with large offsets (UPSTREAM.md C80). The
