@@ -3596,15 +3596,10 @@ static int so_tpoff(bcn_so_t *s, size_t i, int64_t addend, uint64_t *out)
 /* The initial exec model of x86_64 (R_X86_64_TPOFF64) reads the thread
  * data at %fs plus an offset from the thread pointer. The first word of
  * the TIB, the thread pointer of the program, is its address (%fs:0).
- *
- *   - Linux: the %fs of each thread of pthread_create() is its TIB. The
- *     main thread has the %fs 0: when the load runs there, the loader
- *     gives it the TIB (arch_prctl()).
- *   - OpenBSD and NetBSD: Cosmopolitan keeps the TIB in %fs of each
- *     thread, and its own code reads %fs (__morph_tls()).
- *   - FreeBSD: Cosmopolitan keeps the TIB in %gs, and thr_new() also
- *     gives each new thread the TIB in %fs (tls_base). The main thread
- *     has the %fs 0: the loader gives it the TIB (sysarch()).
+ * Since 5.1.0, Cosmopolitan keeps the TIB in %fs of each thread on Linux
+ * and the BSDs, and its own code reads %fs (__get_tls()). so_ie_ok()
+ * checks this. When %fs is 0 on Linux or FreeBSD, the loader gives the
+ * thread its TIB.
  *
  * On Windows and macOS, a program cannot set %fs, and the loader changes
  * the instructions of the library (so_fs_code()). */
@@ -3616,7 +3611,11 @@ static long so_arch_prctl(long code, long arg)
 }
 
 /* sysarch() of FreeBSD (165): 0, or the error. The carry flag tells an
- * error. PARMS is the address of the value. */
+ * error. PARMS is the address of the value.
+ *
+ * Caution: a system call of FreeBSD does not keep rdx, r8, r9 and r10,
+ * and Linux keeps them. The loop of so_relocate() had its index in r10:
+ * it ended early, and the other relocations of the library were absent. */
 static long so_sysarch(long op, void *parms)
 {
     long r;
@@ -3624,7 +3623,7 @@ static long so_sysarch(long op, void *parms)
     __asm__ volatile("syscall\n\tsetc %1"
                      : "=a"(r), "=q"(cf)
                      : "a"(165L), "D"(op), "S"(parms)
-                     : "rcx", "rdx", "r11", "memory", "cc");
+                     : "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc");
     return cf ? (r ? r : -1) : 0;
 }
 
