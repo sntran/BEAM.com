@@ -28,6 +28,11 @@
 # OUT has a size of 4 modulo 8, the link of the program puts 4 bytes of
 # zero after it, before the next .eh_frame. So OUT then gets one more CIE
 # (c_src/rust/eh_frame_pad.ld). See C43 in docs/UPSTREAM.md.
+#
+# On x86_64, the thread-local code of Rust calls __tls_get_addr(), and ld
+# makes "mov %fs:0,%rax" from it, which is right on Linux only.
+# c_src/rust/tls_x86_64.c puts a call of __get_tls_rax() of Cosmopolitan
+# in its place. On aarch64, fixupobj of cosmocc changes this code.
 set -eu
 C=$1 cpu=$2 name=$3 out=$4
 shift 4
@@ -48,9 +53,14 @@ if [ "$(eh_frame_mod8)" = 4 ]; then
         exit 1
     fi
 fi
+if [ "$cpu" = x86_64 ]; then
+    "$C/bin/cosmocc" -O1 -o "$out.tls" "$root/c_src/rust/tls_x86_64.c"
+    "$out.tls" "$out.r"
+fi
 sh "$objcopy" --keep-global-symbol="$name" --strip-debug \
+    --redefine-sym __tls_get_addr=__get_tls_rax \
     --remove-section=.llvmbc --remove-section=.llvmcmd "$out.r" "$out"
-rm -f "$out.r" "$out.eh"
+rm -f "$out.r" "$out.eh" "$out.tls" "$out.tls.dbg" "$out.tls.aarch64.elf" "$out.tls.com.dbg"
 if sh "$readelf" -SW "$out" | grep -q ' GROUP '; then
     echo "rust_link.sh: $out has a COMDAT group (see the caution above)" >&2
     exit 1
