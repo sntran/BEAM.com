@@ -5,6 +5,9 @@ notes of its release.
 
 ## Unreleased
 
+- A NIF library in C++ no longer stops the program when two threads use a
+  `static` variable of a function for the first time at the same moment. The
+  error was "__cxa_guard_acquire detected recursive initialization".
 - `socket:sendmsg/2` and `socket:recvmsg/2` work on Linux with
   `--allow-net`, also with no `--allow-run`. A host that is not in the
   list gives `{error, eacces}`.
