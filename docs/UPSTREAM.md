@@ -3249,6 +3249,23 @@ only when the path starts with a drive. So a program of Windows gets
 `c_src/cosmo/beam_com.c` gives the path its drive again.
 `tests/programs/file_names_check.erl` checks the work directory.
 
+### C98. FreeBSD: posix_openpt() and openpty() fail with EINVAL
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/posix_openpt.c`). Not in 4.0.2.
+
+**Cause.** Since 5.1.0, the `O_` flags have the numbers of Linux on each
+system, and the libc translates them for each system call. The system call
+`posix_openpt()` of FreeBSD gets them without the translation. `O_NOCTTY`
+of Linux is not a flag that it knows, so it gives `EINVAL`.
+
+**Symptom.** `openpty()` fails. In BEAM.com, only `openpty()` of a NIF
+library of Linux uses this function (`tty 1` of `tests/cosmo/so_probe.c`).
+
+**Workaround in BEAM.com.** None. The fix is in the fork
+[sntran/cosmopolitan](https://github.com/sntran/cosmopolitan), for its
+release after 5.1.0-patched.1.
+
 ### C99. The libc gives EFAULT for memory that it did not map
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
