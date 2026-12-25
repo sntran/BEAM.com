@@ -23,7 +23,7 @@ build does not depend on the make of the host.
 
 The build downloads:
 
-- cosmocc 5.1.0-patched.1 (the compiler and Cosmopolitan Libc) of
+- cosmocc 5.1.0-patched.2 (the compiler and Cosmopolitan Libc) of
   [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
   official cosmocc 5.1.0 with the fixes of its
   [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md),

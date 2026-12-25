@@ -1,27 +1,31 @@
 /*
- * The check of c_src/cosmo/beam_com_mem.c: the functions of the libc take
- * memory that the libc did not map (C99 of docs/UPSTREAM.md).
+ * The functions of the libc take memory that the libc did not map (C99 of
+ * docs/UPSTREAM.md).
  *
  * The check gets memory from the system itself, as a NIF library does. It
  * moves data through a pipe, a file and a socket with this memory, also
  * for the name of the file (in the current directory). Then it releases
- * the memory: now send() must give EFAULT. With no wrap, each call gives
- * EFAULT with cosmocc 5.1.0. A page of the libc with PROT_NONE must stay
- * dangerous.
+ * the memory: now send() must give EFAULT. Each call gives
+ * EFAULT with the official cosmocc 5.1.0. A page of the libc with PROT_NONE
+ * must stay dangerous.
  *
- * On OpenBSD, the check does nothing: beam_com_mem.c has no answer there.
+ * On OpenBSD, the check does nothing: the libc cannot ask the kernel there.
  *
  * The last line is "mem_check: ok".
  */
+#include <cosmo.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libc/nt/enum/memflags.h>
+#include <libc/nt/enum/pageflags.h>
+#include <libc/nt/memory.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
-
-#include "../../c_src/cosmo/beam_com_mem.c"
+#include <unistd.h>
 
 #define SIZE 65536
 #define TEXT "memory of a library"
@@ -30,6 +34,7 @@
 void *__sys_mmap(void *addr, uint64_t size, uint32_t prot, uint32_t flags, int64_t fd, int64_t off,
                  int64_t off2);
 int sys_munmap(void *addr, size_t size);
+int __kisdangerous(const void *addr);
 
 static int failed;
 
@@ -105,9 +110,9 @@ int main(void)
     check("EFAULT of NULL", write(p[0], NULL, N) == -1 && errno == EFAULT);
 
     m = mmap(NULL, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    check("mmap", m != MAP_FAILED && !__wrap___kisdangerous(m));
-    check("PROT_NONE", !mprotect(m, SIZE, PROT_NONE) && __wrap___kisdangerous(m));
-    check("PROT_READ", !mprotect(m, SIZE, PROT_READ) && !__wrap___kisdangerous(m));
+    check("mmap", m != MAP_FAILED && !__kisdangerous(m));
+    check("PROT_NONE", !mprotect(m, SIZE, PROT_NONE) && __kisdangerous(m));
+    check("PROT_READ", !mprotect(m, SIZE, PROT_READ) && !__kisdangerous(m));
     if (failed)
         return 1;
     printf("mem_check: ok\n");

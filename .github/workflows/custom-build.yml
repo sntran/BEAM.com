@@ -128,7 +128,7 @@ concurrency:
 # OPENSSL_VERSION, with their commits. So the env here has no version of
 # OpenSSL: the keys of its caches come from the choice.
 env:
-  COSMOCC_VERSION: "5.1.0-patched.1"
+  COSMOCC_VERSION: "5.1.0-patched.2"
   EMSDK_VERSION: "6.0.10"
 
 jobs:

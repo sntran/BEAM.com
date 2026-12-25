@@ -277,7 +277,7 @@ if ((Test-Path (Join-Path $Dir "sock_check.com")) -or (Skip "sock_check.com: not
     Check "sock_check.com" '(?m)^sock_check: EAGAIN after [0-9]+ bytes@@(?m)^sock_check: ok' @()
 }
 # The memory that a NIF library gets from Windows itself
-# (c_src/cosmo/beam_com_mem.c, C99 of docs/UPSTREAM.md).
+# (C99 of docs/UPSTREAM.md).
 if ((Test-Path (Join-Path $Dir "mem_check.com")) -or (Skip "mem_check.com: not in $Dir")) {
     Check "mem_check.com" '(?m)^mem_check: ok' @()
 }

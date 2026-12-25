@@ -1,12 +1,12 @@
 /*
- * The check of c_src/cosmo/beam_com_mutex.c: pthread_mutex_unlock() writes
- * nothing into the mutex after the unlock (C95 of docs/UPSTREAM.md).
+ * pthread_mutex_unlock() of the libc writes nothing into the mutex after
+ * the unlock (C95 of docs/UPSTREAM.md).
  *
  * For each of 100,000 jobs, a thread waits for another one with a mutex
  * and a condition variable. Then it destroys both, and fills their memory
  * with a pattern, as the next user of the memory does. At the end, all
- * the memory must have the pattern. With no wrap, some hundred jobs have a
- * function pointer in it (cosmocc 5.1.0, Linux).
+ * the memory must have the pattern. With the official cosmocc 5.1.0, some
+ * hundred jobs have a function pointer in it (Linux).
  *
  * The last line is "mutex_check: ok".
  */
@@ -17,8 +17,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include "../../c_src/cosmo/beam_com_mutex.c"
 
 #define JOBS 100000
 

@@ -104,8 +104,8 @@ WAMR 2.4.5, emsdk 6.0.10).
   [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan). When
   upstream takes a fix, the next release of the fork leaves it out. The
   items of [`UPSTREAM.md`](UPSTREAM.md) whose status names only 4.0.2 need a
-  check with 5.1.0, and then their workarounds can go. C25, C87,
-  C89, and C91 to C95 are candidates to send upstream.
+  check with 5.1.0, and then their workarounds can go. The table of
+  `PATCHES.md` of the fork names the fixes that can go upstream.
 - **OpenSSL:** the default is 4.0, which has support until 2027-05-14. A
   custom build can choose 3.5, the long-term support release (until
   2030-04-08). 4.1 is a feature release with short support. The next

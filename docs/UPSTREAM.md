@@ -25,7 +25,7 @@ An item that is not a problem now says so in a line
 **Status: obsolete** (the part that needed it is not in BEAM.com now) or
 **Status: fixed upstream**.
 
-BEAM.com uses cosmocc 5.1.0-patched.1 of
+BEAM.com uses cosmocc 5.1.0-patched.2 of
 [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
 official cosmocc 5.1.0 with one commit for each fix of its
 [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md).
@@ -687,7 +687,8 @@ loader that started the process automatically.
 ### C25. close() and the open of a file in another thread: a race
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
-(`libc/calls/close.c`). 4.0.2 had another race at the same place.
+(`libc/calls/close.c`). 4.0.2 had another race at the same place. Fixed in
+the release 5.1.0-patched.2 of the fork.
 
 **Symptom.** `close()` of an open file gives -1 with `EBADF`, and the file
 stays open for ever. With 8 threads that open and close `/dev/null`, after
@@ -731,10 +732,8 @@ and its `read()` gave `EBADF`. About 1 start in 100 of a busy machine
 stopped with `File operation error: ebadf` for a file of kernel. The mark
 of 5.1.0 prevents this case.
 
-**Workaround in BEAM.com.** The emulator is linked with
-`-Wl,--wrap=close`, and `__wrap_close()` in `c_src/cosmo/beam_com.c` holds
-`__fds_lock()` around the real `close()` (the lock is recursive). The
-second `close()` then waits for the first.
+**Workaround in BEAM.com.** None since that release. Before, `close()` of
+the emulator held the lock of the table of the descriptors.
 
 **Possible upstream fix.** On Unix, call `sys_close()` at once when the
 entry is empty (`kFdEmpty`), and do not touch the table: the descriptor
@@ -3038,7 +3037,8 @@ local dynamic form, and gives an error for each other form.
 ### C89. mkdir() of a path that ends with `..` gives `EILSEQ`
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
-(`libc/calls/isevilpath.c`). 4.0.2 does not have this check.
+(`libc/calls/isevilpath.c`). 4.0.2 does not have this check. Fixed in the
+release 5.1.0-patched.2 of the fork. The fork keeps the check of the names.
 
 **Symptom.** `File.mkdir_p("a/../b")` of Elixir fails with `unknown POSIX
 error: eilseq` on each system.
@@ -3062,13 +3062,12 @@ changes such a name. It permits `.` and `..`. But the loop that looks for
 the last part of the path stops at the slash, not after it. So for `a/..`
 the last part is `/..`, which ends with a dot.
 
-**Workaround in BEAM.com.** The emulator is linked with
-`-Wl,--wrap=__is_evil_path` (`NAME_WRAPS` of `scripts/steps.sh`). On
-Windows, `__wrap___is_evil_path()` in `c_src/cosmo/beam_com.c` gives the
-real function only the last part of the path. On Unix it permits each name,
-and the kernel decides, as with a native BEAM: a program of Erlang can make
-the file `foo.`. `tests/programs/file_names_check.erl` checks both on each
-system.
+**Workaround in BEAM.com.** Only for the names themselves. The emulator is
+linked with `-Wl,--wrap=__is_evil_path` (`NAME_WRAPS` of `scripts/steps.sh`),
+and `__wrap___is_evil_path()` in `c_src/cosmo/beam_com.c` permits each name on
+Unix. The kernel decides, as with a native BEAM: a program of Erlang can make
+the file `foo.`. `tests/programs/file_names_check.erl` checks the names and
+the path `a/..` on each system.
 
 **Possible upstream fix.** In the loop of `__is_evil_path()`, compare
 `c[-1]` with the slash before `--c`.
@@ -3099,7 +3098,8 @@ checks it.
 ### C91. The compilers do not know `-MQ`
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
-(`tool/build/tlscc.c`). 4.0.2 has no `tlscc`.
+(`tool/build/tlscc.c`). 4.0.2 has no `tlscc`. Fixed in the release
+5.1.0-patched.2 of the fork.
 
 **Symptom.** Each project of Meson stops at its first file: `tlscc: fatal
 error: too many input arguments`.
@@ -3110,15 +3110,15 @@ error: too many input arguments`.
 flags that take the next argument has `-MF` and `-MT`, but not `-MQ`. So
 the file after `-MQ` counts as an input file.
 
-**Workaround in BEAM.com.** `scripts/libvips.sh` gives Meson a small script
-as the compiler, which writes `-MT` in the place of `-MQ`.
+**Workaround in BEAM.com.** None since that release.
 
 **Possible upstream fix.** `-MQ` in the list `kJoinArgs`.
 
 ### C92. Linux with no IPv6: `getifaddrs()` fails
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
-(`libc/sock/ifaddrs.c`). 4.0.2 does not read the IPv6 addresses.
+(`libc/sock/ifaddrs.c`). 4.0.2 does not read the IPv6 addresses. Fixed in
+the release 5.1.0-patched.2 of the fork.
 
 **Symptom.** `inet:getifaddrs/0` gives `{error, enoent}` in a container
 with no IPv6, or with `ipv6.disable=1`. Thus the module `peer` does not
@@ -3128,8 +3128,7 @@ start a node over TCP.
 IPv6 does not have this file, and the function gives the error of the open.
 It also leaks its socket and its memory.
 
-**Workaround in BEAM.com.** None. The fix is for the next release of
-sntran/cosmopolitan.
+**Workaround in BEAM.com.** None since that release.
 
 **Possible upstream fix.** When the file does not open, list the IPv4
 addresses only.
@@ -3138,7 +3137,8 @@ addresses only.
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
 (`third_party/libcxx/__type_traits/remove_extent.h` and
-`remove_all_extents.h`). 4.0.2 has GCC 14, which has no such built-in trait.
+`remove_all_extents.h`). 4.0.2 has GCC 14, which has no such built-in
+trait. Fixed in the release 5.1.0-patched.2 of the fork.
 
 **Symptom.** Abseil (in PDFium) does not compile: `use of built-in trait
 '__remove_extent(...)' in function signature; use library traits instead`.
@@ -3156,8 +3156,7 @@ compiler has it. GCC 16 has it, but GCC cannot give a name to a function
 template with a built-in trait in its signature. For `remove_cv`,
 `remove_pointer` and some others, libc++ has a check for GCC.
 
-**Workaround in BEAM.com.** `patches/pdfium/toolchain.gn` gives the two
-names another meaning with `-D`, so `__has_builtin()` does not find them.
+**Workaround in BEAM.com.** None since that release.
 
 **Possible upstream fix.** `&& !defined(_LIBCPP_COMPILER_GCC)` in the two
 headers.
@@ -3166,8 +3165,8 @@ headers.
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
 (`libc/sock/getsockopt.c` and `getsockopt-nt.c`). On macOS and the BSDs,
-4.0.2 does not have it, because its `errno` has the numbers of the
-system.
+4.0.2 does not have it, because its `errno` has the numbers of the system.
+Fixed in the release 5.1.0-patched.2 of the fork.
 
 **Symptom.** On macOS, FreeBSD, NetBSD and OpenBSD, `gen_tcp:connect/3` to
 a port with no listener gives `{error, enodata}`, not `econnrefused`. On
@@ -3185,8 +3184,8 @@ value of `SO_ERROR` as the kernel wrote it. On Windows,
 continues and asks Winsock again. This writes the number of Winsock over
 the first value.
 
-**Workaround in BEAM.com.** `__wrap_getsockopt()` in
-`c_src/cosmo/beam_com_sock.c`, for the emulator and the NIF libraries.
+**Workaround in BEAM.com.** None since that release.
+`tests/cosmo/sock_check.c` checks the number of a refused connection.
 
 **Possible upstream fix.** Call `__errno_host2linux()` for `SO_ERROR` in
 `getsockopt()`, and return after the first read in `sys_getsockopt_nt()`.
@@ -3195,7 +3194,7 @@ the first value.
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
 (`libc/intrin/pthread_mutex_unlock.c`), each system. 4.0.2 does not have
-this fault.
+this fault. Fixed in the release 5.1.0-patched.2 of the fork.
 
 **Symptom.** A program with threads stops with SIGSEGV or with a panic of
 nsync, each time at another place. With vix as a native NIF object, 4 of
@@ -3212,8 +3211,8 @@ first, and then writes the pointer. In between, another thread can take
 the lock, release it, destroy the mutex and free its memory. POSIX permits
 this. The write then changes the memory of another object.
 
-**Workaround in BEAM.com.** `__wrap_pthread_mutex_unlock()` in
-`c_src/cosmo/beam_com_mutex.c`, for the emulator and the NIFs.
+**Workaround in BEAM.com.** None since that release.
+`tests/cosmo/mutex_check.c` stays as a check of the libc.
 
 **Possible upstream fix.** Write the pointer before `nsync_mu_unlock()`.
 
@@ -3255,7 +3254,8 @@ work directory and the path of the program.
 ### C98. FreeBSD: posix_openpt() and openpty() fail with EINVAL
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
-(`libc/calls/posix_openpt.c`). Not in 4.0.2.
+(`libc/calls/posix_openpt.c`). Not in 4.0.2. Fixed in the release
+5.1.0-patched.2 of the fork.
 
 **Cause.** Since 5.1.0, the `O_` flags have the numbers of Linux on each
 system, and the libc translates them for each system call. The system call
@@ -3265,15 +3265,14 @@ of Linux is not a flag that it knows, so it gives `EINVAL`.
 **Symptom.** `openpty()` fails. In BEAM.com, only `openpty()` of a NIF
 library of Linux uses this function (`tty 1` of `tests/cosmo/so_probe.c`).
 
-**Workaround in BEAM.com.** None. The fix is in the fork
-[sntran/cosmopolitan](https://github.com/sntran/cosmopolitan), for its
-release after 5.1.0-patched.1.
+**Workaround in BEAM.com.** None since that release.
+`tests/cosmo/so_probe.c` opens a terminal on each system.
 
 ### C99. The libc gives EFAULT for memory that it did not map
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
 (`libc/calls/readv.c`, `libc/sock/recv-nt.c` and many other functions). Not
-in 4.0.2. Fixed in the fork, for its release after 5.1.0-patched.1.
+in 4.0.2. Fixed in the release 5.1.0-patched.2 of the fork.
 
 **Effect.** `read()`, `write()`, `open()`, `recv()` and other functions ask
 `__kisdangerous()` for each address, and give `EFAULT` when the memory is
@@ -3287,22 +3286,23 @@ of the root certificates and the `recv()` of its NIF library give `EFAULT`.
 On each system, Erlang can fail to write a binary of a NIF library to a file
 or a socket.
 
-**Reproducer.** `tests/cosmo/mem_check.c`, without the wrap.
+**Reproducer.** `tests/cosmo/mem_check.c`.
 
-**Workaround in BEAM.com.** `c_src/cosmo/beam_com_mem.c`: for an address that
-the libc does not know, `__wrap___kisdangerous()` asks the system. On
-Windows, it uses `VirtualQuery()`. On the other systems, it calls
-`sigprocmask()` with an operation that does not exist: the kernel first reads
-the set of signals at the address, and gives `EFAULT` for bad memory and
-`EINVAL` for good memory.
+**Workaround in BEAM.com.** None since that release.
+`tests/cosmo/mem_check.c` stays as a check of the libc.
 
-**Possible upstream fix.** The same in `__kisdangerous()`.
+**Fix in the fork.** For an address that the libc does not know,
+`__kisdangerous()` asks the system. On Windows, it uses `VirtualQuery()`. On
+the other systems, it calls `sigprocmask()` with an operation that does not
+exist: the kernel first reads the set of signals at the address, and gives
+`EFAULT` for bad memory and `EINVAL` for good memory.
 
 ### C100. Windows: a file with another name than `.name` stays hidden
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
-(`libc/calls/open-nt.c`). Not in 4.0.2. Fixed in the fork, for its release
-after 5.1.0-patched.1.
+(`libc/calls/open-nt.c`). Not in 4.0.2. In the release 5.1.0-patched.2 of
+the fork, a program can write such a file again, and `rename()` removes the
+attribute. A new file with a dot is still hidden.
 
 **Effect.** A new file with a dot at the start of its name gets the Hidden
 attribute of Windows. `rename()` does not remove it. When a program then
@@ -3320,8 +3320,10 @@ ok = file:rename(".t", "t"),
 ```
 
 **Workaround in BEAM.com.** `__wrap_CreateFile()` of `c_src/cosmo/beam_com.c`
-makes no file hidden, and a hidden file stays hidden when a program writes
-over it. `tests/programs/file_names_check.erl` checks both.
+makes no file hidden, as a native BEAM. Else the Explorer would not show the
+`.gitignore` and the `.formatter.exs` of a new project. A hidden file stays
+hidden when a program writes over it. `tests/programs/file_names_check.erl`
+checks both.
 
 **Possible upstream fix.** `open()` keeps the Hidden and the System attribute
 of a file that exists, and `rename()` and `link()` remove the Hidden
@@ -3352,7 +3354,8 @@ first file, and starts again after an error.
 ### C102. Windows: PowerShell stops at once when no console window exists
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
-(`libc/proc/creationflags-nt.c`). Not in 4.0.2.
+(`libc/proc/creationflags-nt.c`). Not in 4.0.2. Fixed in the release
+5.1.0-patched.2 of the fork.
 
 **Cause.** When `GetConsoleWindow()` gives nothing, 5.1.0 starts each new
 program with `DETACHED_PROCESS`, so that no window opens for it. The program
@@ -3364,21 +3367,21 @@ as in CI.
 **Symptom.** `powershell -Command "Write-Output hi; exit 3"` from a port
 gives no output and the status 0.
 
-**Workaround in BEAM.com.** `__wrap___get_creation_flags_nt()` of
-`c_src/cosmo/beam_com.c`. When this process has a console, also one with no
-window, the program gets it. Else the program gets a new console with no
-window (`CREATE_NO_WINDOW`). 4.0.2 opened a window in the second case.
+**Workaround in BEAM.com.** None since that release.
 `tests/programs/peer_check.erl` checks PowerShell.
 
-**Possible upstream fix.** The same in `__get_creation_flags_nt()`, and the
-fix of C103: with this change alone, a program with no console cannot start
-a program that calls `execve()`.
+**Fix in the fork.** `__get_creation_flags_nt()` asks for the console with
+`GetConsoleCP()`. When this process has a console, also one with no window,
+the program gets it. Else the program gets a new console with no window
+(`CREATE_NO_WINDOW`). 4.0.2 opened a window in the second case. This change
+needs the fix of C103: with this change alone, a program with no console
+cannot start a program that calls `execve()`.
 
 ### C103. Windows: a program that execve() starts stops with status 31
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
 (`libc/calls/ntspawn.c`). In 4.0.2, only when the parent uses another
-console.
+console. Fixed in the release 5.1.0-patched.2 of the fork.
 
 **Cause.** `execve()` starts a new process, and names the parent of this
 process as its parent (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`). Windows then
@@ -3397,26 +3400,25 @@ that `beam.com` starts from its zip uses `execve()`, for example `cc` and
 - `beam.com` is the first program of its console: a double click, or the
   command of a new tab in Windows Terminal. The build of a C NIF then waits
   with no end.
-- The parent has no console. With the workaround of C102, this is `sh` in a
+- The parent has no console. With the fix of C102 alone, this is `sh` in a
   recipe of `make`: `make: *** [Makefile:2: all] Error 31`.
 
-**Workaround in BEAM.com.** `__wrap_ntspawn()` and `__wrap_CreateProcess()`
-of `c_src/cosmo/beam_com.c`. They make a handle of the console of this
-process in the parent, and give its number to `CreateProcess()` with
+**Workaround in BEAM.com.** None since that release.
+`tests/programs/console_check.erl` checks both cases.
+
+**Fix in the fork.** `ntspawn()` makes a handle of the console of this process
+in the parent, and gives its number to `CreateProcess()` with
 `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`. The new process then has the console
 of this process, as after `execve()` on Unix. Windows has this attribute
-since Windows 10 1809. `BaseGetConsoleReference()` of `kernelbase.dll`
-gives the handle. Without the attribute or the function, `CreateProcess()`
-does what it did before. `tests/programs/console_check.erl` checks both
-cases.
-
-**Possible upstream fix.** The same in `ntspawn()`.
+since Windows 10 1809. `BaseGetConsoleReference()` of `kernelbase.dll` gives
+the handle. Without the attribute or the function, `CreateProcess()` does what
+it did before.
 
 ### C104. Windows: waitpid() right after posix_spawn() has no end
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
-(`libc/proc/wait4-nt.c`). Not in 4.0.2. Fixed in the fork, for its release
-after 5.1.0-patched.1.
+(`libc/proc/wait4-nt.c`). Not in 4.0.2. Fixed in the release
+5.1.0-patched.2 of the fork.
 
 **Cause.** `posix_spawn()` uses `vfork()`. The child of `vfork()` is first an
 event object, and after `execve()` a worker thread of the libc closes the
@@ -3431,14 +3433,14 @@ first child wait with no end, although the child stopped. The programs `sh`,
 `make` and `cc` of `beam.com` are such processes. On Windows x64, 2,160
 chains of processes under load did not show it.
 
-**Workaround in BEAM.com.** None. The fix is in the fork: `waitpid()` waits
-for its own copy of the handle. With it, 1,200 chains had no hang.
+**Workaround in BEAM.com.** None since that release. In the fork,
+`waitpid()` waits for its own copy of the handle. With it, 1,200 chains had no
+hang.
 
 ### C105. Windows: a child is lost after a signal interrupts waitpid()
 
 **Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-24
-(`libc/proc/wait4-nt.c`). Fixed in the fork, for its release after
-5.1.0-patched.1.
+(`libc/proc/wait4-nt.c`). Fixed in the release 5.1.0-patched.2 of the fork.
 
 **Cause.** The worker thread of the libc does not look at a child while a
 thread waits for it with `waitpid(pid)`. When a signal interrupts this
@@ -3448,8 +3450,25 @@ thread waits for it with `waitpid(pid)`. When a signal interrupts this
 with no end, and the program gets no `SIGCHLD`.
 
 **Workaround in BEAM.com.** None. We saw this fault only in a test program,
-not in BEAM.com. The fix is in the fork: `waitpid()` wakes the worker thread
-when it stops its wait.
+not in BEAM.com. In the fork, `waitpid()` wakes the worker thread when it
+stops its wait.
+
+### C106. Windows: fork() fails with EAGAIN when a process has many maps
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/intrin/maps.c`). A fix is in the branch `fix/fork-tables` of the fork,
+for a release after 5.1.0-patched.2.
+
+**Cause.** The libc keeps a list of the memory maps in tables of 64 KiB. The
+first table is in the program. For the next ones, Windows selects a low
+address, where each new process has its heaps and stacks. `fork()` needs the
+table at the same address in the child.
+
+**Symptom.** With 900 maps, 1 or more of 12 calls of `fork()` failed in 10 of
+32 processes on Windows on ARM64. With the fix, none failed.
+
+**Workaround in BEAM.com.** None. On Windows, `beam.com` starts its programs
+with `posix_spawn()`, which does not copy the memory.
 
 ## WAMR (WebAssembly Micro Runtime)
 

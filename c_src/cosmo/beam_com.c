@@ -54,18 +54,12 @@
 
 /* Cosmopolitan internals used for the Windows setup (see below). */
 #include "libc/calls/sysdir.internal.h"     /* GetHostsTxtPath() */
-#include "libc/nt/console.h"                /* GetConsoleCP() */
 #include "libc/nt/dll.h"                    /* LoadLibrary(), GetProcAddress() */
 #include "libc/nt/enum/creationdisposition.h" /* kNtCreateAlways */
 #include "libc/nt/enum/fileflagandattributes.h" /* kNtFileAttributeHidden */
-#include "libc/nt/enum/processcreationflags.h" /* kNtCreateNoWindow */
 #include "libc/nt/files.h"                  /* GetFileAttributes() */
-#include "libc/nt/process.h"                /* CreateProcess() */
 #include "libc/nt/runtime.h"                /* ExitProcess() */
-#include "libc/nt/startupinfo.h"            /* UpdateProcThreadAttribute() */
-#include "libc/nt/struct/startupinfoex.h"   /* struct NtStartupInfoEx */
 #include "libc/nt/systeminfo.h"             /* GetTempPath() */
-#include "libc/proc/ntspawn.h"              /* struct NtSpawnArgs */
 #include "libc/runtime/runtime.h"           /* __get_tmpdir() */
 #include <pthread.h>                        /* pthread_attr_t */
 #include "net/http/escape.h"                /* EncodeBase64() */
@@ -154,17 +148,9 @@ int __wrap___sys_execve(const char *path, char *const argv[], char *const envp[]
     return rc;
 }
 
-/* close() with the lock of the file descriptor table (UPSTREAM.md C25).
- * The emulator is linked with -Wl,--wrap=close (build.sh), so each call
- * of close() comes here.
- *
- * The close() of Cosmopolitan 5.1.0 marks the entry of a descriptor in
- * its table as reserved, calls the close system call, and then clears the
- * entry. In that gap, another thread can open a file and get the same
- * number from the kernel. When that thread closes its file before the
- * first thread clears the entry, close() gives EBADF, and the file stays
- * open for ever. With the lock, the second close() waits for the first.
- * The lock is recursive.
+/* close(). The emulator is linked with -Wl,--wrap=close (build.sh), so
+ * each call of close() comes here. A pipe and a socket of Windows need
+ * work before their close.
  *
  * posix_spawn() also comes here: since 5.1.0, it runs its file actions in
  * a child of vfork(). On Windows, this child is a part of this process,
@@ -173,11 +159,6 @@ int __wrap___sys_execve(const char *path, char *const argv[], char *const envp[]
  * of the parent must not run for it. A descriptor that is not open is no
  * error there: spawn_nt_files() closes each number. */
 int __real_close(int fd);
-/* From libc/calls/state.internal.h, which cannot be included here: it
- * includes libc/thread/tls.h, which stops with #error in the dependency
- * pass of cosmocc, where no CPU is defined (UPSTREAM.md C23). */
-void __fds_lock(void);
-void __fds_unlock(void);
 #define g_fds (__get_pib()->fds) /* the table of the descriptors */
 
 /* beam_com_pipe.c: at the close of a pipe, a byte that waits in it
@@ -188,8 +169,6 @@ void beam_com_sock_close(int fd) __attribute__((__weak__));
 
 int __wrap_close(int fd)
 {
-    int rc;
-
 #ifdef TIB_FLAG_VFORKED
     if (__tls_enabled && (__get_tls()->tib_flags & TIB_FLAG_VFORKED)) {
         if (IsWindows() && fd >= 0 &&
@@ -198,15 +177,11 @@ int __wrap_close(int fd)
         return __real_close(fd);
     }
 #endif
-    /* Before the lock: it can call getsockopt() and setsockopt(). */
     if (beam_com_sock_close)
         beam_com_sock_close(fd);
-    __fds_lock();
     if (beam_com_pipe_forget)
         beam_com_pipe_forget(fd);
-    rc = __real_close(fd);
-    __fds_unlock();
-    return rc;
+    return __real_close(fd);
 }
 
 /* mkdir() of a directory that exists (UPSTREAM.md C27). The emulator is
@@ -239,26 +214,16 @@ int __wrap_mkdir(const char *path, mode_t mode)
 /* The names of new files and directories (UPSTREAM.md C89). Since 5.1.0,
  * mkdir(), rename(), mknod() and open() with O_CREAT refuse a name (EILSEQ)
  * that has a newline, a tab or bytes that are not UTF-8, or that ends with
- * a dot or a space. The check permits "." and "..", but it finds them only
- * in a path with no slash: mkdir("a/..") gave EILSEQ, not EEXIST, and thus
- * File.mkdir_p("a/../b") of Elixir failed. The emulator is linked with
+ * a dot or a space. The emulator is linked with
  * -Wl,--wrap=__is_evil_path (NAME_WRAPS of steps.sh). As in a native BEAM,
  * the kernel of a Unix system decides. On Windows, "foo." would make the
- * file "foo", so the check stays, for the last part of the path only. */
+ * file "foo", so the check stays. */
 bool __real___is_evil_path(const char *path);
 bool __wrap___is_evil_path(const char *path);
 
 bool __wrap___is_evil_path(const char *path)
 {
-    const char *name, *end = path + strlen(path);
-
-    if (!beam_com_is_windows())
-        return false;
-    while (end > path && end[-1] == '/')
-        end--;
-    for (name = end; name > path && name[-1] != '/';)
-        name--;
-    return __real___is_evil_path(name);
+    return beam_com_is_windows() && __real___is_evil_path(path);
 }
 
 /* /tmp on Windows (UPSTREAM.md C90). Before 5.1.0, Cosmopolitan took /tmp
@@ -358,12 +323,11 @@ int __wrap___mkunixpath(const char16_t *path, char *out)
 }
 
 /* The Hidden attribute of a file on Windows (UPSTREAM.md C100). Since
- * 5.1.0, a new file with a dot at the start of its name is hidden, and it
- * stays hidden when rename() gives it another name. Windows then refuses to
- * write a new content over it (EACCES), and the Explorer does not show it:
- * for example the output of -o, and each file that a program writes as
- * .name.tmp first. This makes no file hidden, and a hidden file stays so
- * when a program writes over it (FILE_WRAPS). */
+ * 5.1.0, a new file with a dot at the start of its name is hidden: the
+ * Explorer does not show .gitignore or .formatter.exs of a new project. A
+ * native BEAM makes no file hidden, and this does the same. A hidden file
+ * stays hidden when a program writes over it: without the attribute,
+ * Windows refuses the write (FILE_WRAPS). */
 int64_t __real_CreateFile(const char16_t *path, uint32_t access, uint32_t share,
                           const struct NtSecurityAttributes *security, int disposition,
                           uint32_t attributes, int64_t from);
@@ -381,132 +345,6 @@ int64_t __wrap_CreateFile(const char16_t *path, uint32_t access, uint32_t share,
     if (disposition == kNtCreateAlways && (old = GetFileAttributes(path)) != -1u)
         attributes |= old & (kNtFileAttributeHidden | kNtFileAttributeSystem);
     return __real_CreateFile(path, access, share, security, disposition, attributes, from);
-}
-
-/* The console of a new program on Windows (UPSTREAM.md C102). When a process
- * has no console window (a service, or a program that another one starts
- * with no window), 5.1.0 starts each program with no console at all
- * (DETACHED_PROCESS), so that no window opens. But PowerShell and other
- * programs of .NET then stop at once, with status 0 and no output. This
- * gives the program the console of this process, or a new one with no
- * window when this process has none (CONSOLE_WRAPS). */
-uint32_t __wrap___get_creation_flags_nt(void);
-
-uint32_t __wrap___get_creation_flags_nt(void)
-{
-    uint32_t flags = __get_pib()->dwCreationFlags;
-
-    if (!(flags & kNtDetachedProcess) && !GetConsoleCP())
-        flags |= kNtCreateNoWindow;
-    return flags;
-}
-
-/* The console of a program that execve() starts on Windows (UPSTREAM.md
- * C103). execve() makes a new process, and names the parent of this process
- * as its parent. Windows then takes the console from the parent, at the
- * handle number that the console has in this process. The number is
- * different when the parent is the first program of its console, or has no
- * console: the new program stops with status 31 (ERROR_GEN_FAILURE), before
- * its first instruction. This gives the parent a handle of the console of
- * this process, and names this handle to CreateProcess() with the attribute
- * that ConPTY has for it (Windows 10 1809 or later). */
-#define NT_ATTRIBUTE_PSEUDOCONSOLE 0x00020016
-
-/* What an HPCON of Windows points to. Only the reference has a value here. */
-struct nt_pseudoconsole {
-    int64_t signal;
-    int64_t reference;
-    int64_t conhost;
-};
-
-typedef int64_t(BEAM_COM_NT_ABI *nt_BaseGetConsoleReference)(void);
-
-static _Thread_local const struct NtSpawnArgs *console_args;
-
-int __real_ntspawn(struct NtSpawnArgs *args);
-int __wrap_ntspawn(struct NtSpawnArgs *args);
-
-int __wrap_ntspawn(struct NtSpawnArgs *args)
-{
-    int rc;
-
-    if (args->opt_hParentProcess && args->opt_hParentProcess != GetCurrentProcess() &&
-        !(args->dwCreationFlags & (kNtDetachedProcess | kNtCreateNoWindow)))
-        console_args = args;
-    rc = __real_ntspawn(args);
-    console_args = NULL;
-    return rc;
-}
-
-/* The handle of the console of this process, or 0. */
-static int64_t console_reference(void)
-{
-    nt_BaseGetConsoleReference get = (nt_BaseGetConsoleReference)GetProcAddress(
-        GetModuleHandle("kernelbase.dll"), "BaseGetConsoleReference");
-
-    return get ? get() : 0;
-}
-
-bool32 __real_CreateProcess(const char16_t *program, char16_t *command,
-                            const struct NtSecurityAttributes *process,
-                            const struct NtSecurityAttributes *thread, bool32 inherit,
-                            uint32_t flags, void *env, const char16_t *cwd,
-                            const struct NtStartupInfo *info,
-                            struct NtProcessInformation *result);
-bool32 __wrap_CreateProcess(const char16_t *program, char16_t *command,
-                            const struct NtSecurityAttributes *process,
-                            const struct NtSecurityAttributes *thread, bool32 inherit,
-                            uint32_t flags, void *env, const char16_t *cwd,
-                            const struct NtStartupInfo *info,
-                            struct NtProcessInformation *result);
-
-bool32 __wrap_CreateProcess(const char16_t *program, char16_t *command,
-                            const struct NtSecurityAttributes *process,
-                            const struct NtSecurityAttributes *thread, bool32 inherit,
-                            uint32_t flags, void *env, const char16_t *cwd,
-                            const struct NtStartupInfo *info,
-                            struct NtProcessInformation *result)
-{
-    const struct NtSpawnArgs *args = console_args;
-    struct nt_pseudoconsole console = {0};
-    struct NtStartupInfoEx ex;
-    _Alignas(16) char memory[256];
-    size_t size = sizeof(memory);
-    int64_t reference;
-    uint32_t error;
-    bool32 list, ok;
-
-    if (!args || !(reference = console_reference()) ||
-        !DuplicateHandle(GetCurrentProcess(), reference, args->opt_hParentProcess,
-                         &console.reference, 0, true, kNtDuplicateSameAccess))
-        return __real_CreateProcess(program, command, process, thread, inherit, flags, env,
-                                    cwd, info, result);
-    ex.StartupInfo = *info;
-    ex.lpAttributeList = (struct NtProcThreadAttributeList *)memory;
-    list = InitializeProcThreadAttributeList(ex.lpAttributeList, 3, 0, &size);
-    if (list &&
-        UpdateProcThreadAttribute(ex.lpAttributeList, 0, kNtProcThreadAttributeParentProcess,
-                                  &args->opt_hParentProcess,
-                                  sizeof(args->opt_hParentProcess), NULL, NULL) &&
-        (!args->dwExplicitHandleCount ||
-         UpdateProcThreadAttribute(
-             ex.lpAttributeList, 0, kNtProcThreadAttributeHandleList,
-             args->opt_lpExplicitHandleList,
-             args->dwExplicitHandleCount * sizeof(*args->opt_lpExplicitHandleList), NULL,
-             NULL)) &&
-        UpdateProcThreadAttribute(ex.lpAttributeList, 0, NT_ATTRIBUTE_PSEUDOCONSOLE, &console,
-                                  sizeof(void *), NULL, NULL))
-        info = &ex.StartupInfo;
-    ok = __real_CreateProcess(program, command, process, thread, inherit, flags, env, cwd,
-                              info, result);
-    /* The caller looks at the error of CreateProcess(). */
-    error = GetLastError();
-    if (list)
-        DeleteProcThreadAttributeList(ex.lpAttributeList);
-    DuplicateHandle(args->opt_hParentProcess, console.reference, 0, NULL, 0, false,
-                    kNtDuplicateCloseSource);
-    SetLastError(error);
-    return ok;
 }
 
 /* readdir() of a directory with large offsets (UPSTREAM.md C80). The

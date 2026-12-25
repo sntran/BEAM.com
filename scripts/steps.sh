@@ -27,7 +27,7 @@
 #
 # Environment:
 #   OTP_VERSION      OTP git tag without "OTP-" (default 29.2)
-#   COSMOCC_VERSION  cosmocc release to download (default 5.1.0-patched.1:
+#   COSMOCC_VERSION  cosmocc release to download (default 5.1.0-patched.2:
 #                    the cosmocc of github.com/sntran/cosmopolitan, with
 #                    the changes of its PATCHES.md). For another release,
 #                    give COSMOCC_URL and COSMOCC_SHA256 too
@@ -147,14 +147,14 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OTP_VERSION=${OTP_VERSION:-29.2}
-COSMOCC_VERSION=${COSMOCC_VERSION:-5.1.0-patched.1}
+COSMOCC_VERSION=${COSMOCC_VERSION:-5.1.0-patched.2}
 OPENSSL_VERSION=${OPENSSL_VERSION:-4.0.4}
 EMSDK_VERSION=${EMSDK_VERSION:-6.0.10}
 # The pins of the sources of the default versions: the commit of each
 # git tag (a tag can move), and the SHA-256 of each download (a release
 # asset can change). For another version, give its pin too.
 OTP_COMMIT=${OTP_COMMIT:-4a11817e5a5d17296c59884a4639e6e81ea56da3}
-COSMOCC_SHA256=${COSMOCC_SHA256:-3b1e45764b0cc02c98cda6131f69bf4cf0cc7df7ed2361552c002bd43bd61af9}
+COSMOCC_SHA256=${COSMOCC_SHA256:-1fc7755d62a12695eb7a9ceea0d446ed6adf8e5c910e589dab1ec45c4728baa4}
 COSMOCC_URL=${COSMOCC_URL:-https://github.com/sntran/cosmopolitan/releases/download/$COSMOCC_VERSION/cosmocc-$COSMOCC_VERSION.zip}
 OPENSSL_COMMIT=${OPENSSL_COMMIT:-17b1bb350226597ba99c8670164dc63576f0d715}
 EMSDK_COMMIT=${EMSDK_COMMIT:-a2b92777574c2feda07994cd4f1079a3dfc151f8}
@@ -254,10 +254,9 @@ MAC_WRAPS="-Wl,--wrap=getcwd"
 # The writes to a non-blocking pipe on Windows, and select() for such a
 # pipe (c_src/cosmo/beam_com_pipe.c).
 PIPE_WRAPS="-Wl,--wrap=write -Wl,--wrap=writev -Wl,--wrap=select"
-# send() of a non-blocking socket on Windows, and the error of a socket on
-# each system (c_src/cosmo/beam_com_sock.c, C60 and C94 of
-# docs/UPSTREAM.md).
-SOCK_WRAPS="-Wl,--wrap=send -Wl,--wrap=getsockopt"
+# send() of a non-blocking socket on Windows (c_src/cosmo/beam_com_sock.c,
+# C60 of docs/UPSTREAM.md).
+SOCK_WRAPS="-Wl,--wrap=send"
 # The execve system call: a port program gets the default action of
 # SIGSYS on macOS and the BSD systems (c_src/cosmo/beam_com.c, C70 of
 # docs/UPSTREAM.md).
@@ -271,21 +270,12 @@ PATH_WRAPS="-Wl,--wrap=__mkntpath -Wl,--wrap=__mkntpathat -Wl,--wrap=__mkunixpat
 # The Hidden attribute of a file on Windows (c_src/cosmo/beam_com.c, C100
 # of docs/UPSTREAM.md).
 FILE_WRAPS="-Wl,--wrap=CreateFile"
-# The console of a new program on Windows (c_src/cosmo/beam_com.c, C102 and
-# C103 of docs/UPSTREAM.md).
-CONSOLE_WRAPS="-Wl,--wrap=__get_creation_flags_nt -Wl,--wrap=ntspawn -Wl,--wrap=CreateProcess"
 # lseek() of a directory on FreeBSD and NetBSD, for readdir()
 # (c_src/cosmo/beam_com.c, C80 of docs/UPSTREAM.md).
 DIR_WRAPS="-Wl,--wrap=lseek"
 # The precision of the FPU in each thread on Windows (c_src/cosmo/beam_com.c,
 # C85 of docs/UPSTREAM.md).
 THREAD_WRAPS="-Wl,--wrap=pthread_create"
-# The unlock of a mutex that another thread destroys
-# (c_src/cosmo/beam_com_mutex.c, C95 of docs/UPSTREAM.md).
-LOCK_WRAPS="-Wl,--wrap=pthread_mutex_unlock"
-# The memory that a NIF library gets from the system itself
-# (c_src/cosmo/beam_com_mem.c, C99 of docs/UPSTREAM.md).
-MEM_WRAPS="-Wl,--wrap=__kisdangerous"
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 
 # The OTP applications in the zip. "beam.com INPUT -o OUTPUT" copies the ones that
@@ -688,7 +678,6 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
        "$ROOT"/c_src/cosmo/beam_com_zipexec.h "$ROOT"/c_src/cosmo/beam_com_sock.c \
        "$ROOT"/c_src/cosmo/beam_com_sock.h "$ROOT"/c_src/cosmo/beam_com_cc.c \
-       "$ROOT"/c_src/cosmo/beam_com_mutex.c "$ROOT"/c_src/cosmo/beam_com_mem.c \
        "$ROOT"/c_src/cosmo/beam_com_sh.c \
        "$ERL_TOP/erts/emulator/sys/unix/"
     # beam_com_nif_so.c includes the shims of the Rust objects of the
@@ -1945,7 +1934,7 @@ step_multicall() {
     objs="$objs $objdir/beam_com_fs.o $objdir/beam_com_pipe.o $objdir/beam_com_sha1dc.o"
     objs="$objs $objdir/beam_com_seatbelt.o $objdir/beam_com_nif.o $objdir/beam_com_nif_syms.o"
     objs="$objs $objdir/beam_com_zipexec.o $objdir/beam_com_sock.o $objdir/beam_com_cc.o"
-    objs="$objs $objdir/beam_com_sh.o $objdir/beam_com_mutex.o $objdir/beam_com_mem.o"
+    objs="$objs $objdir/beam_com_sh.o"
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR $objs
     rm -f "$ERL_TOP/bin/$t/beam.$FLAVOR"
     # The table of static NIFs depends on STATIC_NIFS, and make does not
@@ -1973,16 +1962,12 @@ step_multicall() {
     # and the wraps of SOCK_WRAPS (sockets) in beam_com_sock.c,
     # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c,
     # and the wrap of NAME_WRAPS (the names of new files) in beam_com.c,
-    # and the wraps of PATH_WRAPS (the paths of Windows), of FILE_WRAPS (the
-    # hidden files of Windows) and of CONSOLE_WRAPS (the console of a new
-    # program of Windows) in beam_com.c,
+    # and the wraps of PATH_WRAPS (the paths of Windows) and of FILE_WRAPS
+    # (the hidden files of Windows) in beam_com.c,
     # and the wraps of DIR_WRAPS (lseek() of a directory) and of
-    # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c,
-    # and the wrap of LOCK_WRAPS (the unlock of a mutex) in
-    # beam_com_mutex.c, and the wrap of MEM_WRAPS (the memory of a NIF
-    # library) in beam_com_mem.c.
+    # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c.
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR \
-        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $EXEC_WRAPS $NAME_WRAPS $PATH_WRAPS $FILE_WRAPS $CONSOLE_WRAPS $DIR_WRAPS $THREAD_WRAPS $LOCK_WRAPS $MEM_WRAPS" \
+        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $EXEC_WRAPS $NAME_WRAPS $PATH_WRAPS $FILE_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
         "STATIC_NIFS=$nifs" "$ERL_TOP/bin/$t/beam.$FLAVOR"
 }
 
@@ -2563,14 +2548,14 @@ step_test() {
         cosmocc -O2 -Wno-unused-function -o "$BUILD/pipe_check.com" "$ROOT/tests/cosmo/pipe_check.c"
         "$BUILD/pipe_check.com" | tee "$BUILD/test.out"
         grep -q '^pipe_check: ok$' "$BUILD/test.out"
-        # The unlock of a mutex (c_src/cosmo/beam_com_mutex.c).
+        # The unlock of a mutex (C95 of docs/UPSTREAM.md).
         log "Checking the unlock of a mutex that another thread destroys"
-        cosmocc -O2 -Wall $LOCK_WRAPS -o "$BUILD/mutex_check.com" "$ROOT/tests/cosmo/mutex_check.c"
+        cosmocc -O2 -Wall -o "$BUILD/mutex_check.com" "$ROOT/tests/cosmo/mutex_check.c"
         "$BUILD/mutex_check.com" | tee "$BUILD/test.out"
         grep -q '^mutex_check: ok$' "$BUILD/test.out"
-        # The memory of a NIF library (c_src/cosmo/beam_com_mem.c).
+        # The memory of a NIF library (C99 of docs/UPSTREAM.md).
         log "Checking the memory that the libc did not map"
-        cosmocc -O2 -Wall $MEM_WRAPS -o "$BUILD/mem_check.com" "$ROOT/tests/cosmo/mem_check.c"
+        cosmocc -O2 -Wall -o "$BUILD/mem_check.com" "$ROOT/tests/cosmo/mem_check.c"
         (cd "$BUILD" && ./mem_check.com) | tee "$BUILD/test.out"
         grep -q '^mem_check: ok$' "$BUILD/test.out"
         # The sends on a non-blocking socket (c_src/cosmo/beam_com_sock.c).
