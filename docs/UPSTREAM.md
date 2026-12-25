@@ -394,12 +394,22 @@ forker port starts no `erl_child_setup`
 - `posix_spawn()` of Cosmopolitan gives the child each descriptor with
   no `O_CLOEXEC` (`libc/proc/describefds.c`), and the sockets and the
   files of ERTS have no `O_CLOEXEC`. On Unix, `erl_child_setup` closes
-  them. So `beam_com_spawn_nt()` adds a close action for each descriptor
-  from 3, before the actions of the pipes. It holds the lock of the
-  descriptor table (`__fds_lock()`) until `posix_spawn()` returns, so no
-  new descriptor can come in between. In a test, a listen socket of the
-  VM stayed open in a port program (`ping -n 15`) for 14 s after its
-  close; now a connection gets `econnrefused`.
+  them. So `beam_com_spawn_nt()` adds a close action for each number from
+  3 to 64 above the last descriptor. In a test, a listen socket of the VM
+  stayed open in a port program (`ping -n 15`) for 14 s after its close;
+  now a connection gets `econnrefused`.
+- Since 5.1.0, `posix_spawn()` runs the actions in order, in a child of
+  `vfork()` that is a part of the same process, with a copy of the
+  descriptor table. 4.0.2 read the ends of the pipes from the table of the
+  parent. So the ends first get copies at free numbers, then the others
+  close, and then the copies go to 0 and 1 (or 3 and 4). In the child,
+  `__wrap_close()` gives no error for a number that is not open.
+- Do not hold `__fds_lock()` during `posix_spawn()`. The child has its own
+  pid, and the unlock of a recursive mutex refuses another pid. The lock
+  then stays taken, and the VM hangs.
+- Since 5.1.0, a program that ignores SIGCHLD gets no exit status of a
+  child on Windows, as on Unix. ERTS ignores the signal, so
+  `spawn_nt_sigchld()` gives it the default action.
 - The pid is known at once, so no message "Go" comes on the output of
   the program: the first event of the port (input, or a timer of 0 ms)
   sends the ack of the open.
@@ -408,7 +418,7 @@ forker port starts no `erl_child_setup`
   with its code, not with a wait status (`code << 8`), and the thread
   converts it.
 - The write end of the pipe is non-blocking, as on Unix. A pipe of
-  Cosmopolitan on Windows has a buffer of 4 KiB (`PIPE_BUF`,
+  Cosmopolitan on Windows has a buffer of 64 KiB (4 KiB in 4.0.2,
   `libc/calls/pipe-nt.c`). Cosmopolitan cancels a non-blocking write
   that does not fit, and gives `EAGAIN` (`libc/calls/readwrite-nt.c`).
   It does this also when a reader waits and a part of the data went
@@ -423,8 +433,8 @@ forker port starts no `erl_child_setup`
   reports the pipe when it has space again. `tests/cosmo/pipe_check.c`
   checks this on Windows; with no wraps, it fails.
 - Windows subtracts the size of a read that waits from
-  `WriteQuotaAvailable`. A reader that waits for 4096 bytes or more on
-  an empty pipe gives 0, as a full pipe does. Most native programs read
+  `WriteQuotaAvailable`. A reader that waits for as many bytes as an empty
+  pipe holds gives 0, as a full pipe does. Most native programs read
   so (`python`, `git`, `findstr`): no write reached them, and the halt
   of the VM waited for the queue of the port. So for the value 0, the
   wrap starts a write of 1 byte with its own `OVERLAPPED`, and gives 1.
@@ -3198,6 +3208,19 @@ this. The write then changes the memory of another object.
 `c_src/cosmo/beam_com_mutex.c`, for the emulator and the NIFs.
 
 **Possible upstream fix.** Write the pointer before `nsync_mu_unlock()`.
+
+### C96. Windows: an argument `C:\dir` goes to the program as `/C/dir`
+
+**Status:** 5.1.0, by design (`libc/runtime/winmain.greg.c`). 4.0.2 changes
+such an argument only when the file exists.
+
+**Effect.** A program of Cosmopolitan gets `/c/d e/` for the argument
+`c:\d e\`: each argument that starts with a letter, `:` and `\`. Both
+names are for the same file, so a path still works. A program that needs
+the text of the argument gets another one.
+
+**Workaround in BEAM.com.** None. `tests/programs/peer_check.erl` uses no
+such argument.
 
 ## WAMR (WebAssembly Micro Runtime)
 

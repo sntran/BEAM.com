@@ -19,6 +19,10 @@ notes of its release.
   "the socket of the resolver: Protocol not available".
 - On Windows, a program that `open_port/2` starts gets its arguments as
   they are. Before, a `\` before a `"` came after it: `\"a\"` became `"\a"\`.
+  Thus a Makefile of a NIF can have `-DVERSION=\"1.0\"` on Windows.
+- On Windows, a program of `beam.com` gets `/C/dir` for each argument
+  `C:\dir`. Before, it did so only when the file existed.
+- On Windows, a pipe to a port program holds 64 KiB. Before, it held 4 KiB.
 - `beam.com DIR` builds again after a failed download of a precompiled
   NIF of `elixir_make` (for example adbc). Before, the build with no NIF
   stayed in the cache, and each next run failed until a file of the

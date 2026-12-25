@@ -45,6 +45,9 @@
 #include "libc/dce.h"                        /* IsXnuSilicon() */
 #include "libc/dlopen/dlfcn.h"               /* cosmo_dlopen(), cosmo_dltramp() */
 #include "libc/sysv/errno.h"                 /* __errno_xnu2linux() */
+#if defined(__x86_64__) || defined(__aarch64__) /* UPSTREAM.md C23 */
+#include "libc/thread/tls.h"                 /* TIB_FLAG_VFORKED */
+#endif
 #include "ape/ape.h"                            /* APE_VERSION_STR */
 #include "libc/calls/pledge.h"                  /* __pledge_mode */
 #include "libc/calls/landlock.h"                /* landlock_create_ruleset() */
@@ -140,7 +143,14 @@ int __wrap___sys_execve(const char *path, char *const argv[], char *const envp[]
  * number from the kernel. When that thread closes its file before the
  * first thread clears the entry, close() gives EBADF, and the file stays
  * open for ever. With the lock, the second close() waits for the first.
- * The lock is recursive. */
+ * The lock is recursive.
+ *
+ * posix_spawn() also comes here: since 5.1.0, it runs its file actions in
+ * a child of vfork(). On Windows, this child is a part of this process,
+ * with a table of its own that has the handles of the parent. Its close()
+ * only clears an entry of that table. So the code for a pipe and a socket
+ * of the parent must not run for it. A descriptor that is not open is no
+ * error there: spawn_nt_files() closes each number. */
 int __real_close(int fd);
 /* From libc/calls/state.internal.h, which cannot be included here: it
  * includes libc/thread/tls.h, which stops with #error in the dependency
@@ -159,6 +169,14 @@ int __wrap_close(int fd)
 {
     int rc;
 
+#ifdef TIB_FLAG_VFORKED
+    if (__tls_enabled && (__get_tls()->tib_flags & TIB_FLAG_VFORKED)) {
+        if (IsWindows() && fd >= 0 &&
+            ((size_t)fd >= g_fds.n || g_fds.p[fd].kind == kFdEmpty || g_fds.p[fd].kind == kFdReserved))
+            return 0;
+        return __real_close(fd);
+    }
+#endif
     /* Before the lock: it can call getsockopt() and setsockopt(). */
     if (beam_com_sock_close)
         beam_com_sock_close(fd);
@@ -2534,7 +2552,7 @@ int beam_com_exec_helper(const char *path, char *const argv[],
  * program with posix_spawn(). That function gives the child the
  * descriptors that the file actions name, and each descriptor with no
  * O_CLOEXEC. The sockets and the files of the emulator have no O_CLOEXEC,
- * so a file action closes each descriptor from 3 (see spawn_nt_closes()):
+ * so a file action closes each descriptor from 3 (see spawn_nt_files()):
  * the child gets only 0, 1 and 2 of the emulator and the named ends.
  *
  * cmd: the program (argv != NULL), or the command for "sh -c" (argv ==
@@ -2588,24 +2606,71 @@ static int spawn_nt_script(const char *path)
     return kind;
 }
 
-/*
- * A close action for each descriptor of this process from 3. Before the
- * dup2 actions, so that the ends of the pipes at 3 and 4 stay. The caller
- * holds the lock of the descriptor table until posix_spawn() returns.
- * Each new descriptor takes its slot with this lock (__reservefd()), so no
- * descriptor can come between this list and the copy of the table in
- * posix_spawn(). A reserved slot gets a close action too, because the
- * thread that reserved it fills it in with no lock.
- */
-static int spawn_nt_closes(posix_spawn_file_actions_t *fa)
-{
-    size_t fd;
-    int err = 0;
+/* The numbers above the last descriptor that a child closes too: another
+ * thread can open some before posix_spawn() copies the table. */
+#define SPAWN_NT_MORE 64
 
-    for (fd = 3; fd < g_fds.n && !err; fd++)
-        if (g_fds.p[fd].kind != kFdEmpty)
-            err = posix_spawn_file_actions_addclose(fa, (int)fd);
+/*
+ * The file actions for the descriptors: IN_FD at the fd FIRST of the
+ * child, OUT_FD at FIRST + 1, ERR_FD at 2 (-1: none), and no other
+ * descriptor from 3. posix_spawn() runs the actions in order (before
+ * 5.1.0, each dup2 action read the table of this process). IN_FD and
+ * OUT_FD can be 3 or 4 themselves, so each gets a copy at a free number
+ * first. Then each other number from 3 closes, and the copies go to their
+ * places.
+ *
+ * The list has each number, also the ones that are free now: another
+ * thread can open a descriptor before posix_spawn() makes the table of the
+ * child, and that descriptor must not go to the child. __wrap_close() gives
+ * no error for a number that is not open there. In the child, a copy
+ * replaces such a new descriptor at its number, and the one of this
+ * process stays open.
+ *
+ * Caution: do not hold __fds_lock() during posix_spawn(). In the child,
+ * the libc takes this recursive lock again, but its unlock compares the pid
+ * of the child with the pid of the first lock, and refuses. Then the lock
+ * is never free again.
+ */
+static int spawn_nt_files(posix_spawn_file_actions_t *fa, int in_fd, int out_fd, int err_fd,
+                          int first)
+{
+    const int from[2] = {in_fd, out_fd};
+    int copy[2] = {-1, -1}, n = (int)g_fds.n, slot = 5, fd, i, err = 0;
+
+    for (i = 0; i < 2 && !err; i++) {
+        if (from[i] < 0)
+            continue;
+        while (slot < n && g_fds.p[slot].kind != kFdEmpty)
+            slot++;
+        copy[i] = slot++;
+        err = posix_spawn_file_actions_adddup2(fa, from[i], copy[i]);
+    }
+    if (!err && err_fd >= 0)
+        err = posix_spawn_file_actions_adddup2(fa, err_fd, 2);
+    for (fd = 3; fd < n + SPAWN_NT_MORE && !err; fd++)
+        if (fd != copy[0] && fd != copy[1])
+            err = posix_spawn_file_actions_addclose(fa, fd);
+    for (i = 0; i < 2 && !err; i++)
+        if (copy[i] >= 0 && !(err = posix_spawn_file_actions_adddup2(fa, copy[i], first + i)))
+            err = posix_spawn_file_actions_addclose(fa, copy[i]);
     return err;
+}
+
+/*
+ * The wait for a child needs SIGCHLD with its default action. When a
+ * program ignores SIGCHLD, a child leaves no exit status (POSIX), and
+ * Cosmopolitan does the same on Windows since 5.1.0. ERTS ignores the
+ * signal at its start: on Unix, erl_child_setup waits for the programs.
+ */
+static void spawn_nt_sigchld(void)
+{
+    struct sigaction sa;
+
+    if (sigaction(SIGCHLD, NULL, &sa) == 0 && sa.sa_handler == SIG_IGN) {
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = SIG_DFL;
+        sigaction(SIGCHLD, &sa, NULL);
+    }
 }
 
 int beam_com_spawn_nt(const char *cmd, char *const argv[], char *const envp[],
@@ -2659,18 +2724,11 @@ int beam_com_spawn_nt(const char *cmd, char *const argv[], char *const envp[],
         err = posix_spawn_file_actions_addchdir_np(&fa, cwd);
     if (!err && wd)
         err = posix_spawn_file_actions_addchdir_np(&fa, wd);
-    __fds_lock();
+    spawn_nt_sigchld();
     if (!err)
-        err = spawn_nt_closes(&fa);
-    if (!err && in_fd >= 0)
-        err = posix_spawn_file_actions_adddup2(&fa, in_fd, use_stdio ? 0 : 3);
-    if (!err && out_fd >= 0)
-        err = posix_spawn_file_actions_adddup2(&fa, out_fd, use_stdio ? 1 : 4);
-    if (!err && err_fd >= 0)
-        err = posix_spawn_file_actions_adddup2(&fa, err_fd, 2);
+        err = spawn_nt_files(&fa, in_fd, out_fd, err_fd, use_stdio ? 0 : 3);
     if (!err)
         err = posix_spawn(pid, path, &fa, NULL, argv ? argv : sh_argv, env);
-    __fds_unlock();
     posix_spawn_file_actions_destroy(&fa);
     free(script.v);
     if (henv) {
