@@ -1697,9 +1697,8 @@ if [ -d examples ]; then
         escript tests/programs/git_sha1dc_check.escript
 fi
 # A Unix socket with a short path (C53 of docs/UPSTREAM.md): bind() of
-# Cosmopolitan refuses an address of fewer than 16 bytes, and the wrap of
-# bind() (c_src/cosmo/beam_com_net.c) makes it longer. A server and a
-# client talk through a stream socket with a path of 1 byte and of 14
+# Cosmopolitan 4.0.2 refused an address of fewer than 16 bytes. A server
+# and a client talk through a stream socket with a path of 1 byte and of 14
 # bytes, and through two datagram sockets.
 cat > "$tmp.unix.escript" <<'ESCRIPT'
 #!/usr/bin/env escript

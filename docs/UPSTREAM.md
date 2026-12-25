@@ -1573,7 +1573,8 @@ and the old map stays for the files that are open.
 
 ### C53. bind() refuses a Unix socket with a short path
 
-**Status:** HEAD (`libc/sock/bind.c`). Seen on Linux x86_64.
+**Status:** fixed in sntran/cosmopolitan 5.1.0-patched.1 ("Support short
+unix socket addresses"). Open in 4.0.2 and 5.1.0 (`libc/sock/bind.c`).
 
 **Symptom.** `gen_tcp:listen(0, [{ifaddr, {local, "/tmp/a.sock"}}])`
 gives `{error, einval}`. The same call with a path of 14 bytes or more
@@ -1600,17 +1601,8 @@ int main(void) {
 }
 ```
 
-**Workaround in BEAM.com.** For an `AF_UNIX` address of fewer than 16
-bytes with a path, the wrap of `bind()` (`c_src/cosmo/beam_com_net.c`)
-gives `bind()` a copy of 16 bytes with zeros after the path. The path
-ends at its first zero, so the socket gets the same path.
-`tests/cosmo/net_check.c` and `tests/run.sh` check it. An abstract
-address of Linux (a zero at the start of the path) with a name of 12
-bytes or fewer still gives `EINVAL`: there each byte is a part of the
-name, so a longer copy is another name.
-
-**Possible upstream fix.** For `AF_UNIX`, check only that the size has
-the family (`sizeof(sa_family_t)`), as `sockaddr2linux()` does.
+`tests/cosmo/net_check.c` and `tests/run.sh` check short paths. Before,
+the wrap of `bind()` gave the libc a longer copy of the address.
 
 ### C54. symlink() on Windows reads a relative target from the working directory
 
