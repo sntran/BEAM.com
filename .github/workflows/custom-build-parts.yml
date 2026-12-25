@@ -237,7 +237,17 @@ jobs:
         env:
           PARTS_URL: https://github.com/${{ github.repository }}/releases/download/parts
           PARTS_DIR: ${{ runner.temp }}/parts-new
-        run: sh scripts/store_nifs.sh build/store_nifs.tar.gz
+          GH_TOKEN: ${{ github.token }}
+        # Debug: the objects of a CI run of tailwind.com, before its release.
+        run: |
+          d=$RUNNER_TEMP/tailwind-objects
+          gh run download 51837020439 --repo sntran/tailwind.com --name nif-objects --dir "$d"
+          ls -l "$d"
+          export FILE_NIFS_TAILWIND_URL="file://$d"
+          FILE_NIFS_X86_64_SHA256=$(sha256sum "$d/libtailwind_nif.x86_64.o" | cut -d' ' -f1)
+          FILE_NIFS_AARCH64_SHA256=$(sha256sum "$d/libtailwind_nif.aarch64.o" | cut -d' ' -f1)
+          export FILE_NIFS_X86_64_SHA256 FILE_NIFS_AARCH64_SHA256
+          sh scripts/store_nifs.sh build/store_nifs.tar.gz
 
       - name: Upload the NIF objects of the parts
         if: inputs.store_nifs

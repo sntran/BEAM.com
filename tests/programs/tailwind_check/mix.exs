@@ -12,7 +12,7 @@ defmodule TailwindCheck.MixProject do
       app: :tailwind_check,
       version: "0.1.0",
       elixir: "~> 1.18",
-      deps: [{:tailwind, github: "sntran/tailwind.com", tag: "v0.6.2"}]
+      deps: [{:tailwind, github: "sntran/tailwind.com", ref: "b633d34a9788724864503d2bc5305145e1a935b0"}]
     ]
   end
 
