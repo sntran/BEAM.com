@@ -55,6 +55,9 @@
 /* Cosmopolitan internals used for the Windows setup (see below). */
 #include "libc/calls/sysdir.internal.h"     /* GetHostsTxtPath() */
 #include "libc/nt/dll.h"                    /* LoadLibrary(), GetProcAddress() */
+#include "libc/nt/enum/creationdisposition.h" /* kNtCreateAlways */
+#include "libc/nt/enum/fileflagandattributes.h" /* kNtFileAttributeHidden */
+#include "libc/nt/files.h"                  /* GetFileAttributes() */
 #include "libc/nt/runtime.h"                /* ExitProcess() */
 #include "libc/nt/systeminfo.h"             /* GetTempPath() */
 #include "libc/runtime/runtime.h"           /* __get_tmpdir() */
@@ -326,6 +329,32 @@ int __wrap___mkunixpath(const char16_t *path, char *out)
     out[0] = '/';
     out[1] = (char)path[0];
     return n + 2;
+}
+
+/* The Hidden attribute of a file on Windows (UPSTREAM.md C100). Since
+ * 5.1.0, a new file with a dot at the start of its name is hidden, and it
+ * stays hidden when rename() gives it another name. Windows then refuses to
+ * write a new content over it (EACCES), and the Explorer does not show it:
+ * for example the output of -o, and each file that a program writes as
+ * .name.tmp first. This makes no file hidden, and a hidden file stays so
+ * when a program writes over it (FILE_WRAPS). */
+int64_t __real_CreateFile(const char16_t *path, uint32_t access, uint32_t share,
+                          const struct NtSecurityAttributes *security, int disposition,
+                          uint32_t attributes, int64_t from);
+int64_t __wrap_CreateFile(const char16_t *path, uint32_t access, uint32_t share,
+                          const struct NtSecurityAttributes *security, int disposition,
+                          uint32_t attributes, int64_t from);
+
+int64_t __wrap_CreateFile(const char16_t *path, uint32_t access, uint32_t share,
+                          const struct NtSecurityAttributes *security, int disposition,
+                          uint32_t attributes, int64_t from)
+{
+    uint32_t old;
+
+    attributes &= ~kNtFileAttributeHidden;
+    if (disposition == kNtCreateAlways && (old = GetFileAttributes(path)) != -1u)
+        attributes |= old & (kNtFileAttributeHidden | kNtFileAttributeSystem);
+    return __real_CreateFile(path, access, share, security, disposition, attributes, from);
 }
 
 /* readdir() of a directory with large offsets (UPSTREAM.md C80). The

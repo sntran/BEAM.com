@@ -268,6 +268,9 @@ NAME_WRAPS="-Wl,--wrap=__is_evil_path"
 # /tmp and the drive of a path on Windows (c_src/cosmo/beam_com.c, C90 and
 # C97 of docs/UPSTREAM.md).
 PATH_WRAPS="-Wl,--wrap=__mkntpath -Wl,--wrap=__mkntpathat -Wl,--wrap=__mkunixpath"
+# The Hidden attribute of a file on Windows (c_src/cosmo/beam_com.c, C100
+# of docs/UPSTREAM.md).
+FILE_WRAPS="-Wl,--wrap=CreateFile"
 # lseek() of a directory on FreeBSD and NetBSD, for readdir()
 # (c_src/cosmo/beam_com.c, C80 of docs/UPSTREAM.md).
 DIR_WRAPS="-Wl,--wrap=lseek"
@@ -1964,13 +1967,14 @@ step_multicall() {
     # and the wraps of SOCK_WRAPS (sockets) in beam_com_sock.c,
     # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c,
     # and the wrap of NAME_WRAPS (the names of new files) in beam_com.c,
-    # and the wraps of PATH_WRAPS (the paths of Windows) in beam_com.c,
+    # and the wraps of PATH_WRAPS (the paths of Windows) and of FILE_WRAPS
+    # (the hidden files of Windows) in beam_com.c,
     # and the wraps of DIR_WRAPS (lseek() of a directory) and of
     # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c,
     # and the wrap of LOCK_WRAPS (the unlock of a mutex) in
     # beam_com_mutex.c.
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR \
-        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $EXEC_WRAPS $NAME_WRAPS $PATH_WRAPS $DIR_WRAPS $THREAD_WRAPS $LOCK_WRAPS" \
+        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $EXEC_WRAPS $NAME_WRAPS $PATH_WRAPS $FILE_WRAPS $DIR_WRAPS $THREAD_WRAPS $LOCK_WRAPS" \
         "STATIC_NIFS=$nifs" "$ERL_TOP/bin/$t/beam.$FLAVOR"
 }
 

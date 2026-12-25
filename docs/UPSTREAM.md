@@ -3242,6 +3242,35 @@ only when the path starts with a drive. So a program of Windows gets
 `c_src/cosmo/beam_com.c` gives the path its drive again.
 `tests/programs/file_names_check.erl` checks the work directory.
 
+### C100. Windows: a file with another name than `.name` stays hidden
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/open-nt.c`). Not in 4.0.2. Fixed in the fork, for its release
+after 5.1.0-patched.1.
+
+**Effect.** A new file with a dot at the start of its name gets the Hidden
+attribute of Windows. `rename()` does not remove it. When a program then
+opens the file with `O_TRUNC`, `CreateFile()` of Windows gives
+`ERROR_ACCESS_DENIED`, because the call does not name the attribute. 4.0.2
+has the second part for a file that another program hid.
+
+**Symptom.** Many programs write `.name.tmp`, and then rename it to `name`.
+The Explorer does not show the file, and a second write gives `EACCES`:
+
+```erlang
+ok = file:write_file(".t", "x"),
+ok = file:rename(".t", "t"),
+{error, eacces} = file:write_file("t", "y").
+```
+
+**Workaround in BEAM.com.** `__wrap_CreateFile()` of `c_src/cosmo/beam_com.c`
+makes no file hidden, and a hidden file stays hidden when a program writes
+over it. `tests/programs/file_names_check.erl` checks both.
+
+**Possible upstream fix.** `open()` keeps the Hidden and the System attribute
+of a file that exists, and `rename()` and `link()` remove the Hidden
+attribute when the new name has no dot at its start.
+
 ### C101. NetBSD: readdir() ends too early while another program removes files
 
 **Status:** 5.1.0 (`libc/stdio/dirstream.c`). 4.0.2 has it only in very

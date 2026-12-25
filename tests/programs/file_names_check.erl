@@ -5,7 +5,8 @@
 %% The target of a link counts from the directory of the link: on Windows,
 %% a link to a directory is another kind of link (C54). /tmp is a directory
 %% for temporary files on each system, also on Windows (C90). There, the
-%% work directory has its drive (C97).
+%% work directory has its drive (C97), and a file that had a dot at the
+%% start of its name is not hidden, so a program can write it again (C100).
 %%   beam.com tests/programs/file_names_check.erl
 -module(file_names_check).
 -export([main/1]).
@@ -26,6 +27,7 @@ main(_) ->
         ok = file:set_cwd(Dir),
         {ok, Cwd} = file:get_cwd(),
         true = not is_windows() orelse match =:= re:run(Cwd, "^/[A-Za-z]/", [{capture, none}]),
+        ok = dot_name(Dir),
         ok = file:set_cwd(tmp()),
         io:format("file_names_check: ok~n")
     after
@@ -42,6 +44,42 @@ name(Dir, Name) ->
     {ok, [Name]} = file:list_dir(filename:join(Dir, "a")),
     ok = file:delete(To),
     ok = file:make_dir(File).
+
+%% A file with a dot at the start of its name gets another name, and then a
+%% new content. On Windows, also a file that is hidden gets a new content.
+dot_name(Dir) ->
+    Dot = filename:join(Dir, ".dot"),
+    File = filename:join(Dir, "file"),
+    ok = file:write_file(Dot, "one"),
+    ok = file:write_file(Dot, "two"),
+    ok = file:rename(Dot, File),
+    ok = file:write_file(File, "three"),
+    is_windows() andalso
+        begin
+            false = is_hidden(),
+            <<>> = attrib(["+h", "file"]),
+            ok = file:write_file(File, "four"),
+            true = is_hidden()
+        end,
+    ok = file:delete(File).
+
+%% attrib.exe writes the attributes before the path, for example
+%% "A  H   C:\dir\file".
+is_hidden() ->
+    [Attributes | _] = binary:split(attrib(["file"]), <<":">>),
+    nomatch =/= binary:match(binary:part(Attributes, 0, byte_size(Attributes) - 1), <<"H">>).
+
+attrib(Args) ->
+    Port = open_port({spawn_executable, os:find_executable("attrib")},
+                     [binary, exit_status, {args, Args}]),
+    attrib(Port, <<>>).
+
+attrib(Port, Acc) ->
+    receive
+        {Port, {data, Data}} -> attrib(Port, <<Acc/binary, Data/binary>>);
+        {Port, {exit_status, 0}} -> Acc
+    after 60000 -> error(attrib)
+    end.
 
 %% Windows can refuse a link, when the user has no right to make one.
 dir_link(Link, Target) ->
