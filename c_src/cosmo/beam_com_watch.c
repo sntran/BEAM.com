@@ -754,6 +754,52 @@ static void report(const char *path, unsigned mask)
     free(dir);
 }
 
+/* All names in the directory D, one after the other with their NUL, before
+ * the stat() of the first one. NULL when they are not complete.
+ *
+ * On NetBSD, the next read of a directory gives EINVAL when another
+ * program removed the file at the place of this read (C101 of
+ * docs/UPSTREAM.md). The names after it are then not known, so this
+ * reads all names again. */
+static char *read_names(DIR *d, size_t *size)
+{
+    char *names = NULL, *p;
+    size_t cap = 0, n, len;
+    struct dirent *de;
+    int try;
+
+    for (try = 0; try < 1000; try++) {
+        len = 0;
+        for (errno = 0; (de = readdir(d)); errno = 0) {
+            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+                continue;
+            n = strlen(de->d_name) + 1;
+            if (len + n > cap) {
+                cap = 2 * (len + n) + 4096;
+                if (!(p = realloc(names, cap))) {
+                    free(names);
+                    return NULL;
+                }
+                names = p;
+            }
+            memcpy(names + len, de->d_name, n);
+            len += n;
+        }
+        if (!errno) {
+            *size = len;
+            return names ? names : calloc(1, 1);
+        }
+        usleep(1000);
+        rewinddir(d);
+    }
+    free(names);
+    return NULL;
+}
+
+/* 1 when a comparison did not get the names of a directory: then a file
+ * that it did not see can still exist. */
+static int scan_incomplete;
+
 /* Compare PATH (a PATH of the command line at depth 0) and the files below
  * it with the entries. A link is followed only at depth 0, and the walk
  * goes into each directory one time (walk_add()). */
@@ -763,8 +809,8 @@ static void scan(const char *path, int depth, int report_changes)
     struct entry *e;
     uint32_t hash = path_hash(path);
     DIR *d;
-    struct dirent *de;
-    char *sub;
+    char *sub, *names, *name;
+    size_t size;
 
     if ((depth == 0 ? stat(path, &st) : lstat(path, &st)) != 0)
         return;
@@ -822,15 +868,19 @@ static void scan(const char *path, int depth, int report_changes)
     if (!S_ISDIR(st.st_mode) || (depth > 0 && !recursive) || !walk_add(&st) ||
         !(d = open_walked(path, &st)))
         return;
-    while ((de = readdir(d))) {
-        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
-            continue;
-        if (!(sub = sub_path(path, de->d_name)))
+    names = read_names(d, &size);
+    closedir(d);
+    if (!names) {
+        scan_incomplete = 1;
+        return;
+    }
+    for (name = names; name < names + size; name += strlen(name) + 1) {
+        if (!(sub = sub_path(path, name)))
             continue;
         scan(sub, depth + 1, report_changes);
         free(sub);
     }
-    closedir(d);
+    free(names);
 }
 
 /* Wait for the next comparison. mac_listener exits when its input
@@ -865,11 +915,12 @@ static void run_poll(char **paths, int npaths, int ms)
     for (;;) {
         for (i = 0; i < nentries; i++)
             entries[i].seen = 0;
+        scan_incomplete = 0;
         walk_start();
         for (i = 0; i < npaths; i++)
             scan(paths[i], 0, !first);
         for (i = 0, removed = 0; i < nentries;) {
-            if (!entries[i].seen) {
+            if (!entries[i].seen && !scan_incomplete) {
                 report(entries[i].path, W_DELETE | entry_kind(&entries[i]));
                 kq_unwatch(&entries[i]);
                 free(entries[i].path);

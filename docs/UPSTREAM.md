@@ -3222,6 +3222,28 @@ the text of the argument gets another one.
 **Workaround in BEAM.com.** None. `tests/programs/peer_check.erl` uses no
 such argument.
 
+### C101. NetBSD: readdir() ends too early while another program removes files
+
+**Status:** 5.1.0 (`libc/stdio/dirstream.c`). 4.0.2 has it only in very
+large directories.
+
+**Cause.** The kernel of NetBSD gives `EINVAL` for the next read of a
+directory when the entry at the place of this read is gone. The buffer of
+`readdir()` had 32,768 bytes in 4.0.2, and has 2,904 bytes in 5.1.0. So a
+directory with 1,000 files needs about 11 reads, not 1 or 2.
+
+**Symptom.** `readdir()` gives `NULL` with `errno` 22, and the names after
+this place do not come. In a test with 1,000 files, of which a second
+program removed 500, 26 of 40 scans were not complete (0 of 40 with 4.0.2).
+The check "mac_listener (1000 files)" of `tests/run.sh` failed in 1 of 2 runs
+of CI: the watcher reported files that still existed as removed.
+
+**Workaround in BEAM.com.** The watcher (`read_names()` of
+`c_src/cosmo/beam_com_watch.c`) reads all names before it looks at the
+first file, and starts again after an error.
+
+**Possible upstream fix.** A larger buffer.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
