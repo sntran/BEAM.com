@@ -125,6 +125,20 @@ setup_cpu() {
     # APE files, which a shell starts. cosmocc has no ranlib: "ar s".
     printf '#!/bin/sh\nexec %s "$@"\n' "$COSMOCC/bin/$cpu-linux-cosmo-ar" > "$bin/$cpu-ar"
     printf '#!/bin/sh\nexec %s s "$@"\n' "$COSMOCC/bin/$cpu-linux-cosmo-ar" > "$bin/$cpu-ranlib"
+    # meson gives "-MQ FILE", and the compilers of cosmocc 5.1.0 take FILE
+    # for an input file (C91 of docs/UPSTREAM.md). "-MT FILE" does the same.
+    for x in cc c++; do
+        cat > "$bin/$cpu-$x" <<EOF
+#!/bin/sh
+for a; do
+    shift
+    [ "\$a" = -MQ ] && a=-MT
+    set -- "\$@" "\$a"
+done
+exec $COSMOCC/bin/$cpu-unknown-cosmo-$x "\$@"
+EOF
+        chmod +x "$bin/$cpu-$x"
+    done
     chmod +x "$bin/$cpu-ar" "$bin/$cpu-ranlib"
     ar=$bin/$cpu-ar ranlib=$bin/$cpu-ranlib
     if [ "$cpu" = x86_64 ]; then
@@ -140,8 +154,8 @@ setup_cpu() {
     cross=$W/cross.ini
     cat > "$cross" <<EOF
 [binaries]
-c = '$cc'
-cpp = '$COSMOCC/bin/$cpu-unknown-cosmo-c++'
+c = '$bin/$cpu-cc'
+cpp = '$bin/$cpu-c++'
 ar = '$ar'
 ranlib = '$ranlib'
 strip = 'true'

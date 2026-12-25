@@ -3042,6 +3042,25 @@ of `__tls_get_addr()` before the link. It knows the general dynamic and the
 local dynamic form, and gives an error for each other form.
 `tests/cosmo/rust_link_check.sh` checks both forms.
 
+### C91. The compilers do not know `-MQ`
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`tool/build/tlscc.c`). 4.0.2 has no `tlscc`.
+
+**Symptom.** Each project of Meson stops at its first file: `tlscc: fatal
+error: too many input arguments`.
+
+**Reproducer.** `x86_64-unknown-cosmo-cc -MD -MQ x.o -MF x.d -c x.c`
+
+**Cause.** `tlscc` reads the arguments of the compiler. The list of the
+flags that take the next argument has `-MF` and `-MT`, but not `-MQ`. So
+the file after `-MQ` counts as an input file.
+
+**Workaround in BEAM.com.** `scripts/libvips.sh` gives Meson a small script
+as the compiler, which writes `-MT` in the place of `-MQ`.
+
+**Possible upstream fix.** `-MQ` in the list `kJoinArgs`.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +

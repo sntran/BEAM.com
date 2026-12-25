@@ -11,12 +11,13 @@ declare_args() {
 
 template("cosmo_toolchain") {
   gcc_toolchain(target_name) {
-    prefix = "$cosmocc_bin/${invoker.triple}-"
+    prefix = "$cosmocc_bin/${invoker.arch}-unknown-cosmo-"
+    binutils = "$cosmocc_bin/${invoker.arch}-linux-cosmo-"
     cc = "${prefix}cc"
     cxx = "${prefix}c++"
-    ar = "${prefix}ar"
-    nm = "${prefix}nm"
-    readelf = "${prefix}readelf"
+    ar = "${binutils}ar"
+    nm = "${binutils}nm"
+    readelf = "${binutils}readelf"
     ld = cxx
     # gcc_toolchain puts these flags after the flags of Chromium.
     extra_cflags = invoker.extra_flags
@@ -36,13 +37,13 @@ template("cosmo_toolchain") {
 # this read. On aarch64, GCC reads the global __stack_chk_guard, which
 # Cosmopolitan does not have. So both toolchains turn it off.
 cosmo_toolchain("x64") {
-  triple = "x86_64-unknown-cosmo"
+  arch = "x86_64"
   cpu = "x64"
   extra_flags = "-fno-stack-protector"
 }
 
 cosmo_toolchain("arm64") {
-  triple = "aarch64-unknown-cosmo"
+  arch = "aarch64"
   cpu = "arm64"
   extra_flags = "-fno-stack-protector"
 }
