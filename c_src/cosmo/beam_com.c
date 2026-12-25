@@ -60,8 +60,12 @@
 #include "libc/nt/enum/fileflagandattributes.h" /* kNtFileAttributeHidden */
 #include "libc/nt/enum/processcreationflags.h" /* kNtCreateNoWindow */
 #include "libc/nt/files.h"                  /* GetFileAttributes() */
+#include "libc/nt/process.h"                /* CreateProcess() */
 #include "libc/nt/runtime.h"                /* ExitProcess() */
+#include "libc/nt/startupinfo.h"            /* UpdateProcThreadAttribute() */
+#include "libc/nt/struct/startupinfoex.h"   /* struct NtStartupInfoEx */
 #include "libc/nt/systeminfo.h"             /* GetTempPath() */
+#include "libc/proc/ntspawn.h"              /* struct NtSpawnArgs */
 #include "libc/runtime/runtime.h"           /* __get_tmpdir() */
 #include <pthread.h>                        /* pthread_attr_t */
 #include "net/http/escape.h"                /* EncodeBase64() */
@@ -70,6 +74,18 @@
 /* erts_cosmo.h is included by the compiler (-include). */
 #include "erl_version.h"                    /* ERLANG_VERSION */
 
+
+/*
+ * The calling convention of a function of Windows that GetProcAddress()
+ * gives: the Microsoft x64 convention in the x86_64 half. In the aarch64
+ * half (Windows on ARM64), Windows has the standard convention of the
+ * CPU.
+ */
+#ifdef __x86_64__
+#define BEAM_COM_NT_ABI __attribute__((__ms_abi__))
+#else
+#define BEAM_COM_NT_ABI
+#endif
 
 #define BEAM_COM_ROOT "/zip"
 #define BEAM_COM_BINDIR "/zip/bin"
@@ -383,6 +399,114 @@ uint32_t __wrap___get_creation_flags_nt(void)
     if (!(flags & kNtDetachedProcess) && !GetConsoleCP())
         flags |= kNtCreateNoWindow;
     return flags;
+}
+
+/* The console of a program that execve() starts on Windows (UPSTREAM.md
+ * C103). execve() makes a new process, and names the parent of this process
+ * as its parent. Windows then takes the console from the parent, at the
+ * handle number that the console has in this process. The number is
+ * different when the parent is the first program of its console, or has no
+ * console: the new program stops with status 31 (ERROR_GEN_FAILURE), before
+ * its first instruction. This gives the parent a handle of the console of
+ * this process, and names this handle to CreateProcess() with the attribute
+ * that ConPTY has for it (Windows 10 1809 or later). */
+#define NT_ATTRIBUTE_PSEUDOCONSOLE 0x00020016
+
+/* What an HPCON of Windows points to. Only the reference has a value here. */
+struct nt_pseudoconsole {
+    int64_t signal;
+    int64_t reference;
+    int64_t conhost;
+};
+
+typedef int64_t(BEAM_COM_NT_ABI *nt_BaseGetConsoleReference)(void);
+
+static _Thread_local const struct NtSpawnArgs *console_args;
+
+int __real_ntspawn(struct NtSpawnArgs *args);
+int __wrap_ntspawn(struct NtSpawnArgs *args);
+
+int __wrap_ntspawn(struct NtSpawnArgs *args)
+{
+    int rc;
+
+    if (args->opt_hParentProcess && args->opt_hParentProcess != GetCurrentProcess() &&
+        !(args->dwCreationFlags & (kNtDetachedProcess | kNtCreateNoWindow)))
+        console_args = args;
+    rc = __real_ntspawn(args);
+    console_args = NULL;
+    return rc;
+}
+
+/* The handle of the console of this process, or 0. */
+static int64_t console_reference(void)
+{
+    nt_BaseGetConsoleReference get = (nt_BaseGetConsoleReference)GetProcAddress(
+        GetModuleHandle("kernelbase.dll"), "BaseGetConsoleReference");
+
+    return get ? get() : 0;
+}
+
+bool32 __real_CreateProcess(const char16_t *program, char16_t *command,
+                            const struct NtSecurityAttributes *process,
+                            const struct NtSecurityAttributes *thread, bool32 inherit,
+                            uint32_t flags, void *env, const char16_t *cwd,
+                            const struct NtStartupInfo *info,
+                            struct NtProcessInformation *result);
+bool32 __wrap_CreateProcess(const char16_t *program, char16_t *command,
+                            const struct NtSecurityAttributes *process,
+                            const struct NtSecurityAttributes *thread, bool32 inherit,
+                            uint32_t flags, void *env, const char16_t *cwd,
+                            const struct NtStartupInfo *info,
+                            struct NtProcessInformation *result);
+
+bool32 __wrap_CreateProcess(const char16_t *program, char16_t *command,
+                            const struct NtSecurityAttributes *process,
+                            const struct NtSecurityAttributes *thread, bool32 inherit,
+                            uint32_t flags, void *env, const char16_t *cwd,
+                            const struct NtStartupInfo *info,
+                            struct NtProcessInformation *result)
+{
+    const struct NtSpawnArgs *args = console_args;
+    struct nt_pseudoconsole console = {0};
+    struct NtStartupInfoEx ex;
+    _Alignas(16) char memory[256];
+    size_t size = sizeof(memory);
+    int64_t reference;
+    uint32_t error;
+    bool32 list, ok;
+
+    if (!args || !(reference = console_reference()) ||
+        !DuplicateHandle(GetCurrentProcess(), reference, args->opt_hParentProcess,
+                         &console.reference, 0, true, kNtDuplicateSameAccess))
+        return __real_CreateProcess(program, command, process, thread, inherit, flags, env,
+                                    cwd, info, result);
+    ex.StartupInfo = *info;
+    ex.lpAttributeList = (struct NtProcThreadAttributeList *)memory;
+    list = InitializeProcThreadAttributeList(ex.lpAttributeList, 3, 0, &size);
+    if (list &&
+        UpdateProcThreadAttribute(ex.lpAttributeList, 0, kNtProcThreadAttributeParentProcess,
+                                  &args->opt_hParentProcess,
+                                  sizeof(args->opt_hParentProcess), NULL, NULL) &&
+        (!args->dwExplicitHandleCount ||
+         UpdateProcThreadAttribute(
+             ex.lpAttributeList, 0, kNtProcThreadAttributeHandleList,
+             args->opt_lpExplicitHandleList,
+             args->dwExplicitHandleCount * sizeof(*args->opt_lpExplicitHandleList), NULL,
+             NULL)) &&
+        UpdateProcThreadAttribute(ex.lpAttributeList, 0, NT_ATTRIBUTE_PSEUDOCONSOLE, &console,
+                                  sizeof(void *), NULL, NULL))
+        info = &ex.StartupInfo;
+    ok = __real_CreateProcess(program, command, process, thread, inherit, flags, env, cwd,
+                              info, result);
+    /* The caller looks at the error of CreateProcess(). */
+    error = GetLastError();
+    if (list)
+        DeleteProcThreadAttributeList(ex.lpAttributeList);
+    DuplicateHandle(args->opt_hParentProcess, console.reference, 0, NULL, 0, false,
+                    kNtDuplicateCloseSource);
+    SetLastError(error);
+    return ok;
 }
 
 /* readdir() of a directory with large offsets (UPSTREAM.md C80). The
@@ -1014,18 +1138,6 @@ static void net_start(int helper, int hosts)
     if (hosts && (step = beam_com_net_start()))
         sandbox_error(helper, "--allow-net:", step);
 }
-
-/*
- * The calling convention of a function of Windows that GetProcAddress()
- * gives: the Microsoft x64 convention in the x86_64 half. In the aarch64
- * half (Windows on ARM64), Windows has the standard convention of the
- * CPU.
- */
-#ifdef __x86_64__
-#define BEAM_COM_NT_ABI __attribute__((__ms_abi__))
-#else
-#define BEAM_COM_NT_ABI
-#endif
 
 /*
  * No new process on Windows (no permission run): a job object with

@@ -3370,7 +3370,47 @@ window, the program gets it. Else the program gets a new console with no
 window (`CREATE_NO_WINDOW`). 4.0.2 opened a window in the second case.
 `tests/programs/peer_check.erl` checks PowerShell.
 
-**Possible upstream fix.** The same in `__get_creation_flags_nt()`.
+**Possible upstream fix.** The same in `__get_creation_flags_nt()`, and the
+fix of C103: with this change alone, a program with no console cannot start
+a program that calls `execve()`.
+
+### C103. Windows: a program that execve() starts stops with status 31
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/ntspawn.c`). In 4.0.2, only when the parent uses another
+console.
+
+**Cause.** `execve()` starts a new process, and names the parent of this
+process as its parent (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`). Windows then
+takes the console from the parent: `CreateProcess()` uses the number of the
+console handle in this process, and looks for this number in the parent.
+Each process that gets its console from its parent has the same number (4).
+But the first process of a console has another number, for example 0x6c, and
+a process with no console has no such handle. The new process then cannot
+connect to a console.
+
+**Symptom.** The new process stops with status 31 (`ERROR_GEN_FAILURE`)
+before its first instruction, or its parent gets no status. Each program
+that `beam.com` starts from its zip uses `execve()`, for example `cc` and
+`make`. Two cases:
+
+- `beam.com` is the first program of its console: a double click, or the
+  command of a new tab in Windows Terminal. The build of a C NIF then waits
+  with no end.
+- The parent has no console. With the workaround of C102, this is `sh` in a
+  recipe of `make`: `make: *** [Makefile:2: all] Error 31`.
+
+**Workaround in BEAM.com.** `__wrap_ntspawn()` and `__wrap_CreateProcess()`
+of `c_src/cosmo/beam_com.c`. They make a handle of the console of this
+process in the parent, and give its number to `CreateProcess()` with
+`PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`. The new process then has the console
+of this process, as after `execve()` on Unix. Windows has this attribute
+since Windows 10 1809. `BaseGetConsoleReference()` of `kernelbase.dll`
+gives the handle. Without the attribute or the function, `CreateProcess()`
+does what it did before. `tests/programs/console_check.erl` checks both
+cases.
+
+**Possible upstream fix.** The same in `ntspawn()`.
 
 ## WAMR (WebAssembly Micro Runtime)
 

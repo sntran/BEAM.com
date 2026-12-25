@@ -271,9 +271,9 @@ PATH_WRAPS="-Wl,--wrap=__mkntpath -Wl,--wrap=__mkntpathat -Wl,--wrap=__mkunixpat
 # The Hidden attribute of a file on Windows (c_src/cosmo/beam_com.c, C100
 # of docs/UPSTREAM.md).
 FILE_WRAPS="-Wl,--wrap=CreateFile"
-# The console of a new program on Windows (c_src/cosmo/beam_com.c, C102 of
-# docs/UPSTREAM.md).
-CONSOLE_WRAPS="-Wl,--wrap=__get_creation_flags_nt"
+# The console of a new program on Windows (c_src/cosmo/beam_com.c, C102 and
+# C103 of docs/UPSTREAM.md).
+CONSOLE_WRAPS="-Wl,--wrap=__get_creation_flags_nt -Wl,--wrap=ntspawn -Wl,--wrap=CreateProcess"
 # lseek() of a directory on FreeBSD and NetBSD, for readdir()
 # (c_src/cosmo/beam_com.c, C80 of docs/UPSTREAM.md).
 DIR_WRAPS="-Wl,--wrap=lseek"

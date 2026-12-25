@@ -824,6 +824,15 @@ Check "beam.com" 'escript: \["a","b c"\] 1' @("escript", $escript, "a", "b c")
 Check "beam.com" '(?m)^55\r?$' @("elixir", "-e", "IO.puts(Enum.sum(1..10))")
 # mkdir() of a path that ends with ".." (C89 of docs/UPSTREAM.md).
 Check "beam.com" '(?m)^file_names_check: ok' @("tests/programs/file_names_check.erl")
+# The compiler and make, with the console of this script and as the first
+# program of a new console (C102 and C103 of docs/UPSTREAM.md).
+$consoleDir = Join-Path $Dir "console_check"
+New-Item -ItemType Directory -Path $consoleDir -Force | Out-Null
+$env:BEAM_COM_ERL = "1"
+Check "beam.com" '(?m)^compiled$' @("-noshell", "-eval", "[Dir] = init:get_plain_arguments(), {ok, _} = compile:file('tests/programs/console_check', [{outdir, Dir}]), io:format('compiled~n'), halt().", "-extra", $consoleDir)
+Check "beam.com" '(?m)^console_check: the console of another program: ok@@(?m)^console_check: a new console: ok@@(?m)^console_check: ok' @("-noshell", "-pa", $consoleDir, "-s", "console_check")
+Remove-Item Env:BEAM_COM_ERL
+Remove-Item $consoleDir -Recurse -Force
 foreach ($t in @("mix", "elixir")) {
     New-Item -ItemType HardLink -Path (Join-Path $Dir "$t.com") -Target (Join-Path $Dir "beam.com") -Force | Out-Null
 }
