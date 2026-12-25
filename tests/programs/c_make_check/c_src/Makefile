@@ -1,7 +1,10 @@
 PRIV = $(MIX_APP_PATH)/priv
 OBJ = $(MIX_APP_PATH)/obj
 NIF = $(PRIV)/greet_nif.so
-CFLAGS += -O2 -fPIC -I$(ERTS_INCLUDE_DIR) -DGREETING='"$(GREETING)"'
+# Two texts with \", which make gives to sh in one argument. On Windows, the
+# libc of make must keep each \ and each " of it.
+NUMBER := $(shell echo \"4\")
+CFLAGS += -O2 -fPIC -I$(ERTS_INCLUDE_DIR) -DGREETING='"$(GREETING)"' -DNUMBER='$(NUMBER)' -DWORD=\"times\"
 ifeq ($(shell uname -s),Darwin)
 LDFLAGS += -undefined dynamic_lookup -dynamiclib
 else
