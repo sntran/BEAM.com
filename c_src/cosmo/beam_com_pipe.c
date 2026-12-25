@@ -21,8 +21,8 @@
  * of the libc.
  *
  * Windows subtracts the size of a read that waits from this free space.
- * A reader that waits for 4096 bytes or more on an empty pipe gives 0, as
- * a full pipe does. So, for the value 0, the wrap starts a write of 1
+ * The pipe of Cosmopolitan holds 64 KiB. A reader that waits for as many
+ * bytes on an empty pipe gives 0, as a full pipe does. So, for the value 0, the wrap starts a write of 1
  * byte with its own OVERLAPPED, and gives 1. To a reader that waits, this
  * write completes at once, and the free space is correct again. To a full
  * pipe, it waits in the pipe until the reader reads, as on Unix the data

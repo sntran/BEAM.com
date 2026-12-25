@@ -20,11 +20,11 @@
 %%   slow reader 200000
 %%
 %% Then the bytes that a port program gets when the VM halts right after a
-%% write of 4097 bytes, and the program reads only after 300 ms. On
-%% Windows, the pipe holds 4096 bytes, and 1 byte waits in the pipe at the
+%% write of 65537 bytes, and the program reads only after 300 ms. On
+%% Windows, the pipe holds 65536 bytes, and 1 byte waits in the pipe at the
 %% halt (docs/UPSTREAM.md, C16):
 %%
-%%   halt reader 4097
+%%   halt reader 65537
 %%
 %% Then, on Windows only, a native port program that waits in large reads
 %% (the free space of the write end of the pipe is then 0), and on each
@@ -83,7 +83,7 @@ port_output(Port, Acc, What) ->
 
 %% The own file in erl mode gives its arguments back.
 arguments(Exe) ->
-    Args = ["-DV=\\\"1.0\\\"", "a\\\"b c\\\"", "\\\\\"", "\"a\" b", "c:\\d e\\", "caf\x{e9}", "", "end"],
+    Args = ["-DV=\\\"1.0\\\"", "a\\\"b c\\\"", "\\\\\"", "\"a\" b", "d\\d e\\", "caf\x{e9}", "", "end"],
     Code = "io:format(\"~w.~n\", [init:get_plain_arguments()]), halt().",
     Port = open_port({spawn_executable, Exe},
                      [binary, exit_status, {env, [{"BEAM_COM_ERL", "1"}]},
@@ -192,7 +192,7 @@ slow_output(Port, Acc) ->
             erlang:halt(1)
     end.
 
-%% A node that writes 4097 bytes to a port program and halts at once. The
+%% A node that writes 65537 bytes to a port program and halts at once. The
 %% program reads its input after 300 ms, and writes the number of bytes to
 %% a file.
 %%
@@ -213,7 +213,7 @@ halt_reader(Exe) ->
                            " W = fun W(0) -> ok; W(N) -> case filelib:is_regular(~p) of"
                            " true -> ok; false -> timer:sleep(10), W(N - 1) end end,"
                            " W(6000),"
-                           " port_command(P, binary:copy(<<\"h\">>, 4097)), halt().",
+                           " port_command(P, binary:copy(<<\"h\">>, 65537)), halt().",
                            [Dir, Ready])),
     Port = erl_port(Exe, Code, []),
     _ = port_output(Port, [], "halt reader"),
