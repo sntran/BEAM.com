@@ -287,6 +287,47 @@ int __wrap___mkntpathat(int dir, const char *path, char16_t *out)
     return __real___mkntpathat(dir, windows_tmp(path, buf, sizeof(buf)), out);
 }
 
+/* The drive in a path of Windows (UPSTREAM.md C97). Since 5.1.0, a path on
+ * the system drive has no drive: getcwd() gives /Users/me, not /C/Users/me.
+ * The libc writes a path as C:\Users\me in the arguments and the variables
+ * of a program only when it starts with a drive. So a program of Windows,
+ * for example the tailwind of a Phoenix project, got /Users/me/deps in
+ * NODE_PATH. This gives each path its drive again (PATH_WRAPS). It also
+ * runs before the start of the runtime, so it uses no thread-local data
+ * except errno. */
+int __real___mkunixpath(const char16_t *path, char *out);
+int __wrap___mkunixpath(const char16_t *path, char *out);
+
+static int nt_slash(char16_t c)
+{
+    return c == '\\' || c == '/';
+}
+
+int __wrap___mkunixpath(const char16_t *path, char *out)
+{
+    int n = __real___mkunixpath(path, out), drive;
+
+    if (n < 0)
+        return n;
+    /* \\?\C:\dir, \\.\C:\dir and \??\C:\dir */
+    if (nt_slash(path[0]) && (nt_slash(path[1]) || path[1] == '?') &&
+        (path[2] == '?' || path[2] == '.') && nt_slash(path[3]))
+        path += 4;
+    drive = path[0] | 32;
+    if (drive < 'a' || drive > 'z' || path[1] != ':' || !nt_slash(path[2]))
+        return n;
+    if (out[0] == '/' && (out[1] | 32) == drive && (out[2] == '/' || !out[2]))
+        return n;
+    if (n + 2 >= PATH_MAX) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memmove(out + 2, out, n + 1);
+    out[0] = '/';
+    out[1] = (char)path[0];
+    return n + 2;
+}
+
 /* readdir() of a directory with large offsets (UPSTREAM.md C80). The
  * emulator is linked with -Wl,--wrap=lseek (DIR_WRAPS of steps.sh). On
  * FreeBSD and NetBSD, readdir() of Cosmopolitan asks for the offset of the

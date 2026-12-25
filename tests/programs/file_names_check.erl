@@ -3,8 +3,9 @@
 %% File.mkdir_p/1 of Elixir needs it. On Unix, a name with a newline or a
 %% tab, or with a dot or a space at its end, is a name as each other one.
 %% The target of a link counts from the directory of the link: on Windows,
-%% a link to a directory is another kind of link (C54). /tmp is a directory for temporary files on each system, also on Windows
-%% (C90).
+%% a link to a directory is another kind of link (C54). /tmp is a directory
+%% for temporary files on each system, also on Windows (C90). There, the
+%% work directory has its drive (C97).
 %%   beam.com tests/programs/file_names_check.erl
 -module(file_names_check).
 -export([main/1]).
@@ -16,12 +17,16 @@ main(_) ->
         ok = file:make_dir(filename:join(Dir, "a")),
         [{error, eexist} = file:make_dir(Dir ++ P) || P <- ["/a/..", "/a/.", "/a/../a/../", "/a/"]],
         ok = file:make_dir(Dir ++ "/a/../b"),
-        [ok = name(Dir, N) || {unix, _} <- [os:type()], N <- ["new\nline", "tab\tx", "dot.", "space "]],
+        [ok = name(Dir, N) || not is_windows(), N <- ["new\nline", "tab\tx", "dot.", "space "]],
         ok = file:make_dir(filename:join(Dir, "lib")),
         ok = dir_link(filename:join(Dir, "lib/b"), "../b"),
         Tmp = "/tmp/file_names_check.tmp." ++ os:getpid(),
         ok = file:write_file(Tmp, "x"),
         ok = file:delete(Tmp),
+        ok = file:set_cwd(Dir),
+        {ok, Cwd} = file:get_cwd(),
+        true = not is_windows() orelse match =:= re:run(Cwd, "^/[A-Za-z]/", [{capture, none}]),
+        ok = file:set_cwd(tmp()),
         io:format("file_names_check: ok~n")
     after
         ok = file:del_dir_r(Dir)
@@ -40,14 +45,17 @@ name(Dir, Name) ->
 
 %% Windows can refuse a link, when the user has no right to make one.
 dir_link(Link, Target) ->
-    case {file:make_symlink(Target, Link), os:type()} of
+    case {file:make_symlink(Target, Link), is_windows()} of
         {ok, _} ->
             {ok, Target} = file:read_link(Link),
             {ok, []} = file:list_dir(Link),
             ok;
-        {{error, _}, {win32, _}} -> ok;
+        {{error, _}, true} -> ok;
         {{error, _} = Error, _} -> Error
     end.
+
+%% os:type/0 of beam.com is {unix, windows} there.
+is_windows() -> element(2, os:type()) =:= windows.
 
 tmp() ->
     case [D || V <- ["TMPDIR", "TEMP"], D <- [os:getenv(V)], D =/= false, D =/= ""] of

@@ -3222,6 +3222,26 @@ the text of the argument gets another one.
 **Workaround in BEAM.com.** None. `tests/programs/peer_check.erl` uses no
 such argument.
 
+### C97. Windows: a path on the system drive has no drive
+
+**Status:** 5.1.0, by design (`libc/calls/mkunixpath.c`). 4.0.2 gives
+`/C/Users/me`.
+
+**Effect.** `__mkunixpath()` removes the drive of `$SYSTEMDRIVE`: on most
+computers, `getcwd()` gives `/Users/me` for `C:\Users\me`. A path without
+a drive is still correct for the program itself. But the libc writes a
+path as `C:\Users\me` in the arguments and the variables of a new program
+only when the path starts with a drive. So a program of Windows gets
+`/Users/me`, and that name has a meaning only on the current drive.
+
+**Symptom.** The `tailwind` of a new Phoenix project does not find
+`phoenix-colocated/hello/colocated.css`: `NODE_PATH` has names such as
+`/Users/me/hello/deps`.
+
+**Workaround in BEAM.com.** `__wrap___mkunixpath()` of
+`c_src/cosmo/beam_com.c` gives the path its drive again.
+`tests/programs/file_names_check.erl` checks the work directory.
+
 ### C101. NetBSD: readdir() ends too early while another program removes files
 
 **Status:** 5.1.0 (`libc/stdio/dirstream.c`). 4.0.2 has it only in very

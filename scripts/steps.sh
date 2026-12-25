@@ -265,8 +265,9 @@ EXEC_WRAPS="-Wl,--wrap=__sys_execve"
 # The check of the names of new files (c_src/cosmo/beam_com.c, C89 of
 # docs/UPSTREAM.md).
 NAME_WRAPS="-Wl,--wrap=__is_evil_path"
-# /tmp on Windows (c_src/cosmo/beam_com.c, C90 of docs/UPSTREAM.md).
-PATH_WRAPS="-Wl,--wrap=__mkntpath -Wl,--wrap=__mkntpathat"
+# /tmp and the drive of a path on Windows (c_src/cosmo/beam_com.c, C90 and
+# C97 of docs/UPSTREAM.md).
+PATH_WRAPS="-Wl,--wrap=__mkntpath -Wl,--wrap=__mkntpathat -Wl,--wrap=__mkunixpath"
 # lseek() of a directory on FreeBSD and NetBSD, for readdir()
 # (c_src/cosmo/beam_com.c, C80 of docs/UPSTREAM.md).
 DIR_WRAPS="-Wl,--wrap=lseek"
@@ -1963,7 +1964,7 @@ step_multicall() {
     # and the wraps of SOCK_WRAPS (sockets) in beam_com_sock.c,
     # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c,
     # and the wrap of NAME_WRAPS (the names of new files) in beam_com.c,
-    # and the wraps of PATH_WRAPS (/tmp on Windows) in beam_com.c,
+    # and the wraps of PATH_WRAPS (the paths of Windows) in beam_com.c,
     # and the wraps of DIR_WRAPS (lseek() of a directory) and of
     # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c,
     # and the wrap of LOCK_WRAPS (the unlock of a mutex) in
