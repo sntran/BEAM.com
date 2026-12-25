@@ -201,6 +201,12 @@ slow_output(Port, Acc) ->
 %% halt waits at most 2 s for the byte in the pipe, and the start of sh
 %% alone can take more time on a slow computer: CI on Windows arm64 once
 %% got 4096.
+%%
+%% The sh of FreeBSD and NetBSD runs the last command in its own process.
+%% The ":" at the end keeps wc out of this process: the ">" of wc would
+%% close the output of the port program before wc reads its input, and a
+%% port closes, with the bytes that wait, when its program closes its
+%% output.
 halt_reader(Exe) ->
     Dir = filename:dirname(Exe),
     File = filename:join(Dir, "peer_check_halt.txt"),
@@ -209,7 +215,7 @@ halt_reader(Exe) ->
     _ = file:delete(Ready),
     Code = lists:flatten(
              io_lib:format("P = open_port({spawn, \"sh -c ': > peer_check_ready.txt; sleep 0.3;"
-                           " wc -c > peer_check_halt.txt'\"}, [binary, use_stdio, {cd, ~p}]),"
+                           " wc -c > peer_check_halt.txt; :'\"}, [binary, use_stdio, {cd, ~p}]),"
                            " W = fun W(0) -> ok; W(N) -> case filelib:is_regular(~p) of"
                            " true -> ok; false -> timer:sleep(10), W(N - 1) end end,"
                            " W(6000),"
