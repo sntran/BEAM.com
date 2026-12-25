@@ -480,7 +480,7 @@ if (Test-Path "examples") {
     }
     # C++ code, with the clang of CI, else the download of beam.com
     # (tests/run.sh). clang is a program for x86_64, also on ARM64.
-    $cxx = '(?m)^cxx_src_check: C\+\+: constructors: ok@@(?m)^cxx_src_check: C\+\+: exceptions: ok@@(?m)^cxx_src_check: C\+\+: threads: ok@@(?m)^cxx_src_check: C\+\+: streams: ok@@(?m)^cxx_src_check: C\+\+: files: ok@@(?m)^cxx_src_check: C\+\+: language: ok@@(?m)^cxx_src_check: C\+\+: c_library: ok@@(?m)^cxx_src_check: C with complex numbers: ok@@(?m)^cxx_src_check: C with integers of 128 bits: ok@@(?m)^cxx_src_check: snappyer: ok@@(?m)^cxx_src_check: stringprep: ok@@(?m)^cxx_src_check: simdjsone: ok@@(?m)^cxx_src_check: ok'
+    $cxx = '(?m)^cxx_src_check: C\+\+: constructors: ok@@(?m)^cxx_src_check: C\+\+: exceptions: ok@@(?m)^cxx_src_check: C\+\+: threads: ok@@(?m)^cxx_src_check: C\+\+: first_use: ok@@(?m)^cxx_src_check: C\+\+: streams: ok@@(?m)^cxx_src_check: C\+\+: files: ok@@(?m)^cxx_src_check: C\+\+: language: ok@@(?m)^cxx_src_check: C\+\+: c_library: ok@@(?m)^cxx_src_check: C with complex numbers: ok@@(?m)^cxx_src_check: C with integers of 128 bits: ok@@(?m)^cxx_src_check: snappyer: ok@@(?m)^cxx_src_check: stringprep: ok@@(?m)^cxx_src_check: simdjsone: ok@@(?m)^cxx_src_check: ok'
     $file = Get-ChildItem (Join-Path $Dir "cxx-*-x86_64.tar.zst") | Select-Object -First 1
     if ($file) { $env:BEAM_COM_CXX = $file.FullName }
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"

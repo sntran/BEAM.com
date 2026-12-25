@@ -5,6 +5,9 @@ notes of its release.
 
 ## Unreleased
 
+- A NIF library in C++ no longer stops the program when two threads use a
+  `static` variable of a function for the first time at the same moment. The
+  error was "__cxa_guard_acquire detected recursive initialization".
 - A program with `--allow-net=HOST` starts each time on Windows. Its
   resolver needs one port for UDP and TCP. Windows keeps blocks of ports
   for itself, and in such a block the program stopped at the start with
