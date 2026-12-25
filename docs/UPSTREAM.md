@@ -3144,6 +3144,35 @@ names another meaning with `-D`, so `__has_builtin()` does not find them.
 **Possible upstream fix.** `&& !defined(_LIBCPP_COMPILER_GCC)` in the two
 headers.
 
+### C94. The error of a socket (`SO_ERROR`) is not a number of Linux
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/sock/getsockopt.c` and `getsockopt-nt.c`). On Windows, 4.0.2 has
+the same fault. On macOS and the BSDs, 4.0.2 does not have it, because
+its `errno` has the numbers of the system.
+
+**Symptom.** On macOS, FreeBSD, NetBSD and OpenBSD, `gen_tcp:connect/3` to
+a port with no listener gives `{error, enodata}`, not `econnrefused`. On
+Windows, a program gets 0, thus "no error".
+
+**Reproducer.** A `connect()` with `O_NONBLOCK` to such a port, then
+`poll()`, then `getsockopt(fd, SOL_SOCKET, SO_ERROR, ...)`
+(`tests/cosmo/sock_check.c`). macOS and the BSDs give 61. This is
+`ECONNREFUSED` there, and `ENODATA` on Linux.
+
+**Cause.** In 5.1.0, `errno` has the numbers of Linux on each system. The
+wrapper of a system call changes the number, but `getsockopt()` gives the
+value of `SO_ERROR` as the kernel wrote it. On Windows,
+`sys_getsockopt_nt()` reads the error and changes its number. Then it
+continues and asks Winsock again. Winsock clears the error at the first
+read, so the second value is 0.
+
+**Workaround in BEAM.com.** `__wrap_getsockopt()` in
+`c_src/cosmo/beam_com_sock.c`, for the emulator and the NIF libraries.
+
+**Possible upstream fix.** Call `__errno_host2linux()` for `SO_ERROR` in
+`getsockopt()`, and return after the first read in `sys_getsockopt_nt()`.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +

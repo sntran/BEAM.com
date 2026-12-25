@@ -243,7 +243,7 @@ jobs:
           build/cosmocc/bin/cosmocc -O2 -Wno-unused-function -o build/pipe_check.com \
             tests/cosmo/pipe_check.c
           build/cosmocc/bin/cosmocc -O2 -o build/agent_check.com tests/cosmo/agent_check.c
-          build/cosmocc/bin/cosmocc -O2 -Wl,--wrap=send -o build/sock_check.com tests/cosmo/sock_check.c
+          build/cosmocc/bin/cosmocc -O2 -Wl,--wrap=send -Wl,--wrap=getsockopt -o build/sock_check.com tests/cosmo/sock_check.c
           CC=build/cosmocc/bin/cosmocc sh tests/cosmo/zipexec_check.sh build
           # Windows on ARM64: the check of the libc with the Windows layer
           # for aarch64, with the loader in its zip, and the loader.

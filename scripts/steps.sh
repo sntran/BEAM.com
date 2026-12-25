@@ -254,9 +254,10 @@ MAC_WRAPS="-Wl,--wrap=getcwd"
 # The writes to a non-blocking pipe on Windows, and select() for such a
 # pipe (c_src/cosmo/beam_com_pipe.c).
 PIPE_WRAPS="-Wl,--wrap=write -Wl,--wrap=writev -Wl,--wrap=select"
-# send() of a non-blocking socket on Windows (c_src/cosmo/beam_com_sock.c,
-# C60 of docs/UPSTREAM.md).
-SOCK_WRAPS="-Wl,--wrap=send"
+# send() of a non-blocking socket on Windows, and the error of a socket on
+# each system (c_src/cosmo/beam_com_sock.c, C60 and C94 of
+# docs/UPSTREAM.md).
+SOCK_WRAPS="-Wl,--wrap=send -Wl,--wrap=getsockopt"
 # The execve system call: a port program gets the default action of
 # SIGSYS on macOS and the BSD systems (c_src/cosmo/beam_com.c, C70 of
 # docs/UPSTREAM.md).
@@ -1955,7 +1956,7 @@ step_multicall() {
     # the wraps of FS_WRAPS (the paths on Windows) in beam_com_fs.c, and
     # the wrap of MAC_WRAPS (getcwd() in Seatbelt) in beam_com_seatbelt.c,
     # and the wraps of PIPE_WRAPS (pipes on Windows) in beam_com_pipe.c,
-    # and the wrap of SOCK_WRAPS (sockets on Windows) in beam_com_sock.c,
+    # and the wraps of SOCK_WRAPS (sockets) in beam_com_sock.c,
     # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c,
     # and the wrap of NAME_WRAPS (the names of new files) in beam_com.c,
     # and the wraps of PATH_WRAPS (/tmp on Windows) in beam_com.c,
@@ -2546,7 +2547,7 @@ step_test() {
         # The sends on a non-blocking socket (c_src/cosmo/beam_com_sock.c).
         # Here only the data; tests/run.ps1 runs the check on Windows.
         log "Checking the sends on a non-blocking socket"
-        cosmocc -O2 -Wl,--wrap=send -o "$BUILD/sock_check.com" "$ROOT/tests/cosmo/sock_check.c"
+        cosmocc -O2 $SOCK_WRAPS -o "$BUILD/sock_check.com" "$ROOT/tests/cosmo/sock_check.c"
         "$BUILD/sock_check.com" | tee "$BUILD/test.out"
         grep -q '^sock_check: ok$' "$BUILD/test.out"
         # The programs of the zip (c_src/cosmo/beam_com_zipexec.c): the

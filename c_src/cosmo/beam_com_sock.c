@@ -33,12 +33,20 @@
  * Then closesocket() returns at once, and Windows sends the data that
  * waits and the end of the stream in the background, as with no linger.
  * A linger with the time 0 (a reset) does not change.
+ *
+ * On each system, the error of a socket (SO_ERROR, C94 of
+ * docs/UPSTREAM.md). After a connect() that does not wait, ERTS and the
+ * NIF libraries read it with getsockopt(). The numbers of errno are the
+ * ones of Linux, but the libc gives the number of the kernel on macOS and
+ * the BSDs: a refused connection was enodata (61). On Windows, the libc
+ * asks Winsock two times, and the second answer is always 0.
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -49,6 +57,7 @@
 #include "libc/nt/struct/iovec.h"
 #include "libc/nt/winsock.h"
 #include "libc/sock/internal.h" /* __winsockerr() */
+#include "libc/sysv/errno.h"    /* __errno_host2linux() */
 #include "libc/sysv/pib.h"
 
 #include "beam_com_sock.h"
@@ -69,11 +78,14 @@
 #define SOCK_FDS 4096
 
 __msabi extern typeof(__sys_ioctlsocket_nt) *const __imp_ioctlsocket;
+__msabi extern typeof(__sys_getsockopt_nt) *const __imp_getsockopt;
 
 #define g_fds (__get_pib()->fds) /* the table of the descriptors */
 
 ssize_t __real_send(int fd, const void *buf, size_t size, int flags);
 ssize_t __wrap_send(int fd, const void *buf, size_t size, int flags);
+int __real_getsockopt(int fd, int level, int opt, void *value, uint32_t *size);
+int __wrap_getsockopt(int fd, int level, int opt, void *value, uint32_t *size);
 
 static _Atomic(int64_t) sock_nbio[SOCK_FDS];
 
@@ -177,4 +189,24 @@ ssize_t __wrap_send(int fd, const void *buf, size_t size, int flags)
     iov.iov_base = (void *)buf;
     iov.iov_len = size;
     return beam_com_sock_send(fd, &iov, 1, flags);
+}
+
+int __wrap_getsockopt(int fd, int level, int opt, void *value, uint32_t *size)
+{
+    int e = 0;
+    uint32_t n = sizeof(e);
+
+    if (level != SOL_SOCKET || opt != SO_ERROR || !value || !size || *size < sizeof(e))
+        return __real_getsockopt(fd, level, opt, value, size);
+    if (IsWindows() && fd >= 0 && (size_t)fd < g_fds.n && g_fds.p[fd].kind == kFdSocket) {
+        if (__imp_getsockopt(g_fds.p[fd].handle, SOL_SOCKET, SO_ERROR, &e, &n))
+            return __winsockerr();
+    } else if (__real_getsockopt(fd, level, opt, &e, &n)) {
+        return -1;
+    }
+    if (e)
+        e = __errno_host2linux(e);
+    memcpy(value, &e, sizeof(e));
+    *size = sizeof(e);
+    return 0;
 }

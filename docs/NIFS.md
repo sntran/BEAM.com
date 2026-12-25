@@ -1335,9 +1335,8 @@ functions of glibc and for the raw system calls:
   address, the flags of messages (`MSG_NOSIGNAL`, `MSG_PEEK`), and the
   options of sockets, TCP, IPv4 and IPv6. An option that the system does
   not have gives `ENOPROTOOPT`.
-- `SO_ERROR` gives an error number of Linux. The loader asks Windows
-  itself, because Cosmopolitan loses the error of a `connect()` that
-  failed. `SO_DOMAIN` and `SO_PROTOCOL` work on each system.
+- `SO_ERROR` gives an error number of Linux (C94 of
+  `docs/UPSTREAM.md`). `SO_DOMAIN` and `SO_PROTOCOL` work on each system.
 - `getaddrinfo()`, `getnameinfo()`, `inet_ntop()` and `inet_pton()` with
   the numbers and the errors of Linux. The names come from the resolver
   of Cosmopolitan.

@@ -431,14 +431,6 @@ static int bcn_net_setsockopt(int fd, int level, int opt, const void *v, socklen
     return setsockopt(fd, l, o, v, n);
 }
 
-#include <libc/intrin/fds.h>
-#include <libc/nt/winsock.h>
-#include <libc/nt/thunk/msabi.h>
-__msabi extern typeof(__sys_getsockopt_nt) *const __imp_getsockopt;
-#include <libc/sysv/pib.h>
-int __errno_windows2linux(int);
-#define g_fds (__get_pib()->fds) /* the table of the descriptors */
-
 static int bcn_net_getsockopt(int fd, int level, int opt, void *v, socklen_t *n)
 {
     int l, o;
@@ -463,30 +455,6 @@ static int bcn_net_getsockopt(int fd, int level, int opt, void *v, socklen_t *n)
     }
     if (!bcn_net_opt(level, opt, &l, &o))
         return -1;
-    if (level == BCN_SOL_SOCKET && opt == 4 && v && n && *n >= 4) {
-        /* SO_ERROR: the value is an error number. On Windows, getsockopt()
-         * of Cosmopolitan asks Winsock two times, and the second answer is
-         * always 0: the error of a failed connect() got lost. */
-        int e = 0;
-        if (IsWindows()) {
-            uint32_t en = sizeof(e);
-            if (fd < 0 || (size_t)fd >= g_fds.n || g_fds.p[fd].kind != kFdSocket) {
-                errno = fd < 0 || (size_t)fd >= g_fds.n || !g_fds.p[fd].kind ? EBADF : ENOTSOCK;
-                return -1;
-            }
-            if (__imp_getsockopt((uint64_t)g_fds.p[fd].handle, SOL_SOCKET, SO_ERROR, &e, &en))
-                return getsockopt(fd, l, o, v, n);
-            e = e ? __errno_windows2linux(e) : 0;
-        } else {
-            socklen_t en = sizeof(e);
-            if (getsockopt(fd, l, o, &e, &en))
-                return -1;
-        }
-        e = e ? e : 0;
-        memcpy(v, &e, 4);
-        *n = 4;
-        return 0;
-    }
     return getsockopt(fd, l, o, v, n);
 }
 
