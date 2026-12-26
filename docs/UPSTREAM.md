@@ -3470,6 +3470,55 @@ table at the same address in the child.
 **Workaround in BEAM.com.** None. On Windows, `beam.com` starts its programs
 with `posix_spawn()`, which does not copy the memory.
 
+### C107. Windows: a program that another shell starts loses its output
+
+**Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-24
+(`libc/intrin/fds.c`). A fix is in the branch `fix/inherited-fds` of the fork,
+for a release after 5.1.0-patched.2.
+
+**Cause.** A program of Cosmopolitan gives its child a list of the open
+handles in the variable `_COSMO_FDS_V2`. A program of Cosmopolitan removes the
+variable when it starts, but `cmd.exe` and PowerShell do not know it. So they
+give it to the programs that they start. The libc of such a program then
+closes the handles that Windows gave it for its input and output, and uses the
+numbers of the list. These numbers are of another process.
+
+**Symptom.** Two cases, each with the processes `beam.com`, then `cmd.exe` or
+PowerShell, then `beam.com` again:
+
+- `cmd /c "beam.com ... > file"` writes an empty file.
+- After `Start-Process` of PowerShell, no number of the list is a handle of
+  the new process. Windows later gives such a number to a new object. In 14
+  of 261 starts of `tests/programs/console_check.erl` this was the end of a
+  pipe, and the libc made a copy of it for `kprintf()`. The reader of the pipe
+  then waited with no end.
+
+**Workaround in BEAM.com.** None.
+
+**Fix in the fork.** The libc uses a handle of the list only when the process
+inherited it. For the input and the outputs, the handle must also be the same
+object as the one that Windows gave (`CompareObjectHandles()`). Then two
+programs that write to one file continue to use the same position.
+
+### C108. Windows: execve() loses the output with many open files
+
+**Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-24
+(`libc/proc/describefds.c`). A fix is in the branch `fix/inherited-fds` of the
+fork, for a release after 5.1.0-patched.2.
+
+**Cause.** `execve()` makes a copy of each open handle in the parent process,
+and puts the number of the copy in place of the number in this process. It
+compared the input and the outputs with each open file, also after it had
+replaced them. The number of a copy can be equal to the number of another
+file in this process, and then the output becomes that file.
+
+**Symptom.** With 300 open files, `execve()` of `cmd.exe` lost the output each
+time. The programs of Cosmopolitan are not affected, because they read the
+list of C107.
+
+**Workaround in BEAM.com.** None. We saw this fault only in a test program,
+not in BEAM.com.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
