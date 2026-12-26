@@ -40,8 +40,35 @@ for ($n = 1; $n -le $Count; $n++) {
         if (-not $q.WaitForExit(20000)) { "pipes.exe: no end"; $q.Kill() }
         Get-Content pipes.txt
         if ($c.Name -eq "beam.exe") {
-            $cmd = (Select-String -Path pipes.txt -Pattern "handle +0x([0-9a-f]+) client.*cosmo" | ForEach-Object { "!htrace 0x" + $_.Matches[0].Groups[1].Value }) -join "; "
-            & $cdb -p $c.ProcessId -c "$cmd; qd" | Select-Object -Last 2500
+            Remove-Item htrace.txt -ErrorAction SilentlyContinue
+            & $cdb -p $c.ProcessId -c ".logopen htrace.txt; !htrace; .logclose; qd" | Out-Null
+            $me = "{0:x}" -f $c.ProcessId
+            $e = New-Object System.Collections.Generic.List[object]
+            $h = $null
+            foreach ($l in [System.IO.File]::ReadLines((Join-Path (Get-Location).Path "htrace.txt"))) {
+                if ($l -match "^Handle = 0x0*([0-9a-f]+) - (\w+)") { $h = $Matches[1]; $op = $Matches[2] }
+                elseif ($h -and $l -match "^Thread ID = 0x0*([0-9a-f]+), Process ID = 0x0*([0-9a-f]+)") {
+                    $e.Add([pscustomobject]@{ h = $h; op = $op; t = $Matches[1]; p = $Matches[2] }); $h = $null
+                }
+            }
+            Write-Host "events: $($e.Count)"
+            # The newest event comes first. The pipe whose two ends are in this process, and is not one of the first three.
+            $names = @{}
+            Select-String -Path pipes.txt -Pattern "handle +0x([0-9a-f]+) (server|client).*(cosmo\S+)" | ForEach-Object {
+                $m = $_.Matches[0].Groups; $names[$m[3].Value] = @($names[$m[3].Value]) + @($m[1].Value) }
+            foreach ($k in $names.Keys) {
+                $two = @($names[$k] | Where-Object { $_ })
+                if ($two.Count -lt 2 -or $k -match "-[012]$") { continue }
+                Write-Host "pipe $k handles $two"
+                $at = @($two | ForEach-Object { $x = $_; for ($q = 0; $q -lt $e.Count; $q++) { if ($e[$q].h -eq $x -and $e[$q].op -eq "OPEN") { $q; break } } })
+                $lo = [Math]::Max(0, ($at | Measure-Object -Minimum).Minimum - 90)
+                $hi = [Math]::Min($e.Count - 1, ($at | Measure-Object -Maximum).Maximum + 25)
+                for ($q = $hi; $q -ge $lo; $q--) {
+                    $w = if ($e[$q].p -eq $me) { "self" } else { "from process $($e[$q].p)" }
+                    $x = if ($two -contains $e[$q].h) { "   <---" } else { "" }
+                    Write-Host ("  {0,5} {1,-5} {2,4} thread {3} {4}{5}" -f $q, $e[$q].op, $e[$q].h, $e[$q].t, $w, $x)
+                }
+            }
         }
     }
     foreach ($c in $child) {
