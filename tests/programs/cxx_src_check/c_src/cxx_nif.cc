@@ -237,7 +237,8 @@ static std::string waits()
     std::shared_timed_mutex shared;
     std::shared_lock reader(shared);
     auto start = std::chrono::steady_clock::now();
-    std::string text = never.wait_for(lock, 20ms) == std::cv_status::timeout ? "timeout" : "none";
+    // C++ lets one wait end early. With a condition, wait_for() waits again.
+    std::string text = never.wait_for(lock, 20ms, [] { return false; }) ? "none" : "timeout";
 
     if (std::chrono::steady_clock::now() - start < 20ms)
         text += " early";
