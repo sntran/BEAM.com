@@ -33,6 +33,7 @@ start() ->
 
 %% The second beam.com. Its work directory is the directory of the check.
 first([File]) ->
+    timer:sleep(5000),
     {ok, Dir} = file:get_cwd(),
     ok = file:write_file(atom_to_list(File), io_lib:format("~p.~n", [steps(Dir)])),
     halt().
@@ -76,6 +77,7 @@ new_console(Dir, File) ->
                 Command = ["$ErrorActionPreference = 'Stop'; "
                            "$p = Start-Process -PassThru -WindowStyle Hidden -FilePath '",
                            windows(Exe), "' -ArgumentList ", Quoted, "; "
+                           "& 'C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe' -p $p.Id -c '!htrace -enable; qd' | Out-Null; "
                            "if (!$p.WaitForExit(120000)) { $p.Kill(); 'no end in 120 s' }"],
                 run(Dir, os:find_executable("powershell"),
                     ["-NoProfile", "-Command", lists:flatten(Command)],
@@ -107,7 +109,7 @@ output(Port, Acc) ->
             note("data ~p", [Data]),
             output(Port, <<Acc/binary, Data/binary>>);
         {Port, {exit_status, Status}} -> {Status, Acc}
-    after 12000 ->
+    after 20000 ->
         note("LATE ~p ~p ~p", [Port, erlang:port_info(Port), process_info(self(), messages)]),
         [note("a port: ~p ~p", [P, erlang:port_info(P)]) || P <- erlang:ports()],
         %% Another program: does its end wake the first port?

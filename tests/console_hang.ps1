@@ -18,7 +18,7 @@ for ($n = 1; $n -le $Count; $n++) {
     $t = Get-Date
     $p = Start-Process -PassThru -NoNewWindow -FilePath $exe -ArgumentList @("-noshell", "-pa", $dir, "-s", "console_check") -RedirectStandardOutput out.txt -RedirectStandardError err.txt
     $null = $p.Handle
-    if ($p.WaitForExit(45000)) {
+    if ($p.WaitForExit(60000)) {
         $ms = [int]((Get-Date) - $t).TotalMilliseconds
         if ($p.ExitCode -ne 0 -or $n % 10 -eq 1) { Write-Host "start ${n}: status $($p.ExitCode), $ms ms" }
         if ($p.ExitCode -ne 0) { Get-Content out.txt, err.txt | Select-Object -Last 40 }
@@ -39,6 +39,10 @@ for ($n = 1; $n -le $Count; $n++) {
         $null = $q.Handle
         if (-not $q.WaitForExit(20000)) { "pipes.exe: no end"; $q.Kill() }
         Get-Content pipes.txt
+        if ($c.Name -eq "beam.exe") {
+            $cmd = (Select-String -Path pipes.txt -Pattern "handle +0x([0-9a-f]+) client.*cosmo" | ForEach-Object { "!htrace 0x" + $_.Matches[0].Groups[1].Value }) -join "; "
+            & $cdb -p $c.ProcessId -c "$cmd; qd" | Select-Object -Last 2500
+        }
     }
     foreach ($c in $child) {
         Write-Host "== threads of $($c.ProcessId)"
@@ -47,7 +51,7 @@ for ($n = 1; $n -le $Count; $n++) {
     Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $t -and $_.Name -in "beam.exe", "powershell.exe", "make.exe", "cc.exe", "sh.exe" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     if (Test-Path $log) { Write-Host "== trace: $((Get-Item $log).Length) bytes"; Get-Content $log -Tail 700 }
-    if ($hangs -ge 2) { break }
+    if ($hangs -ge 1) { break }
 }
 Write-Host "result: $hangs hangs in $([Math]::Min($n, $Count)) starts"
 if ($hangs) { exit 1 }

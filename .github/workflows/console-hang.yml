@@ -14,7 +14,7 @@ jobs:
   repeat:
     name: Repeat on ${{ matrix.os }}, part ${{ matrix.part }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
