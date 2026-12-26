@@ -65,14 +65,33 @@ int main(int argc, char **argv) {
   char out[256] = {0};
   if (pipe2(p, O_CLOEXEC)) return 3;
   posix_spawn_file_actions_init(&fa);
-  posix_spawn_file_actions_adddup2(&fa, p[1], 1);
-  int err = posix_spawnp(&pid, strstr(how, "s") == how || !strcmp(how, "call") ? "powershell.exe" : "cmd.exe", &fa, 0,
-                         strstr(how, "s") == how || !strcmp(how, "call") ? ps : cm, environ);
+  /* file: the output is a file, and this program writes to it before and
+   * after the other one. */
+  int file = -1;
+  char name[1100];
+  if (!strncmp(how, "file", 4)) {
+    snprintf(name, sizeof name, "%s.%s", argv[2], how);
+    if ((file = open(name, O_RDWR | O_CREAT | O_TRUNC, 0644)) < 0 || write(file, "first\n", 6) != 6) return 5;
+    if (!strcmp(how, "filecall")) snprintf(cmd, sizeof cmd, "& '%s' last '%s'", self, log);
+    else snprintf(cmd, sizeof cmd, "%s last %s", self, log);
+    posix_spawn_file_actions_adddup2(&fa, file, 1);
+  } else {
+    posix_spawn_file_actions_adddup2(&fa, p[1], 1);
+  }
+  int err = posix_spawnp(&pid, !strcmp(how, "start") || !strcmp(how, "call") || !strcmp(how, "filecall") ? "powershell.exe" : "cmd.exe", &fa, 0,
+                         !strcmp(how, "start") || !strcmp(how, "call") || !strcmp(how, "filecall") ? ps : cm, environ);
   close(p[1]);
   if (err) return printf("posix_spawnp: %s\n", strerror(err)), 4;
   int n = 0; ssize_t r;
   while ((r = read(p[0], out + n, sizeof out - 1 - n)) > 0) n += r;
   waitpid(pid, &status, 0);
+  if (file >= 0) {
+    char text[200] = {0};
+    if (write(file, "third\n", 6) != 6 || pread(file, text, sizeof text - 1, 0) < 0) return 6;
+    for (char *c = text; *c; c++) if (*c == '\n' || *c == '\r') *c = ' ';
+    f = fopen(argv[2], "a");
+    fprintf(f, "  %s: the file has: %s\n", strcmp(text, "first written third ") ? "WRONG" : "right", text), fclose(f);
+  }
   f = fopen(argv[2], "a");
   fprintf(f, "  the first program got %d bytes from the pipe, status %#x\n", n, status), fclose(f);
   return 0;

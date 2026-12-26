@@ -25,7 +25,7 @@ jobs:
         run: |
           $exe = (Resolve-Path tests/con1/inherit_${{ matrix.version }}.exe).Path
           $log = Join-Path (Get-Location).Path "log.txt"
-          foreach ($how in "last", "start", "call", "cmd", "redirect") {
+          foreach ($how in "last", "start", "call", "cmd", "redirect", "filecmd", "filecall") {
             "== $how" | Add-Content $log
             $p = Start-Process -PassThru -NoNewWindow -FilePath $exe -ArgumentList $how, $log
             $null = $p.Handle
