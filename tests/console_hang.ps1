@@ -34,8 +34,12 @@ for ($n = 1; $n -le $Count; $n++) {
     }
     foreach ($f in Get-ChildItem $env:TEMP -Filter "console_notes.*") { Write-Host "== $($f.Name)"; Get-Content $f.FullName | ForEach-Object { if ($_.Length -gt 900) { $_.Substring(0, 900) } else { $_ } } }
     $child = Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "beam.exe" -and $_.ProcessId -ne $p.Id -and $_.CreationDate -ge $t }
-    $all = @(Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $t -and $_.Name -in "beam.exe", "conhost.exe", "powershell.exe" })
-    & tests\con1\pipes.exe @($all.ProcessId)
+    foreach ($c in @($child) + @(Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $t -and $_.Name -eq "conhost.exe" })) {
+        $q = Start-Process -PassThru -NoNewWindow -FilePath tests\con1\pipes.exe -ArgumentList $c.ProcessId -RedirectStandardOutput pipes.txt
+        $null = $q.Handle
+        if (-not $q.WaitForExit(20000)) { "pipes.exe: no end"; $q.Kill() }
+        Get-Content pipes.txt
+    }
     foreach ($c in $child) {
         Write-Host "== threads of $($c.ProcessId)"
         (Get-Process -Id $c.ProcessId).Threads | ForEach-Object { "{0} {1} {2} cpu {3}" -f $_.Id, $_.ThreadState, $_.WaitReason, $_.TotalProcessorTime.TotalMilliseconds }
@@ -43,7 +47,7 @@ for ($n = 1; $n -le $Count; $n++) {
     Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $t -and $_.Name -in "beam.exe", "powershell.exe", "make.exe", "cc.exe", "sh.exe" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     if (Test-Path $log) { Write-Host "== trace: $((Get-Item $log).Length) bytes"; Get-Content $log -Tail 700 }
-    if ($hangs -ge 3) { break }
+    if ($hangs -ge 2) { break }
 }
 Write-Host "result: $hangs hangs in $([Math]::Min($n, $Count)) starts"
 if ($hangs) { exit 1 }
