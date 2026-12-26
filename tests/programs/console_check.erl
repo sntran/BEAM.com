@@ -93,16 +93,41 @@ windows([$/, Drive, $/ | Path]) ->
     [Drive, $:, $\\ | [case C of $/ -> $\\; _ -> C end || C <- Path]].
 
 run(Dir, Program, Args, Env) ->
+    note("start ~s ~p", [Program, Args]),
     Port = open_port({spawn_executable, Program},
                      [{args, Args}, {cd, Dir}, {env, Env}, exit_status, stderr_to_stdout, binary]),
-    output(Port, <<>>).
+    note("port ~p ~p", [Port, erlang:port_info(Port)]),
+    R = output(Port, <<>>),
+    note("result ~p", [R]),
+    R.
 
 output(Port, Acc) ->
     receive
-        {Port, {data, Data}} -> output(Port, <<Acc/binary, Data/binary>>);
+        {Port, {data, Data}} ->
+            note("data ~p", [Data]),
+            output(Port, <<Acc/binary, Data/binary>>);
         {Port, {exit_status, Status}} -> {Status, Acc}
-    after 150000 -> {timeout, Acc}
+    after 12000 ->
+        note("LATE ~p ~p ~p", [Port, erlang:port_info(Port), process_info(self(), messages)]),
+        [note("a port: ~p ~p", [P, erlang:port_info(P)]) || P <- erlang:ports()],
+        %% Another program: does its end wake the first port?
+        P2 = open_port({spawn_executable, os:find_executable("whoami")}, [exit_status, stderr_to_stdout, binary]),
+        receive {P2, {exit_status, S2}} -> note("other program: status ~p", [S2])
+        after 5000 -> note("other program: LATE ~p", [erlang:port_info(P2)])
+        end,
+        receive
+            {Port, {exit_status, S1}} -> note("now the first port: ~p", [S1]), {S1, Acc}
+        after 3000 ->
+            note("the first port stays late ~p ~p", [erlang:port_info(Port), process_info(self(), messages)]),
+            timer:sleep(infinity)
+        end
     end.
+
+note(F, A) ->
+    {_, _, U} = os:timestamp(),
+    {_, {H, M, S}} = calendar:local_time(),
+    file:write_file(filename:join(tmp(), "console_notes." ++ os:getpid()),
+                    io_lib:format("~2..0b:~2..0b:~2..0b.~6..0b " ++ F ++ "~n", [H, M, S, U | A]), [append]).
 
 tmp() ->
     case [D || V <- ["TMPDIR", "TEMP"], D <- [os:getenv(V)], D =/= false, D =/= ""] of

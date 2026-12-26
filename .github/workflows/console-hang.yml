@@ -1,38 +1,32 @@
 name: Console hang
 
-# The pattern of the hang in a small C program: the first process of a
-# console starts programs that call execve().
+# Repeats tests/programs/console_check.erl on Windows until it hangs, and
+# shows the processes, the files of the check and the stacks.
 on:
   push:
     branches: ["debug/console-hang"]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  small:
-    name: ${{ matrix.console }} console, ${{ matrix.threads }} threads
-    runs-on: windows-2025
-    timeout-minutes: 15
+  repeat:
+    name: Repeat on ${{ matrix.os }}, part ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        console: [new, same]
-        threads: [0, 1, 4]
+        os: [windows-2025]
+        part: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: beam.com
+          path: bin
+          run-id: "51880256204"
+          github-token: ${{ github.token }}
       - shell: pwsh
-        run: |
-          $exe = (Resolve-Path tests/con1/con_first.exe).Path
-          $log = Join-Path (Get-Location).Path "log.txt"
-          $a = @("first", "600", $log, "${{ matrix.threads }}")
-          if ("${{ matrix.console }}" -eq "new") {
-            $p = Start-Process -PassThru -WindowStyle Hidden -FilePath $exe -ArgumentList $a
-          } else {
-            $p = Start-Process -PassThru -NoNewWindow -FilePath $exe -ArgumentList $a
-          }
-          $null = $p.Handle
-          if (!$p.WaitForExit(400000)) { "no end in 400 s"; $p.Kill() }
-          Get-Content $log | Select-Object -Last 60
-          "status $($p.ExitCode)"
-          exit $p.ExitCode
+        run: ./tests/console_hang.ps1 50
