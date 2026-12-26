@@ -247,6 +247,13 @@ function CheckOnce($Name, $Pattern, [string[]]$Arguments, [int]$Expect) {
         }
         if ($ok) { Write-Host "PASS: $Name" }
     }
+    # A failed check shows the lines that the log does not have yet: the
+    # cause can be there, for example a warning of the compiler.
+    if ($script:pending.Count -gt 0 -and $all.Count -gt 200) {
+        Write-Host "The lines 41 to $($all.Count - 40) of $Name (the last 2000 of them):"
+        Write-Host (($all | Select-Object -Skip 40 | Select-Object -SkipLast 40 | Select-Object -Last 2000) -join "`n")
+        Write-Host "The end of the lines of $Name."
+    }
 }
 
 $patterns = @{

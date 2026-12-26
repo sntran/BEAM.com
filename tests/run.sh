@@ -199,6 +199,13 @@ check_once() {
         fi
         [ $ok -eq 1 ] && echo "PASS: $name"
     fi
+    # A failed check shows the lines that the log does not have yet: the
+    # cause can be there, for example a warning of the compiler.
+    if [ "$bad" = 1 ] && [ "$lines" -gt 200 ]; then
+        echo "The lines 41 to $((lines - 40)) of $name (the last 2000 of them):"
+        sed -n "41,$((lines - 40))p" "$tmp" | tail -n 2000
+        echo "The end of the lines of $name."
+    fi
 }
 
 # check NAME PATTERN ARGS...: run the program NAME of DIR with ARGS, and
