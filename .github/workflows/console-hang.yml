@@ -1,0 +1,35 @@
+name: Console hang
+
+# Repeats tests/programs/console_check.erl on Windows until it hangs, and
+# shows the processes, the files of the check and the stacks.
+on:
+  push:
+    branches: ["debug/console-hang"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  repeat:
+    name: Repeat on ${{ matrix.os }}, part ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025]
+        part: [1, 2, 3, 4, 5, 6]
+        include:
+          - {os: windows-11-arm, part: 1}
+          - {os: windows-11-arm, part: 2}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: beam.com
+          path: bin
+          run-id: "51880256204"
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: ./tests/console_hang.ps1 40
