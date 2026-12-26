@@ -23,13 +23,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - shell: pwsh
         run: |
-          $exe = (Resolve-Path tests/con1/inherit_${{ matrix.version }}.exe).Path
-          $log = Join-Path (Get-Location).Path "log.txt"
-          foreach ($how in "last", "start", "call", "cmd", "redirect", "filecmd", "filecall") {
-            "== $how" | Add-Content $log
-            $p = Start-Process -PassThru -NoNewWindow -FilePath $exe -ArgumentList $how, $log
-            $null = $p.Handle
-            if (!$p.WaitForExit(60000)) { "no end" | Add-Content $log; $p.Kill() }
-          }
-          Get-Content $log
-          "file of the redirect: $(Get-Content "$log.out" -ErrorAction SilentlyContinue)"
+          cd tests/con1
+          & ./fixes_${{ matrix.version }}.com 2>&1 | Tee-Object out.txt | Select-String "C10|exec|check" | ForEach-Object { $_.Line }
+          "status $LASTEXITCODE"
+          Get-Content out.txt | Select-String "the write is|the file has|the output is" | ForEach-Object { $_.Line }
+          exit 0
