@@ -47,7 +47,8 @@ permissions:
 
 env:
   OTP_VERSION: "29.2"
-  COSMOCC_VERSION: "5.1.0-patched.2"
+  COSMOCC_VERSION: "5.1.0-patched.dev-c20a7b5"
+  GH_TOKEN: ${{ github.token }}
   OPENSSL_VERSION: "4.0.4"
   EMSDK_VERSION: "6.0.10"
 
@@ -1008,6 +1009,28 @@ jobs:
           # the step "The ports to bindings on Workers and Deno".
           node tests/page/app-site.mjs runtime "$RUNNER_TEMP/ports_check.com" "$RUNNER_TEMP/site-ports" tests/host/ports/env.js
           node tests/page/check.mjs "$RUNNER_TEMP/site-ports" --cdn runtime --ports
+
+  console-repeat:
+    name: Repeat the console check on ${{ matrix.os }}, part ${{ matrix.part }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025]
+        part: [1, 2, 3, 4, 5, 6]
+        include:
+          - {os: windows-11-arm, part: 1}
+          - {os: windows-11-arm, part: 2}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: beam.com
+          path: bin
+      - shell: pwsh
+        run: ./tests/console_hang.ps1 60
 
   test:
     name: Run on ${{ matrix.name }}

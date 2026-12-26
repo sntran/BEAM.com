@@ -53,6 +53,8 @@ permissions:
 
 # No env of versions here: the step "The versions of the commit" takes them
 # from the commit of the build.
+env:
+  GH_TOKEN: ${{ github.token }}
 
 jobs:
   parts:

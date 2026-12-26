@@ -147,14 +147,14 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OTP_VERSION=${OTP_VERSION:-29.2}
-COSMOCC_VERSION=${COSMOCC_VERSION:-5.1.0-patched.2}
+COSMOCC_VERSION=${COSMOCC_VERSION:-5.1.0-patched.dev-c20a7b5}
 OPENSSL_VERSION=${OPENSSL_VERSION:-4.0.4}
 EMSDK_VERSION=${EMSDK_VERSION:-6.0.10}
 # The pins of the sources of the default versions: the commit of each
 # git tag (a tag can move), and the SHA-256 of each download (a release
 # asset can change). For another version, give its pin too.
 OTP_COMMIT=${OTP_COMMIT:-4a11817e5a5d17296c59884a4639e6e81ea56da3}
-COSMOCC_SHA256=${COSMOCC_SHA256:-1fc7755d62a12695eb7a9ceea0d446ed6adf8e5c910e589dab1ec45c4728baa4}
+COSMOCC_SHA256=${COSMOCC_SHA256:-59a8525eefc5291a45a1cb6c6bcbc2fc9299520f80187e8cd3030aa823db95de}
 COSMOCC_URL=${COSMOCC_URL:-https://github.com/sntran/cosmopolitan/releases/download/$COSMOCC_VERSION/cosmocc-$COSMOCC_VERSION.zip}
 OPENSSL_COMMIT=${OPENSSL_COMMIT:-17b1bb350226597ba99c8670164dc63576f0d715}
 EMSDK_COMMIT=${EMSDK_COMMIT:-a2b92777574c2feda07994cd4f1079a3dfc151f8}
@@ -451,7 +451,12 @@ step_toolchain() {
     fi
     log "Downloading cosmocc $COSMOCC_VERSION"
     mkdir -p "$COSMOCC"
-    curl -fsSL --retry 3 --retry-all-errors -o "$BUILD/cosmocc.zip" "$COSMOCC_URL"
+    # Only for this test branch: the cosmocc of a CI run of the fork.
+    curl -fsSL --retry 3 --retry-all-errors -H "Authorization: Bearer $GH_TOKEN" \
+        -o "$BUILD/cosmocc-artifact.zip" \
+        https://api.github.com/repos/sntran/cosmopolitan/actions/artifacts/17892645423/zip
+    unzip -p "$BUILD/cosmocc-artifact.zip" 'cosmocc-*.zip' > "$BUILD/cosmocc.zip"
+    rm -f "$BUILD/cosmocc-artifact.zip"
     check_sha256 "$BUILD/cosmocc.zip" "$COSMOCC_SHA256" "cosmocc-$COSMOCC_VERSION.zip"
     (cd "$COSMOCC" && unzip -q "$BUILD/cosmocc.zip")
     rm -f "$BUILD/cosmocc.zip"
