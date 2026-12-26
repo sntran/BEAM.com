@@ -28,6 +28,10 @@ notes of its release.
 - On Windows, a pipe to a port program holds 64 KiB. Before, it held 4 KiB.
 - On Windows, a program can write a hidden file again. Before, it got
   `{error, eacces}`.
+- On Windows, a program that `cmd.exe` or PowerShell starts keeps its input
+  and output, also when `beam.com` started that shell. Before,
+  `cmd /c "beam.com ... > file"` wrote an empty file, and the build of a C NIF
+  could wait with no end.
 - `beam.com DIR` builds again after a failed download of a precompiled
   NIF of `elixir_make` (for example adbc). Before, the build with no NIF
   stayed in the cache, and each next run failed until a file of the

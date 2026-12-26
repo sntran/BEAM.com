@@ -47,7 +47,7 @@ permissions:
 
 env:
   OTP_VERSION: "29.2"
-  COSMOCC_VERSION: "5.1.0-patched.2"
+  COSMOCC_VERSION: "5.1.0-patched.3"
   OPENSSL_VERSION: "4.0.4"
   EMSDK_VERSION: "6.0.10"
 

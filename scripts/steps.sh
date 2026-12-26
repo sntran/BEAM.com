@@ -27,7 +27,7 @@
 #
 # Environment:
 #   OTP_VERSION      OTP git tag without "OTP-" (default 29.2)
-#   COSMOCC_VERSION  cosmocc release to download (default 5.1.0-patched.2:
+#   COSMOCC_VERSION  cosmocc release to download (default 5.1.0-patched.3:
 #                    the cosmocc of github.com/sntran/cosmopolitan, with
 #                    the changes of its PATCHES.md). For another release,
 #                    give COSMOCC_URL and COSMOCC_SHA256 too
@@ -147,14 +147,14 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OTP_VERSION=${OTP_VERSION:-29.2}
-COSMOCC_VERSION=${COSMOCC_VERSION:-5.1.0-patched.2}
+COSMOCC_VERSION=${COSMOCC_VERSION:-5.1.0-patched.3}
 OPENSSL_VERSION=${OPENSSL_VERSION:-4.0.4}
 EMSDK_VERSION=${EMSDK_VERSION:-6.0.10}
 # The pins of the sources of the default versions: the commit of each
 # git tag (a tag can move), and the SHA-256 of each download (a release
 # asset can change). For another version, give its pin too.
 OTP_COMMIT=${OTP_COMMIT:-4a11817e5a5d17296c59884a4639e6e81ea56da3}
-COSMOCC_SHA256=${COSMOCC_SHA256:-1fc7755d62a12695eb7a9ceea0d446ed6adf8e5c910e589dab1ec45c4728baa4}
+COSMOCC_SHA256=${COSMOCC_SHA256:-2f14724533d9039cb9dd4b518098fe4df8bf9f9d706a78af2cc182f2afe1c986}
 COSMOCC_URL=${COSMOCC_URL:-https://github.com/sntran/cosmopolitan/releases/download/$COSMOCC_VERSION/cosmocc-$COSMOCC_VERSION.zip}
 OPENSSL_COMMIT=${OPENSSL_COMMIT:-17b1bb350226597ba99c8670164dc63576f0d715}
 EMSDK_COMMIT=${EMSDK_COMMIT:-a2b92777574c2feda07994cd4f1079a3dfc151f8}

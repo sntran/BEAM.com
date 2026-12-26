@@ -25,7 +25,7 @@ An item that is not a problem now says so in a line
 **Status: obsolete** (the part that needed it is not in BEAM.com now) or
 **Status: fixed upstream**.
 
-BEAM.com uses cosmocc 5.1.0-patched.2 of
+BEAM.com uses cosmocc 5.1.0-patched.3 of
 [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
 official cosmocc 5.1.0 with one commit for each fix of its
 [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md).
@@ -3456,8 +3456,7 @@ stops its wait.
 ### C106. Windows: fork() fails with EAGAIN when a process has many maps
 
 **Status:** 5.1.0 and the master branch of 2026-12-24
-(`libc/intrin/maps.c`). A fix is in the branch `fix/fork-tables` of the fork,
-for a release after 5.1.0-patched.2.
+(`libc/intrin/maps.c`). Fixed in the release 5.1.0-patched.3 of the fork.
 
 **Cause.** The libc keeps a list of the memory maps in tables of 64 KiB. The
 first table is in the program. For the next ones, Windows selects a low
@@ -3473,8 +3472,7 @@ with `posix_spawn()`, which does not copy the memory.
 ### C107. Windows: a program that another shell starts loses its output
 
 **Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-24
-(`libc/intrin/fds.c`). A fix is in the branch `fix/inherited-fds` of the fork,
-for a release after 5.1.0-patched.2.
+(`libc/intrin/fds.c`). Fixed in the release 5.1.0-patched.3 of the fork.
 
 **Cause.** A program of Cosmopolitan gives its child a list of the open
 handles in the variable `_COSMO_FDS_V2`. A program of Cosmopolitan removes the
@@ -3493,7 +3491,7 @@ PowerShell, then `beam.com` again:
   pipe, and the libc made a copy of it for `kprintf()`. The reader of the pipe
   then waited with no end.
 
-**Workaround in BEAM.com.** None.
+**Workaround in BEAM.com.** None since that release.
 
 **Fix in the fork.** The libc uses a handle of the list only when the process
 inherited it. For the input and the outputs, the handle must also be the same
@@ -3503,8 +3501,7 @@ programs that write to one file continue to use the same position.
 ### C108. Windows: execve() loses the output with many open files
 
 **Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-24
-(`libc/proc/describefds.c`). A fix is in the branch `fix/inherited-fds` of the
-fork, for a release after 5.1.0-patched.2.
+(`libc/proc/describefds.c`). Fixed in the release 5.1.0-patched.3 of the fork.
 
 **Cause.** `execve()` makes a copy of each open handle in the parent process,
 and puts the number of the copy in place of the number in this process. It
