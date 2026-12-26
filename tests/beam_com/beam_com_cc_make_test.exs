@@ -458,7 +458,8 @@ defmodule BeamComCcMakeTest do
       make = Path.join(ctx.tmp_dir, "make.exe")
       File.ln_s!(to_string(:beam_com_build.executable()), make)
       env = [{"BEAM_COM_CC_ARCH", "x86_64"}, {"PATH", "/nowhere"}]
-      assert {"GNU Make " <> _, 0} = System.cmd(make, ["--version"], env: env)
+      assert {version, 0} = System.cmd(make, ["--version"], env: env)
+      assert version =~ "GNU Make 4."
     end
   end
 

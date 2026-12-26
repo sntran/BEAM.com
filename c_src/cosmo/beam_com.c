@@ -39,9 +39,15 @@
 #include <sys/stat.h>
 #include <spawn.h>
 #include <sys/wait.h>
-#include "libc/intrin/fds.h"                 /* struct Fds, kFdZip */
+#include <stdbool.h>                         /* for libc/intrin/fds.h */
+#include "libc/intrin/fds.h"                 /* struct Fds, kFdEmpty */
+#include "libc/sysv/pib.h"                   /* __get_pib() */
 #include "libc/dce.h"                        /* IsXnuSilicon() */
 #include "libc/dlopen/dlfcn.h"               /* cosmo_dlopen(), cosmo_dltramp() */
+#include "libc/sysv/errno.h"                 /* __errno_xnu2linux() */
+#if defined(__x86_64__) || defined(__aarch64__) /* UPSTREAM.md C23 */
+#include "libc/thread/tls.h"                 /* TIB_FLAG_VFORKED */
+#endif
 #include "ape/ape.h"                            /* APE_VERSION_STR */
 #include "libc/calls/pledge.h"                  /* __pledge_mode */
 #include "libc/calls/landlock.h"                /* landlock_create_ruleset() */
@@ -49,8 +55,11 @@
 /* Cosmopolitan internals used for the Windows setup (see below). */
 #include "libc/calls/sysdir.internal.h"     /* GetHostsTxtPath() */
 #include "libc/nt/dll.h"                    /* LoadLibrary(), GetProcAddress() */
-#include "libc/nt/ntdll.h"                  /* NtSetTimerResolution() */
+#include "libc/nt/enum/creationdisposition.h" /* kNtCreateAlways */
+#include "libc/nt/enum/fileflagandattributes.h" /* kNtFileAttributeHidden */
+#include "libc/nt/files.h"                  /* GetFileAttributes() */
 #include "libc/nt/runtime.h"                /* ExitProcess() */
+#include "libc/nt/systeminfo.h"             /* GetTempPath() */
 #include "libc/runtime/runtime.h"           /* __get_tmpdir() */
 #include <pthread.h>                        /* pthread_attr_t */
 #include "net/http/escape.h"                /* EncodeBase64() */
@@ -59,6 +68,18 @@
 /* erts_cosmo.h is included by the compiler (-include). */
 #include "erl_version.h"                    /* ERLANG_VERSION */
 
+
+/*
+ * The calling convention of a function of Windows that GetProcAddress()
+ * gives: the Microsoft x64 convention in the x86_64 half. In the aarch64
+ * half (Windows on ARM64), Windows has the standard convention of the
+ * CPU.
+ */
+#ifdef __x86_64__
+#define BEAM_COM_NT_ABI __attribute__((__ms_abi__))
+#else
+#define BEAM_COM_NT_ABI
+#endif
 
 #define BEAM_COM_ROOT "/zip"
 #define BEAM_COM_BINDIR "/zip/bin"
@@ -127,38 +148,18 @@ int __wrap___sys_execve(const char *path, char *const argv[], char *const envp[]
     return rc;
 }
 
-/* close() with the lock of the file descriptor table (UPSTREAM.md C25
- * and C26). The emulator is linked with -Wl,--wrap=close (build.sh), so
- * each call of close() comes here.
+/* close(). The emulator is linked with -Wl,--wrap=close (build.sh), so
+ * each call of close() comes here. A pipe and a socket of Windows need
+ * work before their close.
  *
- * C25: Cosmopolitan's close() of a kernel descriptor calls the close
- * system call, and then clears the entry of the descriptor in its table,
- * without the lock. In that gap, another thread can open a /zip file, get
- * the same number from the kernel (zipos reserves it with dup()), and
- * write its entry, which close() then clears. The lock prevents it: the
- * /zip open takes it too. The lock is recursive.
- *
- * C26: the close() of a /zip descriptor calls the close system call, and
- * only then frees the zipos handle and clears the entry. In that gap,
- * another thread can open a real file (which does not take the lock) and
- * get the same number from the kernel; its fstat() or read() then sees
- * the old /zip entry, and uses the freed handle (SIGSEGV in
- * __zipos_fstat). Here the entry is cleared first, then the kernel
- * descriptor is closed, then the handle is freed. Only in the process
- * itself: in a child of vfork(), which shares the memory, Cosmopolitan
- * only closes the kernel descriptor (the real close() does that).
- * Windows has no kernel descriptor for /zip files. */
-struct ZiposHandle;
+ * posix_spawn() also comes here: since 5.1.0, it runs its file actions in
+ * a child of vfork(). On Windows, this child is a part of this process,
+ * with a table of its own that has the handles of the parent. Its close()
+ * only clears an entry of that table. So the code for a pipe and a socket
+ * of the parent must not run for it. A descriptor that is not open is no
+ * error there: spawn_nt_files() closes each number. */
 int __real_close(int fd);
-/* From libc/calls/state.internal.h, which cannot be included here: it
- * includes libc/thread/tls.h, which stops with #error in the dependency
- * pass of cosmocc, where no CPU is defined (UPSTREAM.md C23). */
-void __fds_lock(void);
-void __fds_unlock(void);
-extern struct Fds g_fds;
-void __releasefd(int fd);
-void __zipos_drop(struct ZiposHandle *h);
-int sys_close(int fd);
+#define g_fds (__get_pib()->fds) /* the table of the descriptors */
 
 /* beam_com_pipe.c: at the close of a pipe, a byte that waits in it
  * stays until the reader takes it. Weak: not each program of this file
@@ -166,35 +167,21 @@ int sys_close(int fd);
 void beam_com_pipe_forget(int fd) __attribute__((__weak__));
 void beam_com_sock_close(int fd) __attribute__((__weak__));
 
-static int close_pid;
-
-__attribute__((__constructor__)) static void close_init(void)
-{
-    close_pid = getpid();
-}
-
 int __wrap_close(int fd)
 {
-    struct ZiposHandle *h;
-    int rc;
-
-    /* Before the lock: it can call getsockopt() and setsockopt(). */
+#ifdef TIB_FLAG_VFORKED
+    if (__tls_enabled && (__get_tls()->tib_flags & TIB_FLAG_VFORKED)) {
+        if (IsWindows() && fd >= 0 &&
+            ((size_t)fd >= g_fds.n || g_fds.p[fd].kind == kFdEmpty || g_fds.p[fd].kind == kFdReserved))
+            return 0;
+        return __real_close(fd);
+    }
+#endif
     if (beam_com_sock_close)
         beam_com_sock_close(fd);
-    __fds_lock();
     if (beam_com_pipe_forget)
         beam_com_pipe_forget(fd);
-    if (fd >= 0 && (size_t)fd < g_fds.n && g_fds.p[fd].kind == kFdZip &&
-        !beam_com_is_windows() && getpid() == close_pid) {
-        h = (struct ZiposHandle *)(intptr_t)g_fds.p[fd].handle;
-        __releasefd(fd);
-        rc = sys_close(fd);
-        __zipos_drop(h);
-    } else {
-        rc = __real_close(fd);
-    }
-    __fds_unlock();
-    return rc;
+    return __real_close(fd);
 }
 
 /* mkdir() of a directory that exists (UPSTREAM.md C27). The emulator is
@@ -222,6 +209,142 @@ int __wrap_mkdir(const char *path, mode_t mode)
     if (rc == -1 && e == EACCES && beam_com_is_windows())
         errno = stat(path, &st) == 0 ? EEXIST : e;
     return rc;
+}
+
+/* The names of new files and directories (UPSTREAM.md C89). Since 5.1.0,
+ * mkdir(), rename(), mknod() and open() with O_CREAT refuse a name (EILSEQ)
+ * that has a newline, a tab or bytes that are not UTF-8, or that ends with
+ * a dot or a space. The emulator is linked with
+ * -Wl,--wrap=__is_evil_path (NAME_WRAPS of steps.sh). As in a native BEAM,
+ * the kernel of a Unix system decides. On Windows, "foo." would make the
+ * file "foo", so the check stays. */
+bool __real___is_evil_path(const char *path);
+bool __wrap___is_evil_path(const char *path);
+
+bool __wrap___is_evil_path(const char *path)
+{
+    return beam_com_is_windows() && __real___is_evil_path(path);
+}
+
+/* /tmp on Windows (UPSTREAM.md C90). Before 5.1.0, Cosmopolitan took /tmp
+ * for the temporary directory of the user. Now it is \tmp of the system
+ * drive, which most computers do not have. Code for Unix writes to /tmp
+ * when no variable names another directory: a project, the std of Rust,
+ * SQLite, and the NIF libraries of Linux. The emulator is linked with
+ * -Wl,--wrap for the two functions that make a path of Windows (PATH_WRAPS
+ * of steps.sh). */
+int __real___mkntpath(const char *path, char16_t *out);
+int __real___mkntpathat(int dir, const char *path, char16_t *out);
+int __wrap___mkntpath(const char *path, char16_t *out);
+int __wrap___mkntpathat(int dir, const char *path, char16_t *out);
+
+/* PATH, or for a path in /tmp the same path in the directory of
+ * GetTempPath(), in the SIZE bytes of BUF. */
+static const char *windows_tmp(const char *path, char *buf, size_t size)
+{
+    char16_t dir[PATH_MAX];
+    const char *rest = path + 4;
+    size_t n;
+
+    if (strncmp(path, "/tmp", 4) != 0 || (*rest && *rest != '/') ||
+        !(n = GetTempPath(PATH_MAX, dir)) || n >= PATH_MAX)
+        return path;
+    while (*rest == '/')
+        rest++;
+    /* The result of GetTempPath() ends with a backslash. */
+    n = tprecode16to8(buf, size, dir).ax;
+    if (n + strlen(rest) >= size)
+        return path;
+    strcpy(buf + n, rest);
+    return buf;
+}
+
+int __wrap___mkntpath(const char *path, char16_t *out)
+{
+    char buf[PATH_MAX * 4];
+
+    return __real___mkntpath(windows_tmp(path, buf, sizeof(buf)), out);
+}
+
+int __wrap___mkntpathat(int dir, const char *path, char16_t *out)
+{
+    char buf[PATH_MAX * 4];
+
+    return __real___mkntpathat(dir, windows_tmp(path, buf, sizeof(buf)), out);
+}
+
+/* The drive in a path of Windows (UPSTREAM.md C97). Since 5.1.0, a path on
+ * the system drive has no drive: getcwd() gives /Users/me, not /C/Users/me.
+ * The libc writes a path as C:\Users\me in the arguments and the variables
+ * of a program only when it starts with a drive. So a program of Windows,
+ * for example the tailwind of a Phoenix project, got /Users/me/deps in
+ * NODE_PATH. This gives each path its drive again (PATH_WRAPS). It also
+ * runs before the start of the runtime, so it uses no thread-local data
+ * except errno. */
+int __real___mkunixpath(const char16_t *path, char *out);
+int __wrap___mkunixpath(const char16_t *path, char *out);
+
+static int nt_slash(char16_t c)
+{
+    return c == '\\' || c == '/';
+}
+
+/* The drive of a path with a drive and a slash, or 0. */
+static char nt_drive(const char16_t *path)
+{
+    /* \\?\C:\dir, \\.\C:\dir and \??\C:\dir */
+    if (nt_slash(path[0]) && (nt_slash(path[1]) || path[1] == '?') &&
+        (path[2] == '?' || path[2] == '.') && nt_slash(path[3]))
+        path += 4;
+    if ((path[0] | 32) < 'a' || (path[0] | 32) > 'z' || path[1] != ':' || !nt_slash(path[2]))
+        return 0;
+    return path[0];
+}
+
+int __wrap___mkunixpath(const char16_t *path, char *out)
+{
+    /* Before the call: GetProgramExecutableName() gives one buffer for both
+     * paths. */
+    char drive = nt_drive(path);
+    int n = __real___mkunixpath(path, out);
+
+    if (n < 0 || !drive)
+        return n;
+    if (out[0] == '/' && (out[1] | 32) == (drive | 32) && (out[2] == '/' || !out[2]))
+        return n;
+    if (n + 2 >= PATH_MAX) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memmove(out + 2, out, n + 1);
+    out[0] = '/';
+    out[1] = drive;
+    return n + 2;
+}
+
+/* The Hidden attribute of a file on Windows (UPSTREAM.md C100). Since
+ * 5.1.0, a new file with a dot at the start of its name is hidden: the
+ * Explorer does not show .gitignore or .formatter.exs of a new project. A
+ * native BEAM makes no file hidden, and this does the same. A hidden file
+ * stays hidden when a program writes over it: without the attribute,
+ * Windows refuses the write (FILE_WRAPS). */
+int64_t __real_CreateFile(const char16_t *path, uint32_t access, uint32_t share,
+                          const struct NtSecurityAttributes *security, int disposition,
+                          uint32_t attributes, int64_t from);
+int64_t __wrap_CreateFile(const char16_t *path, uint32_t access, uint32_t share,
+                          const struct NtSecurityAttributes *security, int disposition,
+                          uint32_t attributes, int64_t from);
+
+int64_t __wrap_CreateFile(const char16_t *path, uint32_t access, uint32_t share,
+                          const struct NtSecurityAttributes *security, int disposition,
+                          uint32_t attributes, int64_t from)
+{
+    uint32_t old;
+
+    attributes &= ~kNtFileAttributeHidden;
+    if (disposition == kNtCreateAlways && (old = GetFileAttributes(path)) != -1u)
+        attributes |= old & (kNtFileAttributeHidden | kNtFileAttributeSystem);
+    return __real_CreateFile(path, access, share, security, disposition, attributes, from);
 }
 
 /* readdir() of a directory with large offsets (UPSTREAM.md C80). The
@@ -290,10 +413,6 @@ int __wrap_chown(const char *path, uid_t owner, gid_t group)
     return -1;
 }
 
-/* memchr() and strncpy() that read no byte past their buffer, and the
- * command line of a process of Windows (UPSTREAM.md C33, C34 and C86).
- * tests/cosmo/libc_edges.c tests the same file. */
-#include "beam_com_libc.h"
 #include "beam_com_net.h"
 #include "beam_com_seatbelt.h"
 #include "beam_com_nif.h"
@@ -857,18 +976,6 @@ static void net_start(int helper, int hosts)
     if (hosts && (step = beam_com_net_start()))
         sandbox_error(helper, "--allow-net:", step);
 }
-
-/*
- * The calling convention of a function of Windows that GetProcAddress()
- * gives: the Microsoft x64 convention in the x86_64 half. In the aarch64
- * half (Windows on ARM64), Windows has the standard convention of the
- * CPU.
- */
-#ifdef __x86_64__
-#define BEAM_COM_NT_ABI __attribute__((__ms_abi__))
-#else
-#define BEAM_COM_NT_ABI
-#endif
 
 /*
  * No new process on Windows (no permission run): a job object with
@@ -2387,34 +2494,6 @@ static int cert_file_setup(const struct arglist *init, struct arglist *out)
 }
 
 /*
- * The timer resolution of Windows (C67 of docs/UPSTREAM.md). Windows ends
- * a wait at a tick of the system timer, about 15.6 ms by default. ERTS
- * waits in select(), in futexes and in condition variables, so
- * timer:sleep(1) took about 15 ms. The VM asks for 1 ms for its process
- * at the start (windows_timer_setup()). The libc asks for its finest step
- * in clock_nanosleep(), and at the end of the sleep it releases the
- * request of the process, also the request of the VM. Thus after the
- * request of the VM, the wrap of NtSetTimerResolution() (TIMER_WRAPS of
- * scripts/steps.sh) ignores the calls of the libc. The main thread sets
- * timer_held before ERTS starts other threads.
- */
-NtStatus __real_NtSetTimerResolution(uint32_t want, bool32 set, uint32_t *now);
-NtStatus __wrap_NtSetTimerResolution(uint32_t want, bool32 set, uint32_t *now);
-
-static int timer_held;
-
-NtStatus __wrap_NtSetTimerResolution(uint32_t want, bool32 set, uint32_t *now)
-{
-    uint32_t coarse, fine;
-
-    if (!timer_held)
-        return __real_NtSetTimerResolution(want, set, now);
-    if (now)
-        NtQueryTimerResolution(&coarse, &fine, now);
-    return 0;
-}
-
-/*
  * The FPU of a thread on Windows (C85 of docs/UPSTREAM.md). Windows starts
  * each thread with a precision of 53 bits for the x87 registers. The code
  * of a NIF and the libc need 64 bits for a long double: truncl(-2.5L) was
@@ -2464,20 +2543,6 @@ int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(
     return __real_pthread_create(thread, attr, run, arg);
 }
 
-static void windows_timer_setup(void)
-{
-    uint32_t coarse, fine, now;
-
-    /* The units are 100 ns. "coarse" is the default step of the system,
-     * and "fine" is its finest step. */
-    if (NtQueryTimerResolution(&coarse, &fine, &now) < 0)
-        return;
-    if (fine < 10000)
-        fine = 10000;
-    if (__real_NtSetTimerResolution(fine, 1, &now) >= 0)
-        timer_held = 1;
-}
-
 /*
  * The arguments go to *out, which comes before the arguments of the user
  * (after "-extra", every argument is a plain argument). *init holds the
@@ -2487,8 +2552,6 @@ static void windows_timer_setup(void)
 static void windows_setup(const struct arglist *init, struct arglist *out)
 {
     char *path;
-
-    windows_timer_setup();
 
     if (!getenv("ERL_INETRC")) {
         path = windows_write_inetrc();
@@ -2537,7 +2600,7 @@ int beam_com_exec_helper(const char *path, char *const argv[],
  * program with posix_spawn(). That function gives the child the
  * descriptors that the file actions name, and each descriptor with no
  * O_CLOEXEC. The sockets and the files of the emulator have no O_CLOEXEC,
- * so a file action closes each descriptor from 3 (see spawn_nt_closes()):
+ * so a file action closes each descriptor from 3 (see spawn_nt_files()):
  * the child gets only 0, 1 and 2 of the emulator and the named ends.
  *
  * cmd: the program (argv != NULL), or the command for "sh -c" (argv ==
@@ -2591,24 +2654,71 @@ static int spawn_nt_script(const char *path)
     return kind;
 }
 
-/*
- * A close action for each descriptor of this process from 3. Before the
- * dup2 actions, so that the ends of the pipes at 3 and 4 stay. The caller
- * holds the lock of the descriptor table until posix_spawn() returns.
- * Each new descriptor takes its slot with this lock (__reservefd()), so no
- * descriptor can come between this list and the copy of the table in
- * posix_spawn(). A reserved slot gets a close action too, because the
- * thread that reserved it fills it in with no lock.
- */
-static int spawn_nt_closes(posix_spawn_file_actions_t *fa)
-{
-    size_t fd;
-    int err = 0;
+/* The numbers above the last descriptor that a child closes too: another
+ * thread can open some before posix_spawn() copies the table. */
+#define SPAWN_NT_MORE 64
 
-    for (fd = 3; fd < g_fds.n && !err; fd++)
-        if (g_fds.p[fd].kind != kFdEmpty)
-            err = posix_spawn_file_actions_addclose(fa, (int)fd);
+/*
+ * The file actions for the descriptors: IN_FD at the fd FIRST of the
+ * child, OUT_FD at FIRST + 1, ERR_FD at 2 (-1: none), and no other
+ * descriptor from 3. posix_spawn() runs the actions in order (before
+ * 5.1.0, each dup2 action read the table of this process). IN_FD and
+ * OUT_FD can be 3 or 4 themselves, so each gets a copy at a free number
+ * first. Then each other number from 3 closes, and the copies go to their
+ * places.
+ *
+ * The list has each number, also the ones that are free now: another
+ * thread can open a descriptor before posix_spawn() makes the table of the
+ * child, and that descriptor must not go to the child. __wrap_close() gives
+ * no error for a number that is not open there. In the child, a copy
+ * replaces such a new descriptor at its number, and the one of this
+ * process stays open.
+ *
+ * Caution: do not hold __fds_lock() during posix_spawn(). In the child,
+ * the libc takes this recursive lock again, but its unlock compares the pid
+ * of the child with the pid of the first lock, and refuses. Then the lock
+ * is never free again.
+ */
+static int spawn_nt_files(posix_spawn_file_actions_t *fa, int in_fd, int out_fd, int err_fd,
+                          int first)
+{
+    const int from[2] = {in_fd, out_fd};
+    int copy[2] = {-1, -1}, n = (int)g_fds.n, slot = 5, fd, i, err = 0;
+
+    for (i = 0; i < 2 && !err; i++) {
+        if (from[i] < 0)
+            continue;
+        while (slot < n && g_fds.p[slot].kind != kFdEmpty)
+            slot++;
+        copy[i] = slot++;
+        err = posix_spawn_file_actions_adddup2(fa, from[i], copy[i]);
+    }
+    if (!err && err_fd >= 0)
+        err = posix_spawn_file_actions_adddup2(fa, err_fd, 2);
+    for (fd = 3; fd < n + SPAWN_NT_MORE && !err; fd++)
+        if (fd != copy[0] && fd != copy[1])
+            err = posix_spawn_file_actions_addclose(fa, fd);
+    for (i = 0; i < 2 && !err; i++)
+        if (copy[i] >= 0 && !(err = posix_spawn_file_actions_adddup2(fa, copy[i], first + i)))
+            err = posix_spawn_file_actions_addclose(fa, copy[i]);
     return err;
+}
+
+/*
+ * The wait for a child needs SIGCHLD with its default action. When a
+ * program ignores SIGCHLD, a child leaves no exit status (POSIX), and
+ * Cosmopolitan does the same on Windows since 5.1.0. ERTS ignores the
+ * signal at its start: on Unix, erl_child_setup waits for the programs.
+ */
+static void spawn_nt_sigchld(void)
+{
+    struct sigaction sa;
+
+    if (sigaction(SIGCHLD, NULL, &sa) == 0 && sa.sa_handler == SIG_IGN) {
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = SIG_DFL;
+        sigaction(SIGCHLD, &sa, NULL);
+    }
 }
 
 int beam_com_spawn_nt(const char *cmd, char *const argv[], char *const envp[],
@@ -2662,18 +2772,11 @@ int beam_com_spawn_nt(const char *cmd, char *const argv[], char *const envp[],
         err = posix_spawn_file_actions_addchdir_np(&fa, cwd);
     if (!err && wd)
         err = posix_spawn_file_actions_addchdir_np(&fa, wd);
-    __fds_lock();
+    spawn_nt_sigchld();
     if (!err)
-        err = spawn_nt_closes(&fa);
-    if (!err && in_fd >= 0)
-        err = posix_spawn_file_actions_adddup2(&fa, in_fd, use_stdio ? 0 : 3);
-    if (!err && out_fd >= 0)
-        err = posix_spawn_file_actions_adddup2(&fa, out_fd, use_stdio ? 1 : 4);
-    if (!err && err_fd >= 0)
-        err = posix_spawn_file_actions_adddup2(&fa, err_fd, 2);
+        err = spawn_nt_files(&fa, in_fd, out_fd, err_fd, use_stdio ? 0 : 3);
     if (!err)
         err = posix_spawn(pid, path, &fa, NULL, argv ? argv : sh_argv, env);
-    __fds_unlock();
     posix_spawn_file_actions_destroy(&fa);
     free(script.v);
     if (henv) {
@@ -2799,7 +2902,7 @@ int beam_com_spawn_helper(const char *path, char *const argv[], int fd3,
     x.attr_destroy(&attr);
     x.actions_destroy(&actions);
     verbose("beam.com: posix_spawn of %s with the APE loader %s: %s\n", path, loader,
-            rc == 0 ? "ok" : strerror(rc));
+            rc == 0 ? "ok" : strerror(__errno_xnu2linux(rc)));
     if (rc != 0)
         return -1;
     return pid;
@@ -2840,10 +2943,10 @@ static int helper_fork(void)
     if (!xnu_fork)
         return fork();
     pid = xnu_fork();
-    /* The errno of libSystem: the numbers of the host are the numbers of
-     * Cosmopolitan on XNU. */
+    /* The errno of libSystem has a number of XNU. Cosmopolitan has the
+     * numbers of Linux on each system. */
     if (pid == -1)
-        errno = *xnu_errno();
+        errno = __errno_xnu2linux(*xnu_errno());
     return pid;
 }
 

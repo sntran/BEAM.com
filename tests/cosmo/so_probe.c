@@ -89,8 +89,18 @@
  *   tty()           127 (7 bits): the settings of a terminal, and 1 on
  *                   Windows (the comment of tty()).
  *   locks()         7: 4 threads count with a mutex that they take only
+ *   mutex()         127: the locks and the condition variables of the
+ *                   loader (beam_com_nif_lock.c): the kinds of a mutex (1
+ *                   and 2), two threads in turn (4), a queue with 4
+ *                   threads (8), a broadcast to 8 threads (16), the timed
+ *                   waits (32), and nothing behind the 40 bytes of a mutex
+ *                   changes (64)
  *                   when the program has threads, as std::mutex does (the
  *                   comment of locks()).
+ *   mem()           {A, B}: two binaries of 65536 bytes "m", with memory
+ *                   of the library: of mmap(), and of a raw system call.
+ *                   The program can write them to a file (C99 of
+ *                   docs/UPSTREAM.md).
  *   certs()         1 when SSL_CERT_FILE names a file of certificates
  *                   (the comment of certs()).
  *   fault()         7: handlers of SIGSEGV and SIGILL that return, the
@@ -112,6 +122,7 @@ term enif_make_int(env_t *, int);
 term enif_make_tuple(env_t *, unsigned, ...);
 term enif_make_badarg(env_t *);
 term enif_make_resource(env_t *, void *);
+term enif_make_resource_binary(env_t *, void *, const void *, size_t);
 term enif_make_list_from_array(env_t *, const term *, unsigned);
 int enif_get_int(env_t *, term, int *);
 int enif_get_list_cell(env_t *, term, term *, term *);
@@ -131,6 +142,18 @@ int pthread_key_delete(unsigned);
 void *pthread_getspecific(unsigned);
 int pthread_mutex_lock(void *);
 int pthread_mutex_unlock(void *);
+int pthread_mutex_trylock(void *);
+int pthread_mutex_timedlock(void *, const long *);
+int pthread_mutex_init(void *, const void *);
+int pthread_mutex_destroy(void *);
+int pthread_mutexattr_init(void *);
+int pthread_mutexattr_settype(void *, int);
+int pthread_mutexattr_destroy(void *);
+int pthread_cond_wait(void *, void *);
+int pthread_cond_timedwait(void *, void *, const long *);
+int pthread_cond_signal(void *);
+int pthread_cond_broadcast(void *);
+int clock_gettime(int, long *);
 __attribute__((weak)) int __pthread_key_create(unsigned *, void (*)(void *));
 int pthread_setspecific(unsigned, const void *);
 int pthread_once(int *, void (*)(void));
@@ -353,6 +376,170 @@ static term locks(env_t *env, int argc, const term *argv)
         pthread_join(t[i], NULL);
     if (made == LOCK_THREADS && lock_count == LOCK_THREADS * LOCK_COUNTS)
         ok |= 4;
+    RET(env ? enif_make_int(env, ok) : (term)ok);
+}
+
+/* mutex(): a mutex of 40 bytes (glibc for x86_64, and musl) and a condition
+ * variable of 48 bytes, with a mark behind each of them. */
+#define MARK 0x4d41524b4d41524bul
+static struct {
+    uint64_t m[5], mark1, r[5], mark2, c[6], mark3, c2[6], mark4;
+} mu = { .mark1 = MARK, .r = { 0, 0, 1 /* recursive */ }, .mark2 = MARK, .mark3 = MARK, .mark4 = MARK };
+static int mu_turn, mu_queue, mu_taken, mu_end, mu_waits, mu_go;
+
+static void *mu_try(void *arg)
+{
+    RET((void *)(long)pthread_mutex_trylock(arg));
+}
+
+/* The value of trylock() in another thread. */
+static long mu_other(void *m)
+{
+    uint64_t t;
+    void *r = NULL;
+    if (pthread_create(&t, NULL, mu_try, m) || pthread_join(t, &r))
+        return -1;
+    return (long)r;
+}
+
+/* Two threads, each one waits for its turn. */
+static void *mu_pong(void *arg)
+{
+    int me = (int)(long)arg, i;
+    for (i = 0; i < 3000; i++) {
+        pthread_mutex_lock(mu.m);
+        while (mu_turn != me)
+            pthread_cond_wait(mu.c, mu.m);
+        mu_turn = !me;
+        pthread_cond_signal(mu.c);
+        pthread_mutex_unlock(mu.m);
+        CLOBBER();
+    }
+    RET(NULL);
+}
+
+/* A worker of a queue: one signal for each item. */
+static void *mu_worker(void *arg)
+{
+    pthread_mutex_lock(mu.m);
+    for (;;) {
+        while (!mu_queue && !mu_end)
+            pthread_cond_wait(mu.c, mu.m);
+        if (!mu_queue)
+            break;
+        mu_queue--;
+        mu_taken++;
+        pthread_cond_signal(mu.c2);
+    }
+    pthread_mutex_unlock(mu.m);
+    RET(arg);
+}
+
+static void *mu_waiter(void *arg)
+{
+    pthread_mutex_lock(mu.m);
+    mu_waits++;
+    pthread_cond_signal(mu.c2);
+    while (!mu_go)
+        pthread_cond_wait(mu.c, mu.m);
+    mu_waits--;
+    pthread_mutex_unlock(mu.m);
+    RET(arg);
+}
+
+/* The time in MS milliseconds, for a timed wait. */
+static void mu_at(long *t, int ms)
+{
+    clock_gettime(0, t);
+    t[1] += (long)ms * 1000000;
+    t[0] += t[1] / 1000000000;
+    t[1] %= 1000000000;
+}
+
+static int mu_after(const long *t)
+{
+    long now[2];
+    clock_gettime(0, now);
+    return now[0] > t[0] || (now[0] == t[0] && now[1] >= t[1]);
+}
+
+static term mutex(env_t *env, int argc, const term *argv)
+{
+    uint64_t t[8], e[6] = { 0, 0, 0, 0, 0, MARK }, a[2] = { 0, MARK };
+    long at[2];
+    int ok = 0, i, n, r;
+    (void)argc, (void)argv;
+    /* 1: the recursive mutex, with the static initializer of glibc */
+    if (!pthread_mutex_lock(mu.r) && !pthread_mutex_lock(mu.r) && !pthread_mutex_trylock(mu.r) &&
+        mu_other(mu.r) == 16 /* EBUSY */ && !pthread_mutex_unlock(mu.r) &&
+        !pthread_mutex_unlock(mu.r) && mu_other(mu.r) == 16 && !pthread_mutex_unlock(mu.r) &&
+        pthread_mutex_unlock(mu.r) == 1 /* EPERM */)
+        ok |= 1;
+    /* 2: a mutex with an error check, and a normal one */
+    pthread_mutexattr_init(a);
+    pthread_mutexattr_settype(a, 2);
+    if (!pthread_mutex_init(e, a) && !pthread_mutex_lock(e) &&
+        pthread_mutex_lock(e) == 35 /* EDEADLK */ && !pthread_mutex_unlock(e) &&
+        pthread_mutex_unlock(e) == 1 && !pthread_mutex_destroy(e) && !pthread_mutex_init(e, NULL) &&
+        !pthread_mutex_lock(e) && pthread_mutex_trylock(e) == 16 && !pthread_mutex_unlock(e) &&
+        !pthread_mutex_destroy(e))
+        ok |= 2;
+    pthread_mutexattr_destroy(a);
+    /* 4: two threads, one after the other */
+    mu_turn = 0;
+    for (i = n = 0; i < 2; i++)
+        n += !pthread_create(&t[i], NULL, mu_pong, (void *)(long)i);
+    if (n == 2 && !pthread_join(t[0], NULL) && !pthread_join(t[1], NULL))
+        ok |= 4;
+    /* 8: no signal is lost, with 4 threads that wait for items */
+    mu_queue = mu_taken = mu_end = 0;
+    for (i = n = 0; i < 4; i++)
+        n += !pthread_create(&t[n], NULL, mu_worker, NULL);
+    pthread_mutex_lock(mu.m);
+    for (i = 0; i < 3000; i++) {
+        mu_queue++;
+        pthread_cond_signal(mu.c);
+        while (mu_queue > 2)
+            pthread_cond_wait(mu.c2, mu.m);
+    }
+    while (mu_queue)
+        pthread_cond_wait(mu.c2, mu.m);
+    mu_end = 1;
+    pthread_cond_broadcast(mu.c);
+    pthread_mutex_unlock(mu.m);
+    for (i = 0; i < n; i++)
+        pthread_join(t[i], NULL);
+    if (mu_taken == 3000)
+        ok |= 8;
+    /* 16: a broadcast wakes each thread */
+    mu_waits = mu_go = 0;
+    for (i = n = 0; i < 8; i++)
+        n += !pthread_create(&t[n], NULL, mu_waiter, NULL);
+    pthread_mutex_lock(mu.m);
+    while (mu_waits < n)
+        pthread_cond_wait(mu.c2, mu.m);
+    mu_go = 1;
+    pthread_cond_broadcast(mu.c);
+    pthread_mutex_unlock(mu.m);
+    for (i = 0; i < n; i++)
+        pthread_join(t[i], NULL);
+    if (!mu_waits)
+        ok |= 16;
+    /* 32: the timed waits end after their time (ETIMEDOUT) */
+    pthread_mutex_lock(mu.m);
+    mu_at(at, 20);
+    while (!(r = pthread_cond_timedwait(mu.c, mu.m, at)))
+        ;
+    if (r == 110 && mu_after(at)) {
+        mu_at(at, 20);
+        if (pthread_mutex_timedlock(mu.m, at) == 110 && mu_after(at))
+            ok |= 32;
+    }
+    pthread_mutex_unlock(mu.m);
+    /* 64: nothing wrote behind a mutex or a condition variable */
+    if (mu.mark1 == MARK && mu.mark2 == MARK && mu.mark3 == MARK && mu.mark4 == MARK &&
+        e[5] == MARK && a[1] == MARK)
+        ok |= 64;
     RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
@@ -2194,6 +2381,31 @@ static term tty(env_t *env, int argc, const term *argv)
     RET(env ? enif_make_int(env, ok) : (term)ok);
 }
 
+/* mem(): see the comment at the top. The memory stays mapped. */
+static term mem(env_t *env, int argc, const term *argv)
+{
+#if defined(__x86_64__)
+    const long nr_mmap = 9;
+#else
+    const long nr_mmap = 222;
+#endif
+    term t[2];
+    int i;
+    (void)argc, (void)argv;
+    for (i = 0; i < 2; i++) {
+        /* PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS */
+        void *p = i ? (void *)raw6(nr_mmap, 0, 65536, 3, 0x22, -1, 0) : mmap(0, 65536, 3, 0x22, -1, 0);
+        void *r = rtype ? enif_alloc_resource(rtype, 16) : NULL;
+        if ((unsigned long)p > -4096ul || !r)
+            RET(enif_make_badarg(env));
+        memset(p, 'm', 65536);
+        t[i] = enif_make_resource_binary(env, r, p, 65536);
+        enif_release_resource(r);
+    }
+    CLOBBER();
+    RET(enif_make_tuple(env, 2, t[0], t[1]));
+}
+
 static struct func funcs[] = {
     { "regs", 0, regs, 0 },         { "threads", 1, threads, 0 },
     { "sort", 1, sort, 0 },         { "resource", 0, resource, 0 },
@@ -2207,7 +2419,8 @@ static struct func funcs[] = {
     { "ep2", 0, ep2, 0 },           { "vm", 0, vm, 0 },
     { "fault", 0, fault, 0 },       { "net", 0, net, 0 },
     { "certs", 0, certs, 0 },       { "tty", 0, tty, 0 },
-    { "locks", 0, locks, 0 },
+    { "locks", 0, locks, 0 },       { "mutex", 0, mutex, 0 },
+    { "mem", 0, mem, 0 },
 };
 static struct {
     int major, minor;

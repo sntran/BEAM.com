@@ -8,12 +8,30 @@ notes of its release.
 - A NIF library in C++ no longer stops the program when two threads use a
   `static` variable of a function for the first time at the same moment. The
   error was "__cxa_guard_acquire detected recursive initialization".
+- `socket:sendmsg/2` and `socket:recvmsg/2` work on Linux with
+  `--allow-net`, also with no `--allow-run`. A host that is not in the
+  list gives `{error, eacces}`.
+- `beam.com` is a build of Cosmopolitan 5.1.0. An error of the system has
+  the same name on each system, with the numbers of Linux. A native NIF
+  object of cosmocc 4 does not load: compile it again with cosmocc 5.1.0 or
+  later. A precompiled library (`.so`, `.dylib`) needs no change. See
+  "Native NIF objects" in `docs/NIFS.md`.
 - A program with `--allow-net=HOST` starts each time on Windows. Its
   resolver needs one port for UDP and TCP. Windows keeps blocks of ports
   for itself, and in such a block the program stopped at the start with
   "the socket of the resolver: Protocol not available".
 - On Windows, a program that `open_port/2` starts gets its arguments as
   they are. Before, a `\` before a `"` came after it: `\"a\"` became `"\a"\`.
+  Thus a Makefile of a NIF can have `-DVERSION=\"1.0\"` on Windows.
+- On Windows, a program of `beam.com` gets `/C/dir` for each argument
+  `C:\dir`. Before, it did so only when the file existed.
+- On Windows, a pipe to a port program holds 64 KiB. Before, it held 4 KiB.
+- On Windows, a program can write a hidden file again. Before, it got
+  `{error, eacces}`.
+- On Windows, a program that `cmd.exe` or PowerShell starts keeps its input
+  and output, also when `beam.com` started that shell. Before,
+  `cmd /c "beam.com ... > file"` wrote an empty file, and the build of a C NIF
+  could wait with no end.
 - `beam.com DIR` builds again after a failed download of a precompiled
   NIF of `elixir_make` (for example adbc). Before, the build with no NIF
   stayed in the cache, and each next run failed until a file of the
@@ -386,13 +404,13 @@ notes of its release.
   It also has the fixes of `slackmap()` of 4.0.2-patched.8 (C45). The
   workaround of BEAM.com for C45 stays.
 - The NIF files of tailwind.com (`nifs+=tailwind`) are those of
-  tailwind.com 0.6.2. Under Rosetta 2 (an x86_64 Linux container on
-  Apple silicon), a build of CSS with a large plugin, such as daisyUI,
-  stopped the VM at random with SIGSEGV: QuickJS lost bit 47 of a
-  pointer after a `realloc()` above 2^47. 0.6.2 keeps the memory of
-  QuickJS below 2^47. It also has the two fixes of the optimizer of
-  0.6.1. A project must name the new tag,
-  `{:tailwind, github: "sntran/tailwind.com", tag: "v0.6.2"}`: with
+  tailwind.com 0.7.0, for Cosmopolitan 5.1.0. Under Rosetta 2 (an x86_64
+  Linux container on Apple silicon), a build of CSS with a large plugin,
+  such as daisyUI, stopped the VM at random with SIGSEGV: QuickJS lost
+  bit 47 of a pointer after a `realloc()` above 2^47. Since 0.6.2,
+  tailwind.com keeps the memory of QuickJS below 2^47. It also has the
+  two fixes of the optimizer of 0.6.1. A project must name the new tag,
+  `{:tailwind, github: "sntran/tailwind.com", tag: "v0.7.0"}`: with
   another tag, `beam.com` writes no NIF files for the dep, and
   tailwind.com runs its own program.
 - The files of the build URLs of mkfifo.com/beam.com come only from a

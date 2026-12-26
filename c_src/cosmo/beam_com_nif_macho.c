@@ -50,6 +50,7 @@
 #include <sys/time.h>
 #include <libc/calls/calls.h>
 #include <libc/stdio/rand.h>
+#include <libc/sysv/errno.h>
 
 #if defined(__aarch64__)
 extern char __etext[]; /* the end of the text of the program */
@@ -147,7 +148,7 @@ static int bcm_any_system;
  * x0 is the descriptor, and the thunk may change only x0, x16 and x17. */
 void bcm_tlv_get(void);
 #if defined(__aarch64__)
-__asm__(".text\n"
+__asm__(BCN_TPIDR_SECTION
         ".balign 16\n"
         ".globl bcm_tlv_get\n"
         ".hidden bcm_tlv_get\n"
@@ -158,65 +159,48 @@ __asm__(".text\n"
         "\tsub w16, w16, #1\n" /* kind 1: XNU; the flags stay */
         "\tcbz w16, 1f\n"
         "\tmrs x16, tpidr_el0\n"
-        "\thint #0x7f\n" /* fixupobj keeps this mrs */
         "\tb 2f\n"
-        "1:\tadrp x16, __tls_copy_key\n"
-        "\tldr x16, [x16, #:lo12:__tls_copy_key]\n"
+        "1:\tadrp x16, __tls_xnu_key\n"
+        "\tldr x16, [x16, #:lo12:__tls_xnu_key]\n"
         "\tmrs x17, tpidrro_el0\n"
         "\tand x17, x17, #-8\n"
-        "\tldr x16, [x17, x16, lsl #3]\n"
+        "\tadd x17, x17, x16, lsl #3\n"
+        "\tldr x16, [x17, #-8]\n"
         "2:\tldr x17, [x0, #16]\n"
         "\tadd x0, x16, x17\n"
         "\tret\n"
-        ".size bcm_tlv_get, .-bcm_tlv_get\n");
+        ".size bcm_tlv_get, .-bcm_tlv_get\n"
+        ".text\n");
 #else
 /* On x86_64, %rdi is the descriptor, the address goes into %rax, and the
- * thunk may change only %rax and the flags. The thread pointer is at
- * %gs:0x30, as in the TLS code of cosmocc. */
+ * thunk may change only %rax and the flags. __get_tls_rax() of
+ * Cosmopolitan gives the thread pointer, and changes only these too. */
 __asm__(".text\n"
         ".balign 16\n"
         ".globl bcm_tlv_get\n"
         ".hidden bcm_tlv_get\n"
         ".type bcm_tlv_get,@function\n"
         "bcm_tlv_get:\n"
-        "\tmov %gs:0x30, %rax\n"
+        "\tcall __get_tls_rax\n"
         "\tadd 16(%rdi), %rax\n"
         "\tret\n"
         ".size bcm_tlv_get, .-bcm_tlv_get\n");
 #endif
 
 /*
- * The numbers of macOS, as the code of a dylib has them. On macOS,
- * Cosmopolitan has the same numbers, and each translation gives the value
- * that it gets. tests/cosmo/nif_so_check.c also loads a dylib on Linux,
- * where the numbers differ.
+ * The numbers of macOS, as the code of a dylib has them. The error
+ * numbers, the signals and the flags of open() of Cosmopolitan are the
+ * ones of Linux on each system, also on macOS.
  */
 
-/* errno: the number of macOS of the value of Cosmopolitan. */
+/* errno: the number of macOS of the value of Cosmopolitan. Two numbers of
+ * macOS can have one number of Linux: the first one is the usual name. */
 static int bcm_darwin_errno(int e)
 {
-    static const struct {
-        const errno_t *host;
-        int darwin;
-    } map[] = {
-        { &EPERM, 1 },       { &ENOENT, 2 },        { &ESRCH, 3 },         { &EINTR, 4 },
-        { &EIO, 5 },         { &ENXIO, 6 },         { &E2BIG, 7 },         { &ENOEXEC, 8 },
-        { &EBADF, 9 },       { &ECHILD, 10 },       { &EDEADLK, 11 },      { &ENOMEM, 12 },
-        { &EACCES, 13 },     { &EFAULT, 14 },       { &EBUSY, 16 },        { &EEXIST, 17 },
-        { &EXDEV, 18 },      { &ENODEV, 19 },       { &ENOTDIR, 20 },      { &EISDIR, 21 },
-        { &EINVAL, 22 },     { &ENFILE, 23 },       { &EMFILE, 24 },       { &ENOTTY, 25 },
-        { &EFBIG, 27 },      { &ENOSPC, 28 },       { &ESPIPE, 29 },       { &EROFS, 30 },
-        { &EMLINK, 31 },     { &EPIPE, 32 },        { &EDOM, 33 },         { &ERANGE, 34 },
-        { &EAGAIN, 35 },     { &EINPROGRESS, 36 },  { &ENOTSUP, 45 },      { &EADDRINUSE, 48 },
-        { &ETIMEDOUT, 60 },  { &ECONNREFUSED, 61 }, { &ELOOP, 62 },        { &ENAMETOOLONG, 63 },
-        { &ENOTEMPTY, 66 },  { &ENOLCK, 77 },       { &ENOSYS, 78 },       { &EOVERFLOW, 84 },
-    };
-    size_t i;
-    if (IsXnu())
-        return e;
-    for (i = 0; i < sizeof(map) / sizeof(map[0]); i++)
-        if (*map[i].host == e)
-            return map[i].darwin;
+    int d;
+    for (d = 1; d <= 106; d++)
+        if (__errno_xnu2linux(d) == e)
+            return d;
     return e;
 }
 
@@ -232,13 +216,49 @@ static int *bcm_error(void)
     return e;
 }
 
+/* strerror(), strerror_r() and perror(): E is a number of macOS. */
+static char *bcm_strerror(int e)
+{
+    return strerror(__errno_xnu2linux(e));
+}
+
+static int bcm_strerror_r(int e, char *buf, size_t size)
+{
+    return bcm_darwin_errno(bcn_so_xpg_strerror_r(__errno_xnu2linux(e), buf, size));
+}
+
+static void bcm_perror(const char *s)
+{
+    int e = errno;
+    if (e == bcm_last_errno)
+        errno = __errno_xnu2linux(e);
+    perror(s);
+    errno = e;
+}
+
+/* kill(), killpg() and raise(): SIG is a number of macOS. On Linux
+ * (tests/cosmo/nif_so_check.c), __sig2linux() changes nothing. */
+int __sig2linux(int);
+
+static int bcm_kill(int pid, int sig)
+{
+    return kill(pid, __sig2linux(sig));
+}
+
+static int bcm_killpg(int group, int sig)
+{
+    return killpg(group, __sig2linux(sig));
+}
+
+static int bcm_raise(int sig)
+{
+    return raise(__sig2linux(sig));
+}
+
 /* The flags of open() of macOS. */
 static int bcm_oflags(int d)
 {
-    int r;
-    if (IsXnu())
-        return d;
-    r = d & 3;
+    int r = d & 3;
     r |= (d & 0x4) ? O_NONBLOCK : 0;
     r |= (d & 0x8) ? O_APPEND : 0;
     r |= (d & 0x80) ? O_SYNC : 0;
@@ -254,10 +274,7 @@ static int bcm_oflags(int d)
 
 static int bcm_oflags_darwin(int h)
 {
-    int r;
-    if (IsXnu())
-        return h;
-    r = h & 3;
+    int r = h & 3;
     r |= (h & O_NONBLOCK) ? 0x4 : 0;
     r |= (h & O_APPEND) ? 0x8 : 0;
     return r;
@@ -870,7 +887,7 @@ static int bcm_readdir_r(DIR *dir, struct bcm_dirent *e, struct bcm_dirent **res
         int e2 = errno;
         errno = save;
         *res = NULL;
-        return e2;
+        return bcm_darwin_errno(e2);
     }
     bcm_dirent_out(h, e);
     *res = e;
@@ -1066,7 +1083,7 @@ static int bcm_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struc
 {
     bcm_cond_fix(c);
     bcm_mutex_fix(m);
-    return pthread_cond_timedwait(c, m, t);
+    return bcm_darwin_errno(pthread_cond_timedwait(c, m, t));
 }
 
 static int bcm_cond_signal(pthread_cond_t *c)
@@ -1264,6 +1281,7 @@ static const struct {
     { "__memcpy_chk", (void *)bcn_memcpy_chk },
     { "__memmove_chk", (void *)bcn_memmove_chk },
     { "__memset_chk", (void *)bcn_memset_chk },
+    { "__stack_chk_fail", (void *)bcn_stack_chk_fail },
     { "__stack_chk_guard", (void *)&bcn_stack_guard },
     { "__stderrp", (void *)&stderr },
     { "__stdinp", (void *)&stdin },
@@ -1300,6 +1318,8 @@ static const struct {
     { "fstatfs", (void *)bcm_fstatfs },
     { "futimes", (void *)futimes },
     { "gethostuuid", (void *)bcm_gethostuuid },
+    { "kill", (void *)bcm_kill },
+    { "killpg", (void *)bcm_killpg },
     { "lstat", (void *)bcm_lstat },
     { "malloc_create_zone", (void *)bcm_create_zone },
     { "malloc_default_zone", (void *)bcm_default_zone },
@@ -1351,6 +1371,7 @@ static const struct {
     { "open", (void *)bcm_open_c },
     { "openat", (void *)bcm_openat_c },
 #endif
+    { "perror", (void *)bcm_perror },
     { "pread", (void *)pread },
     { "pthread_cond_broadcast", (void *)bcm_cond_broadcast },
     { "pthread_cond_destroy", (void *)bcm_cond_destroy },
@@ -1367,6 +1388,7 @@ static const struct {
     { "pthread_setname_np", (void *)bcm_setname },
     { "pthread_threadid_np", (void *)bcm_threadid },
     { "pwrite", (void *)pwrite },
+    { "raise", (void *)bcm_raise },
     { "random", (void *)random },
     { "readdir", (void *)bcm_readdir },
     { "readdir_r", (void *)bcm_readdir_r },
@@ -1374,6 +1396,8 @@ static const struct {
     { "srandomdev", (void *)bcm_srandomdev },
     { "stat", (void *)bcm_stat },
     { "statfs", (void *)bcm_statfs },
+    { "strerror", (void *)bcm_strerror },
+    { "strerror_r", (void *)bcm_strerror_r },
     { "sysconf", (void *)bcm_sysconf },
     { "sysctlbyname", (void *)bcm_sysctlbyname },
     { "utimes", (void *)utimes },
@@ -2654,12 +2678,6 @@ struct bcn_module *bcn_load_macho(const uint8_t *bytes, size_t size, bcn_lookup_
 
     if (s->l.tls_size && !tls_install(&s->l))
         goto out;
-
-#if defined(__aarch64__)
-    /* The copy of x28 of this thread (C73): the stubs read it. */
-    if (IsXnu())
-        __set_tls_copy(tls_pointer(__get_tls()));
-#endif
 
     /* The initializers. */
     if (bcn_constructors) {

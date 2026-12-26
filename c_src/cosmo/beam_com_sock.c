@@ -37,7 +37,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -48,6 +50,7 @@
 #include "libc/nt/struct/iovec.h"
 #include "libc/nt/winsock.h"
 #include "libc/sock/internal.h" /* __winsockerr() */
+#include "libc/sysv/pib.h"
 
 #include "beam_com_sock.h"
 
@@ -68,7 +71,7 @@
 
 __msabi extern typeof(__sys_ioctlsocket_nt) *const __imp_ioctlsocket;
 
-extern struct Fds g_fds;
+#define g_fds (__get_pib()->fds) /* the table of the descriptors */
 
 ssize_t __real_send(int fd, const void *buf, size_t size, int flags);
 ssize_t __wrap_send(int fd, const void *buf, size_t size, int flags);

@@ -37,7 +37,8 @@
 #include "libc/dce.h"
 #include "beam_com_zipexec.h"
 
-int memfd_create(const char *name, unsigned int flags);
+/* memfd_create(): Cosmopolitan has no public name for it. */
+int sys_memfd_create(const char *name, unsigned flags);
 
 /* The helper programs of beam_com_main() (beam_com.c), by name: a path
  * /zip/bin/NAME or /zip/erts-VSN/bin/NAME, with NAME, NAME.exe or
@@ -627,9 +628,9 @@ int beam_com_zip_memfd(const char *path)
     snprintf(name, sizeof(name), "%s", zip_base(path));
     /* MFD_EXEC: a kernel with vm.memfd_noexec=1 seals a memfd without it
      * against exec. An older kernel refuses the flag with EINVAL. */
-    fd = memfd_create(name, ZIP_MFD_CLOEXEC | ZIP_MFD_ALLOW_SEALING | ZIP_MFD_EXEC);
+    fd = sys_memfd_create(name, ZIP_MFD_CLOEXEC | ZIP_MFD_ALLOW_SEALING | ZIP_MFD_EXEC);
     if (fd < 0 && errno == EINVAL)
-        fd = memfd_create(name, ZIP_MFD_CLOEXEC | ZIP_MFD_ALLOW_SEALING);
+        fd = sys_memfd_create(name, ZIP_MFD_CLOEXEC | ZIP_MFD_ALLOW_SEALING);
     if (fd < 0) {
         err = errno;
         close(in);

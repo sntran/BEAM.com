@@ -247,6 +247,13 @@ function CheckOnce($Name, $Pattern, [string[]]$Arguments, [int]$Expect) {
         }
         if ($ok) { Write-Host "PASS: $Name" }
     }
+    # A failed check shows the lines that the log does not have yet: the
+    # cause can be there, for example a warning of the compiler.
+    if ($script:pending.Count -gt 0 -and $all.Count -gt 200) {
+        Write-Host "The lines 41 to $($all.Count - 40) of $Name (the last 2000 of them):"
+        Write-Host (($all | Select-Object -Skip 40 | Select-Object -SkipLast 40 | Select-Object -Last 2000) -join "`n")
+        Write-Host "The end of the lines of $Name."
+    }
 }
 
 $patterns = @{
@@ -275,6 +282,11 @@ if ((Test-Path (Join-Path $Dir "agent_check.com")) -or (Skip "agent_check.com: n
 # is exact.
 if ((Test-Path (Join-Path $Dir "sock_check.com")) -or (Skip "sock_check.com: not in $Dir")) {
     Check "sock_check.com" '(?m)^sock_check: EAGAIN after [0-9]+ bytes@@(?m)^sock_check: ok' @()
+}
+# The memory that a NIF library gets from Windows itself
+# (C99 of docs/UPSTREAM.md).
+if ((Test-Path (Join-Path $Dir "mem_check.com")) -or (Skip "mem_check.com: not in $Dir")) {
+    Check "mem_check.com" '(?m)^mem_check: ok' @()
 }
 # The copies of the programs of the zip in the cache
 # (c_src/cosmo/beam_com_zipexec.c): the name with .exe, the copy of 8
@@ -307,10 +319,10 @@ if ($arm64) {
     $env:BEAM_COM_NATIVE = "0"
     Check "beam.com" 'cpu of the process=AMD64 @@all checks passed' $vm
     Remove-Item Env:BEAM_COM_NATIVE
-    # The three C checks above ran their x86_64 half. With the loader,
+    # The C checks above ran their x86_64 half. With the loader,
     # their aarch64 half runs.
     if ((Test-Path (Join-Path $Dir "ape-arm64.exe")) -or (Skip "ape-arm64.exe: not in $Dir")) {
-        foreach ($c in @("pipe_check", "agent_check", "zipexec_check", "sock_check")) {
+        foreach ($c in @("pipe_check", "agent_check", "zipexec_check", "sock_check", "mem_check")) {
             if (Test-Path (Join-Path $Dir "$c.com")) {
                 Check "ape-arm64.exe" "(?m)^${c}: ok" @((Join-Path $Dir "$c.com"))
             }
@@ -392,8 +404,8 @@ if (Test-Path "examples") {
     Check "beam.com" 'wrote .*peer_check.b.com' @("tests/programs/peer_check.erl", "-o", "$Dir/peer_check.b.com")
     if (Test-Path (Join-Path $Dir "peer_check.b.com")) {
         $peerLine = 'release [0-9]+, sum 6, own code true, error boom, bytes 1000000, sent 1000000'
-        Check "peer_check.b.com" ("(?m)^peer standard_io: $peerLine`$@@(?m)^peer tcp: $peerLine`$@@(?m)^exit status 3`$@@(?m)^cmd hello`$@@(?m)^slow reader 200000`$@@(?m)^halt reader 4097`$" +
-            '@@(?m)^native reader true$@@(?m)^closed listen socket refused$@@(?m)^find executable true$@@(?m)^script ok$@@(?m)^nouse_stdio fd ping$@@(?m)^arguments true$') @()
+        Check "peer_check.b.com" ("(?m)^peer standard_io: $peerLine`$@@(?m)^peer tcp: $peerLine`$@@(?m)^exit status 3`$@@(?m)^cmd hello`$@@(?m)^slow reader 200000`$@@(?m)^halt reader 65537`$" +
+            '@@(?m)^native reader true$@@(?m)^powershell ok$@@(?m)^closed listen socket refused$@@(?m)^find executable true$@@(?m)^script ok$@@(?m)^nouse_stdio fd ping$@@(?m)^arguments true$') @()
     }
     # A run: the executable in the cache, with the arguments after "--"
     # and the exit status of the program (no port program: also here).
@@ -521,7 +533,7 @@ if (Test-Path "examples") {
     # for the CPU of the process: on arm64, the stubs keep x18 (the TEB).
     $soProbe = if ($arm64) { "so_probe.so" } else { "so_probe_x86_64.so" }
     if ((Test-Path (Join-Path $Dir $soProbe)) -or (Skip "${soProbe}: not in $Dir")) {
-        Check "beam.com" '(?m)^so_probe_check: 1000 calls of the program: ok@@(?m)^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok@@(?m)^so_probe_check: 4 threads with the locks of an older g\+\+ \(7\): ok@@(?m)^so_probe_check: qsort of 10000 integers: ok@@(?m)^so_probe_check: 1000 resources and their destructors: ok@@(?m)^so_probe_check: 1000 calls through enif_schedule_nif: ok@@(?m)^so_probe_check: 8 threads of enif_thread_create: ok@@(?m)^so_probe_check: setjmp and longjmp of the library, 3 forms: ok@@(?m)^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok@@(?m)^so_probe_check: nftw of 3 files and 2 folders: ok@@(?m)^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok@@(?m)^so_probe_check: 2 libraries in the folder of the NIF: ok@@(?m)^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok@@(?m)^so_probe_check: raw system calls of Linux \(31\): ok@@(?m)^so_probe_check: raw system calls of Linux for files \(524287\): ok@@(?m)^so_probe_check: epoll and eventfd of Linux \(9\): ok@@(?m)^so_probe_check: raw system calls of epoll and eventfd \(9\): ok@@(?m)^so_probe_check: more of epoll and eventfd \(4095\): ok@@(?m)^so_probe_check: 64 mappings of 4 GB with PROT_NONE \(127\): ok@@(?m)^so_probe_check: the network functions of Linux \(4095\): ok@@(?m)^so_probe_check: the root certificates of Windows: ok@@(?m)^so_probe_check: the settings of a terminal \(1\): ok@@(?m)^so_probe_check: handlers of SIGSEGV and SIGILL, and new code \(7\): ok@@(?m)^so_probe_check: a library that is not in the folder: an error that names it: ok@@(?m)^so_probe_check: the initial exec model of thread-local data: ok@@(?m)^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]+ frames: ok@@(?m)^so_probe_check: 50 processes at a time: ok@@(?m)^so_probe_check: ok' @("tests/programs/so_probe_check.erl", "--", $Dir)
+        Check "beam.com" '(?m)^so_probe_check: 1000 calls of the program: ok@@(?m)^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok@@(?m)^so_probe_check: 4 threads with the locks of an older g\+\+ \(7\): ok@@(?m)^so_probe_check: the mutexes and condition variables of Linux \(127\): ok@@(?m)^so_probe_check: qsort of 10000 integers: ok@@(?m)^so_probe_check: 1000 resources and their destructors: ok@@(?m)^so_probe_check: 1000 calls through enif_schedule_nif: ok@@(?m)^so_probe_check: 8 threads of enif_thread_create: ok@@(?m)^so_probe_check: setjmp and longjmp of the library, 3 forms: ok@@(?m)^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok@@(?m)^so_probe_check: nftw of 3 files and 2 folders: ok@@(?m)^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok@@(?m)^so_probe_check: 2 libraries in the folder of the NIF: ok@@(?m)^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok@@(?m)^so_probe_check: raw system calls of Linux \(31\): ok@@(?m)^so_probe_check: raw system calls of Linux for files \(524287\): ok@@(?m)^so_probe_check: epoll and eventfd of Linux \(9\): ok@@(?m)^so_probe_check: raw system calls of epoll and eventfd \(9\): ok@@(?m)^so_probe_check: more of epoll and eventfd \(4095\): ok@@(?m)^so_probe_check: 64 mappings of 4 GB with PROT_NONE \(127\): ok@@(?m)^so_probe_check: a file with memory of the library: ok@@(?m)^so_probe_check: the network functions of Linux \(4095\): ok@@(?m)^so_probe_check: the root certificates of Windows: ok@@(?m)^so_probe_check: the settings of a terminal \(1\): ok@@(?m)^so_probe_check: handlers of SIGSEGV and SIGILL, and new code \(7\): ok@@(?m)^so_probe_check: a library that is not in the folder: an error that names it: ok@@(?m)^so_probe_check: the initial exec model of thread-local data: ok@@(?m)^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]+ frames: ok@@(?m)^so_probe_check: 50 processes at a time: ok@@(?m)^so_probe_check: ok' @("tests/programs/so_probe_check.erl", "--", $Dir)
     }
     # A NIF library of Linux in C++ with the libstdc++.so.6 of GCC in its
     # folder (tests/cosmo/cxx_probe.cc, from build.yml), for the CPU of the
@@ -538,7 +550,7 @@ if (Test-Path "examples") {
         Check "beam.com" '(?m)^so_check: compile and load in [0-9]+ ms: ok@@(?m)^so_check: 50 processes at a time: ok@@(?m)^so_check: ok' @("tests/programs/so_check.erl", "--", "gnu", (Join-Path $Dir "so-x64-gnu")) -Net
         Check "beam.com" '(?m)^exqlite_check: compile and load in [0-9]+ ms: ok@@(?m)^exqlite_check: the WAL mode: ok@@(?m)^exqlite_check: ok' @("tests/programs/exqlite_check.erl", "--", "linux", (Join-Path $Dir "exqlite-x64")) -Net
         if (Test-Path (Join-Path $Dir "so_probe_x86_64.so")) {
-            Check "beam.com" '(?m)^so_probe_check: setjmp and longjmp of the library, 3 forms: ok@@(?m)^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok@@(?m)^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok@@(?m)^so_probe_check: 2 libraries in the folder of the NIF: ok@@(?m)^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok@@(?m)^so_probe_check: raw system calls of Linux \(31\): ok@@(?m)^so_probe_check: raw system calls of Linux for files \(524287\): ok@@(?m)^so_probe_check: epoll and eventfd of Linux \(9\): ok@@(?m)^so_probe_check: raw system calls of epoll and eventfd \(9\): ok@@(?m)^so_probe_check: more of epoll and eventfd \(4095\): ok@@(?m)^so_probe_check: 64 mappings of 4 GB with PROT_NONE \(127\): ok@@(?m)^so_probe_check: the network functions of Linux \(4095\): ok@@(?m)^so_probe_check: the root certificates of Windows: ok@@(?m)^so_probe_check: the settings of a terminal \(1\): ok@@(?m)^so_probe_check: handlers of SIGSEGV and SIGILL, and new code \(7\): ok@@(?m)^so_probe_check: a library that is not in the folder: an error that names it: ok@@(?m)^so_probe_check: the initial exec model of thread-local data: ok@@(?m)^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]+ frames: ok@@(?m)^so_probe_check: ok' @("tests/programs/so_probe_check.erl", "--", $Dir)
+            Check "beam.com" '(?m)^so_probe_check: setjmp and longjmp of the library, 3 forms: ok@@(?m)^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok@@(?m)^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok@@(?m)^so_probe_check: 2 libraries in the folder of the NIF: ok@@(?m)^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok@@(?m)^so_probe_check: raw system calls of Linux \(31\): ok@@(?m)^so_probe_check: raw system calls of Linux for files \(524287\): ok@@(?m)^so_probe_check: epoll and eventfd of Linux \(9\): ok@@(?m)^so_probe_check: raw system calls of epoll and eventfd \(9\): ok@@(?m)^so_probe_check: more of epoll and eventfd \(4095\): ok@@(?m)^so_probe_check: 64 mappings of 4 GB with PROT_NONE \(127\): ok@@(?m)^so_probe_check: a file with memory of the library: ok@@(?m)^so_probe_check: the network functions of Linux \(4095\): ok@@(?m)^so_probe_check: the root certificates of Windows: ok@@(?m)^so_probe_check: the settings of a terminal \(1\): ok@@(?m)^so_probe_check: handlers of SIGSEGV and SIGILL, and new code \(7\): ok@@(?m)^so_probe_check: a library that is not in the folder: an error that names it: ok@@(?m)^so_probe_check: the initial exec model of thread-local data: ok@@(?m)^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]+ frames: ok@@(?m)^so_probe_check: ok' @("tests/programs/so_probe_check.erl", "--", $Dir)
         }
         if (Test-Path (Join-Path $Dir "cxx_probe-x86_64")) {
             Check "beam.com" '(?m)^cxx_check: load with libstdc\+\+\.so\.6 of its folder: ok@@(?m)^cxx_check: 18 parts of libstdc\+\+: ok@@(?m)^cxx_check: 20 processes at a time: ok@@(?m)^cxx_check: ok' @("tests/programs/cxx_check.erl", "--", $Dir)
@@ -613,13 +625,13 @@ if (Test-Path "examples") {
             $tcp = $ports[2].Value
             $env:BEAM_COM_ALLOW = "net=*.test.example:$tcp"
             $env:BEAM_COM_DNS_UPSTREAM = "127.0.0.1:$dns"
-            Check "sandbox_none.com" 'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg 127.0.0.1: error eacces@@done' `
+            Check "sandbox_none.com" 'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg a.test.example: ok@@nifmsg 127.0.0.1: error eacces@@done' `
                 @("connect", "a.test.example", $tcp, "connect", "big.test.example", $tcp,
                   "connect", "alias.test.example", $tcp, "connect", "test.example", $tcp,
                   "connect", "other.example", $tcp, "connect", "a.test.example", $dns,
                   "connect", "127.0.0.2", $tcp, "udp", "127.0.0.1", $dns,
                   "nifconnect", "a.test.example", $tcp, "nifconnect", "127.0.0.2", $tcp,
-                  "nifudp", "127.0.0.1", $dns, "nifmsg", "127.0.0.1", $dns)
+                  "nifudp", "127.0.0.1", $dns, "nifmsg", "a.test.example", $tcp, "nifmsg", "127.0.0.1", $dns)
             Remove-Item Env:BEAM_COM_ALLOW, Env:BEAM_COM_DNS_UPSTREAM
         }
         Stop-Process -Id $fake.Id -Force -ErrorAction SilentlyContinue
@@ -817,6 +829,17 @@ Set-Content -Path $escript -Encoding ascii -Value @(
     'main(Args) -> io:format("escript: ~p ~p~n", [Args, erlang:system_info(schedulers)]).')
 Check "beam.com" 'escript: \["a","b c"\] 1' @("escript", $escript, "a", "b c")
 Check "beam.com" '(?m)^55\r?$' @("elixir", "-e", "IO.puts(Enum.sum(1..10))")
+# mkdir() of a path that ends with ".." (C89 of docs/UPSTREAM.md).
+Check "beam.com" '(?m)^file_names_check: ok' @("tests/programs/file_names_check.erl")
+# The compiler and make, with the console of this script and as the first
+# program of a new console (C102 and C103 of docs/UPSTREAM.md).
+$consoleDir = Join-Path $Dir "console_check"
+New-Item -ItemType Directory -Path $consoleDir -Force | Out-Null
+$env:BEAM_COM_ERL = "1"
+Check "beam.com" '(?m)^compiled$' @("-noshell", "-eval", "[Dir] = init:get_plain_arguments(), {ok, _} = compile:file('tests/programs/console_check', [{outdir, Dir}]), io:format('compiled~n'), halt().", "-extra", $consoleDir)
+Check "beam.com" '(?m)^console_check: the console of another program: ok@@(?m)^console_check: a new console: ok@@(?m)^console_check: ok' @("-noshell", "-pa", $consoleDir, "-s", "console_check")
+Remove-Item Env:BEAM_COM_ERL
+Remove-Item $consoleDir -Recurse -Force
 foreach ($t in @("mix", "elixir")) {
     New-Item -ItemType HardLink -Path (Join-Path $Dir "$t.com") -Target (Join-Path $Dir "beam.com") -Force | Out-Null
 }

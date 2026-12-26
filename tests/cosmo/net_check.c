@@ -414,8 +414,8 @@ static void check_unix(void)
     net_on = 0;
     check_unix_path("s", SOCK_STREAM);
     check_unix_path("s", SOCK_DGRAM);
-    check_unix_path("s234567890123", SOCK_STREAM);   /* 13 bytes: 15 < 16. */
-    check_unix_path("s2345678901234", SOCK_STREAM);  /* 14 bytes: no copy. */
+    check_unix_path("s234567890123", SOCK_STREAM);   /* 13 bytes: 15 with the family. */
+    check_unix_path("s2345678901234", SOCK_STREAM);
     check_unix_path("s234567", SOCK_DGRAM);
     CHECK(chdir(old) == 0);
     CHECK(rmdir(dir) == 0);

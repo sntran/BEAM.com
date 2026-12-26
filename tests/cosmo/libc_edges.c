@@ -2,10 +2,9 @@
  * Calls functions of the libc of Cosmopolitan with buffers at the edges
  * of a mapping, and prints each function that faults (docs/UPSTREAM.md
  * C33 and C34). It also makes the command line of a process of Windows for
- * each short argument, and reads it again (C86). scripts/steps.sh (step_test) builds it with cosmocc two
- * times: without the wraps of the emulator, for the log, and with them
- * (-DBEAM_COM_LIBC_WRAPS and the --wrap flags of LIBC_WRAPS), where no
- * function must fault, and each argument must come back.
+ * each short argument, and reads it again (C86). scripts/steps.sh
+ * (step_test) builds it with cosmocc: no function must fault, and each
+ * argument must come back. The libc of Cosmopolitan 4.0.2 failed here.
  *
  * END: the last byte of each buffer is the last byte of a mapping.
  * START: the first byte of each buffer is the first byte of a mapping,
@@ -25,10 +24,6 @@
 #include <uchar.h>
 #include <unistd.h>
 #include <wchar.h>
-
-#ifdef BEAM_COM_LIBC_WRAPS
-#include "../../c_src/cosmo/beam_com_libc.h"
-#endif
 
 #define MAX_LEN 80
 

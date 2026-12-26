@@ -199,6 +199,13 @@ check_once() {
         fi
         [ $ok -eq 1 ] && echo "PASS: $name"
     fi
+    # A failed check shows the lines that the log does not have yet: the
+    # cause can be there, for example a warning of the compiler.
+    if [ "$bad" = 1 ] && [ "$lines" -gt 200 ]; then
+        echo "The lines 41 to $((lines - 40)) of $name (the last 2000 of them):"
+        sed -n "41,$((lines - 40))p" "$tmp" | tail -n 2000
+        echo "The end of the lines of $name."
+    fi
 }
 
 # check NAME PATTERN ARGS...: run the program NAME of DIR with ARGS, and
@@ -341,8 +348,8 @@ check_status 1 beam.com 'the arguments of the program come after "--"' x.erl y
 # The --strace flag of the Cosmopolitan runtime (README, "Debugging").
 check beam.com 'SYS @@Erlang/OTP  : ' --strace --version
 # A port program gets only the descriptors 0, 1 and 2 of the emulator, as
-# with the BEAM. On macOS, the closefrom() of erl_child_setup closed
-# nothing (C37 of docs/UPSTREAM.md). The list also has the descriptors of
+# with the BEAM. On macOS, the closefrom() of cosmocc 4.0.2 closed nothing
+# (C37 of docs/UPSTREAM.md). The list also has the descriptors of
 # ls: on Linux, 3 for /dev/fd. On macOS, fts_open() opens "." as 3, and
 # then /dev/fd as 4.
 fds_eval='P = open_port({spawn_executable, "/bin/ls"}, [binary, exit_status, {args, ["/dev/fd"]}]),
@@ -634,7 +641,7 @@ if [ -d examples ]; then
         tests/programs/peer_check.erl -o "$dir/peer_check.b.com"
     if [ -f "$dir/peer_check.b.com" ]; then
         peer_line='release [0-9][0-9]*, sum 6, own code true, error boom, bytes 1000000, sent 1000000'
-        check peer_check.b.com "^peer standard_io: $peer_line\$@@^peer tcp: $peer_line\$@@^exit status 3\$@@^cmd hello\$@@^slow reader 200000\$@@^halt reader 4097\$@@^closed listen socket refused\$@@^find executable true\$@@^script ok\$@@^nouse_stdio fd ping\$@@^arguments true\$"
+        check peer_check.b.com "^peer standard_io: $peer_line\$@@^peer tcp: $peer_line\$@@^exit status 3\$@@^cmd hello\$@@^slow reader 200000\$@@^halt reader 65537\$@@^closed listen socket refused\$@@^find executable true\$@@^script ok\$@@^nouse_stdio fd ping\$@@^arguments true\$"
     fi
     # beam_com_fd (c_src/fd/beam_com_fd.c): the descriptor of a listener
     # over a Unix socket, with the native control message of each system.
@@ -759,6 +766,9 @@ if [ -d examples ]; then
             tests/programs/keccak_check.erl -- "$dir/keccak"
         ;;
     esac
+    # The memory that a NIF library gets from the system itself
+    # (tests/cosmo/mem_check.c, from build.yml).
+    [ ! -f "$dir/mem_check.com" ] || check mem_check.com '^mem_check: ok$'
     # A small NIF library of Linux (tests/cosmo/so_probe.c, from build.yml)
     # for the CPU: the registers x18 and x28 on aarch64, the threads, the
     # callbacks, setjmp(), the signals of Linux, nftw() and the unwinder.
@@ -771,7 +781,7 @@ if [ -d examples ]; then
     if [ -f "$dir/so_probe.so" ]; then
         case $so_probe in
         ?*)
-            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: 4 threads with the locks of an older g++ (7): ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok$@@^so_probe_check: 2 libraries in the folder of the NIF: ok$@@^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok$@@^so_probe_check: raw system calls of Linux (31): ok$@@^so_probe_check: raw system calls of Linux for files (524287): ok$@@^so_probe_check: epoll and eventfd of Linux ([0-9-]*): ok$@@^so_probe_check: raw system calls of epoll and eventfd ([0-9-]*): ok$@@^so_probe_check: more of epoll and eventfd ([0-9a-z]*): ok$@@^so_probe_check: 64 mappings of 4 GB with PROT_NONE ([0-9a-z]*): ok$@@^so_probe_check: the network functions of Linux (4095): ok$@@^so_probe_check: the settings of a terminal (127): ok$@@^so_probe_check: handlers of SIGSEGV and SIGILL, and new code (7): ok$@@^so_probe_check: a library that is not in the folder: an error that names it: ok$@@^so_probe_check: the initial exec model of thread-local data: ok$@@^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
+            check beam.com '^so_probe_check: load: ok$@@^so_probe_check: 1000 calls of the program: ok$@@^so_probe_check: 16 threads, 16 key destructors, 1 call of pthread_once: ok$@@^so_probe_check: 4 threads with the locks of an older g++ (7): ok$@@^so_probe_check: the mutexes and condition variables of Linux (127): ok$@@^so_probe_check: qsort of 10000 integers: ok$@@^so_probe_check: 1000 resources and their destructors: ok$@@^so_probe_check: 1000 calls through enif_schedule_nif: ok$@@^so_probe_check: 8 threads of enif_thread_create: ok$@@^so_probe_check: setjmp and longjmp of the library, 3 forms: ok$@@^so_probe_check: sigaction, raise and pthread_sigmask of Linux: ok$@@^so_probe_check: nftw of 3 files and 2 folders: ok$@@^so_probe_check: the signal mask of sigsetjmp and siglongjmp: ok$@@^so_probe_check: 2 libraries in the folder of the NIF: ok$@@^so_probe_check: dlopen, dlsym, dlerror and dladdr of a library: ok$@@^so_probe_check: raw system calls of Linux (31): ok$@@^so_probe_check: raw system calls of Linux for files (524287): ok$@@^so_probe_check: epoll and eventfd of Linux ([0-9-]*): ok$@@^so_probe_check: raw system calls of epoll and eventfd ([0-9-]*): ok$@@^so_probe_check: more of epoll and eventfd ([0-9a-z]*): ok$@@^so_probe_check: 64 mappings of 4 GB with PROT_NONE ([0-9a-z]*): ok$@@^so_probe_check: a file with memory of the library: ok$@@^so_probe_check: the network functions of Linux (4095): ok$@@^so_probe_check: the settings of a terminal (127): ok$@@^so_probe_check: handlers of SIGSEGV and SIGILL, and new code (7): ok$@@^so_probe_check: a library that is not in the folder: an error that names it: ok$@@^so_probe_check: the initial exec model of thread-local data: ok$@@^so_probe_check: the unwinder: 2 personality routines, a cleanup, and [0-9]* frames: ok$@@^so_probe_check: 50 processes at a time: ok$@@^so_probe_check: ok$' \
                 tests/programs/so_probe_check.erl -- "$dir"
             ;;
         *)
@@ -1337,19 +1347,13 @@ time.sleep(120)' "$claims/in/srv.sock" &
         if [ "$os" = linux ]; then
             supervisor='the supervisor checks the calls@@'
         fi
-        # sendmsg needs the promise sendfd of pledge() on Linux, which
-        # only --allow-run gives (docs/SANDBOX.md).
-        msgerr=eacces
-        if [ "$os" = linux ]; then
-            msgerr=eperm
-        fi
-        check sandbox_none.com "${supervisor}"'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg 127.0.0.1: error '"$msgerr"'@@done' \
+        check sandbox_none.com "${supervisor}"'connect a.test.example: ok@@connect big.test.example: ok@@connect alias.test.example: ok@@connect test.example: error nxdomain@@connect other.example: error nxdomain@@connect a.test.example: error eacces@@connect 127.0.0.2: error eacces@@udp 127.0.0.1: error eacces@@nifconnect a.test.example: ok@@nifconnect 127.0.0.2: error eacces@@nifudp 127.0.0.1: error eacces@@nifmsg a.test.example: ok@@nifmsg 127.0.0.1: error eacces@@done' \
             connect a.test.example "$tcp" connect big.test.example "$tcp" \
             connect alias.test.example "$tcp" connect test.example "$tcp" \
             connect other.example "$tcp" connect a.test.example "$dns" \
             connect 127.0.0.2 "$tcp" udp 127.0.0.1 "$dns" \
             nifconnect a.test.example "$tcp" nifconnect 127.0.0.2 "$tcp" \
-            nifudp 127.0.0.1 "$dns" nifmsg 127.0.0.1 "$dns"
+            nifudp 127.0.0.1 "$dns" nifmsg a.test.example "$tcp" nifmsg 127.0.0.1 "$dns"
         # On Linux, without the supervisor of the calls: the wraps of the
         # libc (as on the other systems).
         if [ "$os" = linux ]; then
@@ -1697,9 +1701,8 @@ if [ -d examples ]; then
         escript tests/programs/git_sha1dc_check.escript
 fi
 # A Unix socket with a short path (C53 of docs/UPSTREAM.md): bind() of
-# Cosmopolitan refuses an address of fewer than 16 bytes, and the wrap of
-# bind() (c_src/cosmo/beam_com_net.c) makes it longer. A server and a
-# client talk through a stream socket with a path of 1 byte and of 14
+# Cosmopolitan 4.0.2 refused an address of fewer than 16 bytes. A server
+# and a client talk through a stream socket with a path of 1 byte and of 14
 # bytes, and through two datagram sockets.
 cat > "$tmp.unix.escript" <<'ESCRIPT'
 #!/usr/bin/env escript
@@ -1748,6 +1751,9 @@ ln -s "$tmp.loop2" "$tmp.loop1"
 ln -s "$tmp.loop1" "$tmp.loop2"
 check beam.com '^eloop$' elixir -e "{:error, e} = File.read(\"$tmp.loop1\"); IO.puts(e)"
 rm -f "$tmp.loop1" "$tmp.loop2"
+# The names of new files, and mkdir() of a path that ends with ".." (C89
+# of docs/UPSTREAM.md).
+check beam.com '^file_names_check: ok$' tests/programs/file_names_check.erl
 check beam.com '^Mix 1\.' mix --version
 if [ -f "$dir/beam.com" ]; then
     here=$(pwd)
