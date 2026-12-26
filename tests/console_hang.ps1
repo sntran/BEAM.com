@@ -1,4 +1,6 @@
-param([int]$Count = 40)
+param([int]$Count = 40, [string]$Mode = "handles")
+$log = Join-Path (Get-Location).Path "trace.log"
+if ($Mode -eq "trace") { $env:CONSOLE_TRACE = $log }
 $env:BEAM_COM_ERL = "1"
 $env:BEAM_COM_VERBOSE = "1"
 Get-ChildItem bin
@@ -11,6 +13,7 @@ $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
 Write-Host "cdb: $(Test-Path $cdb)"
 $hangs = 0
 for ($n = 1; $n -le $Count; $n++) {
+    Remove-Item $log -ErrorAction SilentlyContinue
     $t = Get-Date
     $p = Start-Process -PassThru -NoNewWindow -FilePath $exe -ArgumentList @("-noshell", "-pa", $dir, "-s", "console_check") -RedirectStandardOutput out.txt -RedirectStandardError err.txt
     $null = $p.Handle
@@ -32,10 +35,11 @@ for ($n = 1; $n -le $Count; $n++) {
     foreach ($c in $child) {
         Write-Host "== threads of $($c.ProcessId)"
         (Get-Process -Id $c.ProcessId).Threads | ForEach-Object { "{0} {1} {2} cpu {3}" -f $_.Id, $_.ThreadState, $_.WaitReason, $_.TotalProcessorTime.TotalMilliseconds }
-        if (Test-Path $cdb) { & $cdb -p $c.ProcessId -c "~*k 30; qd" | Select-Object -Last 700 }
+        if (Test-Path $cdb) { & $cdb -p $c.ProcessId -c "!handle 0 f; ~28s; k 5; dq @rsp L1c0; ~5s; k 5; ~0s; k 5; dq @rsp L80; qd" | Select-Object -Last 1500 }
     }
     Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $t -and $_.Name -in "beam.exe", "powershell.exe", "make.exe", "cc.exe", "sh.exe" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $log) { Write-Host "== trace: $((Get-Item $log).Length) bytes"; Get-Content $log -Tail 700 }
     if ($hangs -ge 2) { break }
 }
 Write-Host "result: $hangs hangs in $([Math]::Min($n, $Count)) starts"

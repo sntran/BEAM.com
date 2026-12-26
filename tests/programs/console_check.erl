@@ -78,7 +78,11 @@ new_console(Dir, File) ->
                            windows(Exe), "' -ArgumentList ", Quoted, "; "
                            "if (!$p.WaitForExit(120000)) { $p.Kill(); 'no end in 120 s' }"],
                 run(Dir, os:find_executable("powershell"),
-                    ["-NoProfile", "-Command", lists:flatten(Command)], []);
+                    ["-NoProfile", "-Command", lists:flatten(Command)],
+                    case os:getenv("CONSOLE_TRACE") of
+                        false -> [];
+                        Log -> [{"STRACE", "1"}, {"KPRINTF_LOG", Log}]
+                    end);
             _ ->
                 run(Dir, Exe, Args, [])
         end,
