@@ -22,8 +22,8 @@ See [`docs/BUILDING.md`](docs/BUILDING.md) and
 
 ```sh
 make toolchain               # cosmocc, with its GNU make
-build/cosmocc/bin/make       # all the steps: build/beam.com
-build/cosmocc/bin/make unit  # the tests of the Mix project, with coverage
+build/cosmocc/bin/gmake       # all the steps: build/beam.com
+build/cosmocc/bin/gmake unit  # the tests of the Mix project, with coverage
 tests/run.sh build           # the behavior tests
 ```
 

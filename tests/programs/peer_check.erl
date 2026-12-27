@@ -20,19 +20,21 @@
 %%   slow reader 200000
 %%
 %% Then the bytes that a port program gets when the VM halts right after a
-%% write of 4097 bytes, and the program reads only after 300 ms. On
-%% Windows, the pipe holds 4096 bytes, and 1 byte waits in the pipe at the
+%% write of 65537 bytes, and the program reads only after 300 ms. On
+%% Windows, the pipe holds 65536 bytes, and 1 byte waits in the pipe at the
 %% halt (docs/UPSTREAM.md, C16):
 %%
-%%   halt reader 4097
+%%   halt reader 65537
 %%
 %% Then, on Windows only, a native port program that waits in large reads
-%% (the free space of the write end of the pipe is then 0), and on each
-%% system a listen socket that a port program must not get,
-%% os:find_executable/1 (on Windows, with the suffix .exe), a "#!" script
-%% as a port program, and a port program with nouse_stdio (fds 3 and 4):
+%% (the free space of the write end of the pipe is then 0), and PowerShell,
+%% which needs a console (docs/UPSTREAM.md, C102). Then, on each system, a
+%% listen socket that a port program must not get, os:find_executable/1 (on
+%% Windows, with the suffix .exe), a "#!" script as a port program, and a
+%% port program with nouse_stdio (fds 3 and 4):
 %%
 %%   native reader true
+%%   powershell ok
 %%   closed listen socket refused
 %%   find executable true
 %%   script ok
@@ -57,6 +59,7 @@ main(_) ->
     slow_reader(200000),
     halt_reader(Exe),
     native_reader(),
+    powershell(),
     closed_socket(Exe),
     find_executable(),
     script(Exe),
@@ -83,7 +86,7 @@ port_output(Port, Acc, What) ->
 
 %% The own file in erl mode gives its arguments back.
 arguments(Exe) ->
-    Args = ["-DV=\\\"1.0\\\"", "a\\\"b c\\\"", "\\\\\"", "\"a\" b", "c:\\d e\\", "caf\x{e9}", "", "end"],
+    Args = ["-DV=\\\"1.0\\\"", "a\\\"b c\\\"", "\\\\\"", "\"a\" b", "d\\d e\\", "caf\x{e9}", "", "end"],
     Code = "io:format(\"~w.~n\", [init:get_plain_arguments()]), halt().",
     Port = open_port({spawn_executable, Exe},
                      [binary, exit_status, {env, [{"BEAM_COM_ERL", "1"}]},
@@ -112,6 +115,27 @@ native_reader() ->
             io:format("native reader ~p~n", [Ok]);
         _ ->
             ok
+    end.
+
+%% On Windows: PowerShell needs a console, but this process can have none, or
+%% one with no window, for example in CI.
+powershell() ->
+    case os:type() of
+        {unix, windows} ->
+            Port = open_port({spawn_executable, os:find_executable("powershell")},
+                             [binary, exit_status,
+                              {args, ["-NoProfile", "-Command", "Write-Output ok; exit 3"]}]),
+            io:format("powershell ~ts~n", [powershell(Port, <<>>)]);
+        _ ->
+            ok
+    end.
+
+powershell(Port, Acc) ->
+    receive
+        {Port, {data, Data}} -> powershell(Port, <<Acc/binary, Data/binary>>);
+        {Port, {exit_status, 3}} -> string:trim(Acc);
+        {Port, {exit_status, Status}} -> io_lib:format("~s, status ~b", [string:trim(Acc), Status])
+    after 60000 -> "no end in 60 s"
     end.
 
 native_lines(_Port, 10001) ->
@@ -192,7 +216,7 @@ slow_output(Port, Acc) ->
             erlang:halt(1)
     end.
 
-%% A node that writes 4097 bytes to a port program and halts at once. The
+%% A node that writes 65537 bytes to a port program and halts at once. The
 %% program reads its input after 300 ms, and writes the number of bytes to
 %% a file.
 %%
@@ -201,6 +225,12 @@ slow_output(Port, Acc) ->
 %% halt waits at most 2 s for the byte in the pipe, and the start of sh
 %% alone can take more time on a slow computer: CI on Windows arm64 once
 %% got 4096.
+%%
+%% The sh of FreeBSD and NetBSD runs the last command in its own process.
+%% The ":" at the end keeps wc out of this process: the ">" of wc would
+%% close the output of the port program before wc reads its input, and a
+%% port closes, with the bytes that wait, when its program closes its
+%% output.
 halt_reader(Exe) ->
     Dir = filename:dirname(Exe),
     File = filename:join(Dir, "peer_check_halt.txt"),
@@ -209,11 +239,11 @@ halt_reader(Exe) ->
     _ = file:delete(Ready),
     Code = lists:flatten(
              io_lib:format("P = open_port({spawn, \"sh -c ': > peer_check_ready.txt; sleep 0.3;"
-                           " wc -c > peer_check_halt.txt'\"}, [binary, use_stdio, {cd, ~p}]),"
+                           " wc -c > peer_check_halt.txt; :'\"}, [binary, use_stdio, {cd, ~p}]),"
                            " W = fun W(0) -> ok; W(N) -> case filelib:is_regular(~p) of"
                            " true -> ok; false -> timer:sleep(10), W(N - 1) end end,"
                            " W(6000),"
-                           " port_command(P, binary:copy(<<\"h\">>, 4097)), halt().",
+                           " port_command(P, binary:copy(<<\"h\">>, 65537)), halt().",
                            [Dir, Ready])),
     Port = erl_port(Exe, Code, []),
     _ = port_output(Port, [], "halt reader"),

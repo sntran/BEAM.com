@@ -47,7 +47,7 @@ permissions:
 
 env:
   OTP_VERSION: "29.2"
-  COSMOCC_VERSION: "4.0.2-patched.9"
+  COSMOCC_VERSION: "5.1.0-patched.3"
   OPENSSL_VERSION: "4.0.4"
   EMSDK_VERSION: "6.0.10"
   # The line Commit of "beam.com --version". The merge commit that GitHub
@@ -256,7 +256,7 @@ jobs:
           command -v ld64.lld || ls /usr/bin/ld64.lld*
 
       - name: Build
-        run: build/cosmocc/bin/make
+        run: build/cosmocc/bin/gmake
 
       - name: Upload ${{ matrix.out }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -302,7 +302,8 @@ jobs:
 
       # The check of the writes to a pipe (c_src/cosmo/beam_com_pipe.c),
       # of the pipe of the SSH agent (c_src/cosmo/beam_com_agent.c), of the
-      # sends on a non-blocking socket (c_src/cosmo/beam_com_sock.c), and of
+      # sends on a non-blocking socket (c_src/cosmo/beam_com_sock.c), of the
+      # memory of a NIF library (C99 of docs/UPSTREAM.md), and of
       # the copies of the programs of the zip (c_src/cosmo/beam_com_zipexec.c),
       # for the job test: tests/run.ps1 runs them on Windows.
       - name: Build the check of the pipe writes
@@ -312,6 +313,7 @@ jobs:
             tests/cosmo/pipe_check.c
           build/cosmocc/bin/cosmocc -O2 -o build/agent_check.com tests/cosmo/agent_check.c
           build/cosmocc/bin/cosmocc -O2 -Wl,--wrap=send -o build/sock_check.com tests/cosmo/sock_check.c
+          build/cosmocc/bin/cosmocc -O2 -o build/mem_check.com tests/cosmo/mem_check.c
           CC=build/cosmocc/bin/cosmocc sh tests/cosmo/zipexec_check.sh build
           # Windows on ARM64: the check of the libc with the Windows layer
           # for aarch64, with the loader in its zip, and the loader.
@@ -489,6 +491,7 @@ jobs:
             build/pipe_check.com
             build/agent_check.com
             build/sock_check.com
+            build/mem_check.com
             build/zipexec_check.com
             build/win_arm64_check.com
             build/win_arm64_regs.com
@@ -516,7 +519,7 @@ jobs:
 
       - name: Test
         timeout-minutes: 5
-        run: BEAM_COM_VERBOSE=1 timeout 120 build/cosmocc/bin/make test
+        run: BEAM_COM_VERBOSE=1 timeout 120 build/cosmocc/bin/gmake test
 
       # The file formats of the output and of a program that it built
       # (tests/check_format.sh): ZIP, PE, ELF and Mach-O. The Mach-O check

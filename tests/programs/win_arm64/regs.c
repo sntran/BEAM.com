@@ -7,8 +7,12 @@
 //   1. Does a value of the program in x18 stay in x18 when Windows
 //      interrupts the thread, or does Windows put the TEB back?
 //   2. Does each thread keep its own value in tpidr_el0?
-//   3. What does a signal handler of Cosmopolitan see in x18, when the
-//      signal comes while x18 holds another value?
+//
+// A signal while x18 holds another value has no answer here: since 5.1.0,
+// the signal handler of Cosmopolitan reads the TEB from x18. This is no
+// problem for a library: Cosmopolitan stops a thread for a signal only in
+// the code of the program, and no code of the program runs with the x18 of
+// a library (docs/NIFS.md).
 //
 // Each answer is one line. The program always exits with 0, and the last
 // line is "regs: done". On another system or CPU it prints "regs: skip".
@@ -16,7 +20,6 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
-#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -100,11 +103,12 @@ static uint64_t x18_spin(uint64_t n, uint64_t *seen)
     return bad;
 }
 
-static uint64_t tpidr_read(void)
+/* fixupobj of cosmocc changes "mrs xN, tpidr_el0" to "mov xN, x28", but not
+ * in this section. */
+__attribute__((section(".privileged.tpidr"), noinline)) static uint64_t tpidr_read(void)
 {
     uint64_t v;
-    /* fixupobj of cosmocc keeps an mrs that hint #0x7f follows. */
-    __asm__ volatile("mrs %0, tpidr_el0\n\thint #0x7f" : "=r"(v));
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(v));
     return v;
 }
 
@@ -143,32 +147,9 @@ static void *tpidr_thread(void *arg)
     return NULL;
 }
 
-/* The signal test: the handler records x18 at its start. */
-static _Atomic uint64_t sig_x18;
-static _Atomic int sig_count;
-static volatile int sig_stop;
-
-static void on_signal(int sig)
-{
-    uint64_t v;
-    (void)sig;
-    __asm__ volatile("mov %0, x18" : "=r"(v));
-    atomic_store(&sig_x18, v);
-    atomic_fetch_add(&sig_count, 1);
-}
-
-static void *sig_thread(void *arg)
-{
-    uint64_t seen;
-    (void)arg;
-    while (!sig_stop)
-        x18_spin(20000000, &seen);
-    return NULL;
-}
-
 int main(void)
 {
-    pthread_t t[THREADS], s;
+    pthread_t t[THREADS];
     uint64_t teb, main_before, main_after;
     int i;
 
@@ -201,21 +182,6 @@ int main(void)
     printf("regs: tpidr_el0 of %d threads over yields and sleeps: %llu reads found "
            "another value\n",
            THREADS, (unsigned long long)tpidr_bad);
-
-    /* Last: a crash here must not hide the lines above. */
-    printf("regs: signals while x18 holds another value: start\n");
-    signal(SIGUSR1, on_signal);
-    pthread_create(&s, NULL, sig_thread, NULL);
-    usleep(100000);
-    for (i = 0; i < 20; i++) {
-        pthread_kill(s, SIGUSR1);
-        usleep(20000);
-    }
-    sig_stop = 1;
-    pthread_join(s, NULL);
-    printf("regs: signals while x18 holds another value: %d handled, the handler saw "
-           "x18 %#llx\n",
-           (int)sig_count, (unsigned long long)sig_x18);
     printf("regs: done\n");
     return 0;
 }

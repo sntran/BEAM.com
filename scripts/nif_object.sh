@@ -26,10 +26,10 @@ for cpu in x86_64 aarch64; do
     [ -f "$a" ] || { echo "nif_object: no file $a" >&2; exit 1; }
     "$C/bin/$cpu-linux-cosmo-ld" -r -u "$init" -o "$tmp/$cpu.o" "$a" \
         "$C/$cpu-linux-cosmo/lib/libcxx.a"
-    "$C/bin/$cpu-unknown-cosmo-objcopy" --keep-global-symbol="$init" --strip-debug \
+    "$C/bin/$cpu-linux-cosmo-objcopy" --keep-global-symbol="$init" --strip-debug \
         "$tmp/$cpu.o" "$tmp/$lib.$cpu.o"
     # An archive with no LIB_nif_init gives an object with no code.
-    "$C/bin/$cpu-unknown-cosmo-nm" -g --defined-only "$tmp/$lib.$cpu.o" |
+    "$C/bin/$cpu-linux-cosmo-nm" -g --defined-only "$tmp/$lib.$cpu.o" |
         grep -q " T $init\$" || { echo "nif_object: $a has no function $init" >&2; exit 1; }
     mv "$tmp/$lib.$cpu.o" "$out/$file.$cpu.o"
 done

@@ -1,5 +1,5 @@
 # Build BEAM.com with GNU make 4.3 or later: the make of cosmocc
-# (build/cosmocc/bin/make, after "make toolchain"), or another GNU make.
+# (build/cosmocc/bin/gmake, after "make toolchain"), or another GNU make.
 #
 #   make                 all the steps of the build (not test and unit)
 #   make STEP...         the steps, and each step that they need first

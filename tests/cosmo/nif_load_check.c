@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
+#include <sys/socket.h>
 
 static int failures;
 
@@ -30,6 +31,18 @@ static int failures;
 int host_value = 10;
 int host_add(int a, int b) { return a + b; }
 
+#if defined(__x86_64__)
+#define TLS_REGS                                                               \
+    TLS_REG(rbx) TLS_REG(rcx) TLS_REG(rdx) TLS_REG(rdi) TLS_REG(rsi)           \
+    TLS_REG(rbp) TLS_REG(r8) TLS_REG(r9) TLS_REG(r10) TLS_REG(r11)             \
+    TLS_REG(r12) TLS_REG(r13) TLS_REG(r14) TLS_REG(r15) TLS_REG(rax)
+#define TLS_REG(r)                                                             \
+    extern char get_tls_##r[] __asm__("__get_tls_" #r);                        \
+    extern char add_tls_##r[] __asm__("__add_tls_" #r);
+TLS_REGS
+#undef TLS_REG
+#endif
+
 #define SYM(n) { #n, (void *)&n }
 static const struct {
     const char *name;
@@ -37,7 +50,13 @@ static const struct {
 } host_syms[] = {
     SYM(host_add), SYM(host_value), SYM(snprintf), SYM(strlen), SYM(memcpy),
     SYM(memset), SYM(qsort), SYM(malloc), SYM(free), SYM(sqrt), SYM(pow),
-    SYM(floor), SYM(__errno_location), SYM(EINVAL), SYM(O_CREAT), SYM(ERANGE),
+    SYM(floor), SYM(__errno_location), SYM(SOL_SOCKET), SYM(SO_REUSEADDR),
+#if defined(__x86_64__)
+    /* The thread pointer, for the code of cosmocc. */
+#define TLS_REG(r) { "__get_tls_" #r, get_tls_##r }, { "__add_tls_" #r, add_tls_##r },
+    TLS_REGS
+#undef TLS_REG
+#endif
 };
 
 /* The lookup gives no address for this name. */
@@ -411,8 +430,8 @@ int main(void)
     char err[512], buf[64];
     struct bcn_module *m, *m2;
     uintptr_t lo, hi;
-    int ei = 0, oc = 0, x;
-    int (*a_constructors)(void), (*a_switch)(int), (*a_errno_values)(int *, int *);
+    int sock = 0, reuse = 0, x;
+    int (*a_constructors)(void), (*a_switch)(int), (*a_system_values)(int *, int *);
     int (*a_format)(char *, size_t, int), (*a_sort)(void), (*a_call_table)(int, int);
     int (*a_host)(void), (*a_weak_is_null)(void), (*a_other_part)(void), (*a_bss)(void);
     int (*a_bump)(void), (*a_heap)(void), (*bump2)(void);
@@ -435,7 +454,7 @@ int main(void)
 #define GET(name) CHECK((*(void **)&name = bcn_symbol(m, #name)) != NULL)
     GET(a_constructors);
     GET(a_switch);
-    GET(a_errno_values);
+    GET(a_system_values);
     GET(a_format);
     GET(a_sort);
     GET(a_call_table);
@@ -465,8 +484,8 @@ int main(void)
         CHECK(a_switch(x) == switch_values[x]);
     CHECK(a_switch(-3) == -1);
     errno = 0;
-    CHECK(a_errno_values(&ei, &oc));
-    CHECK(ei == EINVAL && oc == O_CREAT);
+    CHECK(a_system_values(&sock, &reuse));
+    CHECK(sock == SOL_SOCKET && reuse == SO_REUSEADDR);
     CHECK(errno == ERANGE);
     CHECK(a_format(buf, sizeof(buf), 7) == 9 && !strcmp(buf, "n=7 len=6"));
     CHECK(a_sort());
@@ -505,6 +524,9 @@ int main(void)
     refused((const unsigned char *)"\177ELFxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", 64,
             "not a 64-bit little-endian ELF object");
     refused(other, othern, "an object of a different CPU");
+#if defined(__x86_64__)
+    refused(oldtls_x86_64, sizeof(oldtls_x86_64), "for Cosmopolitan 4");
+#endif
     tls_checks(tls, tlsn, tlsbig, tlsbign);
     /* The dead sections: the object loads with no dead_missing_* in the
      * program, and its dead code and constants do not go into memory.

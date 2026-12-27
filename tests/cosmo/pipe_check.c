@@ -6,9 +6,11 @@
  *   full pipe, a write gives 1 byte that waits in the pipe, then EAGAIN.
  *   select() does not report the pipe while the byte waits, and the CPU
  *   stays free.
- * - A blocking reader that waits in a read of 1, 4095, 4096 or 65536
+ * - A blocking reader that waits in a read of 1, 4096, 65535 or 65536
  *   bytes gets all the data. On Windows, this reader makes the free space
  *   of the write end smaller, also to 0 for an empty pipe.
+ * - A reader that takes one byte at a time does not make the writer write
+ *   one byte at a time.
  * - After the close of the write end, the reader gets the byte that waits,
  *   and then the end of the file.
  * - After the reader closes its end, a write gives EPIPE, also when
@@ -47,6 +49,9 @@ static int failures;
     } while (0)
 
 #define TOTAL (1 << 20)
+/* The bytes that a pipe of Cosmopolitan holds on Windows (64 KiB since
+ * 5.1.0, 4 KiB before). */
+#define HOLDS 65536
 /* The data for each blocking reader. */
 #define PART (128 << 10)
 
@@ -160,6 +165,51 @@ static void blocking_reader(size_t size, int late_ms)
     CHECK(memcmp(r.got, data, PART) == 0);
     printf("pipe_check: reads of %zu bytes, %d ms late: %zu bytes, %d ms\n",
            size, late_ms, r.ngot, (int)(now_ms() - t0));
+    free(r.got);
+}
+
+/* A reader that takes one byte at a time. The writer writes as ERTS does:
+ * after a write of a part of the data, it waits with select(). On Windows,
+ * select() must wait for free space, so the writer does not write one byte
+ * at a time too. */
+static void byte_reader(void)
+{
+    struct reader r = {0};
+    int fds[2], writes = 0, ms;
+    int64_t t0 = now_ms();
+    size_t sent = 0;
+    pthread_t t;
+    ssize_t n;
+
+    CHECK(pipe(fds) == 0);
+    CHECK(fcntl(fds[1], F_SETFL, O_NONBLOCK) == 0);
+    r.fd = fds[0];
+    r.size = 1;
+    r.total = PART;
+    r.got = malloc(PART);
+    CHECK(pthread_create(&t, 0, reader, &r) == 0);
+    while (sent < PART) {
+        n = __wrap_write(fds[1], data + sent, PART - sent);
+        if (n < 0 && errno != EAGAIN)
+            break;
+        if (n > 0)
+            sent += n;
+        writes++;
+        if (sent < PART && !writable(fds[1], 2000))
+            break;
+    }
+    CHECK(sent == PART);
+    beam_com_pipe_forget(fds[1]);
+    close(fds[1]);
+    pthread_join(t, 0);
+    close(fds[0]);
+    CHECK(r.ngot == PART);
+    CHECK(memcmp(r.got, data, PART) == 0);
+    ms = (int)(now_ms() - t0);
+    printf("pipe_check: a reader of single bytes: %d writes, %d ms\n", writes, ms);
+    /* Each write came after 4096 free bytes, or after a wait of 5 ms and
+     * perhaps one more write of 1 byte. */
+    CHECK(!IsWindows() || writes < PART / 4096 + 2 * ms / PIPE_STEP_MS + 5);
     free(r.got);
 }
 
@@ -325,7 +375,7 @@ static void exit_check(int delay_ms, size_t size, int close_fd, int min_ms,
 
 int main(int argc, char **argv)
 {
-    static const size_t sizes[] = {1, 4095, 4096, 65536};
+    static const size_t sizes[] = {1, 4096, HOLDS - 1, HOLDS};
     struct reader r = {0};
     int fds[2], i;
     size_t sent = 0;
@@ -345,9 +395,8 @@ int main(int argc, char **argv)
     CHECK(fcntl(fds[0], F_SETFL, O_NONBLOCK) == 0);
 
     if (IsWindows()) {
-        /* Cosmopolitan makes a pipe of 4 KiB. */
-        n = __wrap_write(fds[1], data, 10000);
-        CHECK(n == 4096);
+        n = __wrap_write(fds[1], data, HOLDS + 10000);
+        CHECK(n == HOLDS);
         sent = n > 0 ? n : 0;
         /* One byte waits in the pipe, then EAGAIN. */
         n = __wrap_write(fds[1], data + sent, 100);
@@ -379,22 +428,23 @@ int main(int argc, char **argv)
         blocking_reader(sizes[i], 0);
         blocking_reader(sizes[i], 300);
     }
+    byte_reader();
 
     /* The close of the write end while a byte waits: the reader gets the
      * byte, then the end of the file. */
     if (IsWindows()) {
-        static unsigned char in[8192];
+        static unsigned char in[HOLDS + 4096];
         size_t got = 0;
         CHECK(pipe(fds) == 0);
         CHECK(fcntl(fds[1], F_SETFL, O_NONBLOCK) == 0);
-        CHECK(__wrap_write(fds[1], data, 4096) == 4096);
-        CHECK(__wrap_write(fds[1], data + 4096, 100) == 1);
+        CHECK(__wrap_write(fds[1], data, HOLDS) == HOLDS);
+        CHECK(__wrap_write(fds[1], data + HOLDS, 100) == 1);
         beam_com_pipe_forget(fds[1]);
         close(fds[1]);
         while ((n = read(fds[0], in + got, sizeof(in) - got)) > 0)
             got += n;
         CHECK(n == 0);
-        CHECK(got == 4097);
+        CHECK(got == HOLDS + 1);
         CHECK(memcmp(in, data, got) == 0);
         close(fds[0]);
     }
@@ -424,16 +474,16 @@ int main(int argc, char **argv)
         close(fds[1]);
     }
 
-    /* The exit of the writer. With 4097 bytes, 1 byte waits in the full
-     * pipe on Windows: the reader that reads 300 ms late gets it, also
+    /* The exit of the writer. With HOLDS + 1 bytes, 1 byte waits in the
+     * full pipe on Windows: the reader that reads 300 ms late gets it, also
      * after the close of the pipe. A reader that never reads (4 s late)
-     * holds the exit for PIPE_EXIT_MS. With 4096 bytes, no byte waits, and
+     * holds the exit for PIPE_EXIT_MS. With HOLDS bytes, no byte waits, and
      * the exit does not wait. */
-    exit_check(300, 4097, 0, 0, PIPE_EXIT_MS + 1000, 1);
-    exit_check(300, 4097, 1, 0, PIPE_EXIT_MS + 1000, 1);
-    exit_check(4000, 4097, 0, IsWindows() ? PIPE_EXIT_MS - 100 : 0,
+    exit_check(300, HOLDS + 1, 0, 0, PIPE_EXIT_MS + 1000, 1);
+    exit_check(300, HOLDS + 1, 1, 0, PIPE_EXIT_MS + 1000, 1);
+    exit_check(4000, HOLDS + 1, 0, IsWindows() ? PIPE_EXIT_MS - 100 : 0,
                PIPE_EXIT_MS + 1000, 0);
-    exit_check(1000, 4096, 0, 0, PIPE_EXIT_MS / 2, 1);
+    exit_check(1000, HOLDS, 0, 0, PIPE_EXIT_MS / 2, 1);
 
     if (failures) {
         printf("pipe_check: %d failures\n", failures);

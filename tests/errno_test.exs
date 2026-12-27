@@ -1,10 +1,10 @@
 defmodule BeamCom.ErrnoTest do
   @moduledoc """
   The names of the errors of the VM are the names of the BEAM. In
-  beam.com, each errno name of Cosmopolitan is a variable, and the #if
-  guards of erl_errno_str.c of ERTS left 13 names out: ELOOP gave
-  errno_40 and EALREADY gave errno_114 (C35 of docs/UPSTREAM.md). CI runs
-  these tests on beam.com.
+  Cosmopolitan 4.0.2, each errno name was a variable, and the #if guards
+  of erl_errno_str.c of ERTS left 13 names out: ELOOP gave errno_40 and
+  EALREADY gave errno_114 (C35 of docs/UPSTREAM.md). CI runs these tests
+  on beam.com.
   """
   use ExUnit.Case, async: true
 

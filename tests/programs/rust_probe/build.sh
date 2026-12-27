@@ -13,7 +13,7 @@ C=$1 OUT=$2
 nightly=${RUST_NIGHTLY:-nightly-2026-11-01}
 here=$(cd "$(dirname "$0")" && pwd)
 shim=$here/../../../c_src/rust/cosmo_rust.c
-SYMS="syscall clock_gettime clock_nanosleep __errno_location pthread_attr_init
+SYMS="syscall clock_gettime clock_nanosleep pthread_attr_init
 pthread_attr_destroy pthread_attr_setstacksize pthread_attr_getstack
 pthread_attr_getguardsize pthread_getattr_np pthread_create open openat mmap
 getauxval sched_getaffinity fstat stat lstat fstatat"
@@ -33,7 +33,7 @@ for cpu in x86_64 aarch64; do
   fi
   args=; for s in $SYMS; do args="$args --redefine-sym $s=beam_rs_$s"; done
   # shellcheck disable=SC2086
-  sh "$C/bin/$cpu-unknown-cosmo-objcopy" $args "$d/librust_probe.a"
+  sh "$C/bin/$cpu-linux-cosmo-objcopy" $args "$d/librust_probe.a"
   sh "$C/bin/$cpu-unknown-cosmo-cc" -O2 -c -o "$d/shim.o" "$shim"
   # As build_rust_nif in scripts/steps.sh: one object with one global
   # name, rs_probe.

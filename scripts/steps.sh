@@ -27,7 +27,7 @@
 #
 # Environment:
 #   OTP_VERSION      OTP git tag without "OTP-" (default 29.2)
-#   COSMOCC_VERSION  cosmocc release to download (default 4.0.2-patched.9:
+#   COSMOCC_VERSION  cosmocc release to download (default 5.1.0-patched.3:
 #                    the cosmocc of github.com/sntran/cosmopolitan, with
 #                    the changes of its PATCHES.md). For another release,
 #                    give COSMOCC_URL and COSMOCC_SHA256 too
@@ -147,14 +147,14 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OTP_VERSION=${OTP_VERSION:-29.2}
-COSMOCC_VERSION=${COSMOCC_VERSION:-4.0.2-patched.9}
+COSMOCC_VERSION=${COSMOCC_VERSION:-5.1.0-patched.3}
 OPENSSL_VERSION=${OPENSSL_VERSION:-4.0.4}
 EMSDK_VERSION=${EMSDK_VERSION:-6.0.10}
 # The pins of the sources of the default versions: the commit of each
 # git tag (a tag can move), and the SHA-256 of each download (a release
 # asset can change). For another version, give its pin too.
 OTP_COMMIT=${OTP_COMMIT:-4a11817e5a5d17296c59884a4639e6e81ea56da3}
-COSMOCC_SHA256=${COSMOCC_SHA256:-5f0085245cf28d0623d2a72b0440b625607bc4e9e0e5e69b57e3f8ab5e0192f2}
+COSMOCC_SHA256=${COSMOCC_SHA256:-2f14724533d9039cb9dd4b518098fe4df8bf9f9d706a78af2cc182f2afe1c986}
 COSMOCC_URL=${COSMOCC_URL:-https://github.com/sntran/cosmopolitan/releases/download/$COSMOCC_VERSION/cosmocc-$COSMOCC_VERSION.zip}
 OPENSSL_COMMIT=${OPENSSL_COMMIT:-17b1bb350226597ba99c8670164dc63576f0d715}
 EMSDK_COMMIT=${EMSDK_COMMIT:-a2b92777574c2feda07994cd4f1079a3dfc151f8}
@@ -237,10 +237,6 @@ AR=${AR:-cosmoar}
 CXX=${CXX:-${CC%cc}c++}
 JIT=${JIT:-1}
 if [ "$JIT" = 1 ]; then FLAVOR=jit; else FLAVOR=emu; fi
-# The functions of the libc that the emulator takes from
-# c_src/cosmo/beam_com_libc.h (docs/UPSTREAM.md C33, C34 and C86). The link of
-# the emulator and the check of step_test use the same list.
-LIBC_WRAPS="-Wl,--wrap=memchr -Wl,--wrap=strncpy -Wl,--wrap=mkntcmdline"
 # The calls that the host list of --allow-net checks (only the link of
 # the emulator; see c_src/cosmo/beam_com_net.c).
 NET_WRAPS="-Wl,--wrap=connect -Wl,--wrap=bind -Wl,--wrap=sendto -Wl,--wrap=sendmsg -Wl,--wrap=socket"
@@ -261,13 +257,19 @@ PIPE_WRAPS="-Wl,--wrap=write -Wl,--wrap=writev -Wl,--wrap=select"
 # send() of a non-blocking socket on Windows (c_src/cosmo/beam_com_sock.c,
 # C60 of docs/UPSTREAM.md).
 SOCK_WRAPS="-Wl,--wrap=send"
-# The timer resolution of Windows: the libc must not release the request
-# of the VM (c_src/cosmo/beam_com.c, C67 of docs/UPSTREAM.md).
-TIMER_WRAPS="-Wl,--wrap=NtSetTimerResolution"
 # The execve system call: a port program gets the default action of
 # SIGSYS on macOS and the BSD systems (c_src/cosmo/beam_com.c, C70 of
 # docs/UPSTREAM.md).
 EXEC_WRAPS="-Wl,--wrap=__sys_execve"
+# The check of the names of new files (c_src/cosmo/beam_com.c, C89 of
+# docs/UPSTREAM.md).
+NAME_WRAPS="-Wl,--wrap=__is_evil_path"
+# /tmp and the drive of a path on Windows (c_src/cosmo/beam_com.c, C90 and
+# C97 of docs/UPSTREAM.md).
+PATH_WRAPS="-Wl,--wrap=__mkntpath -Wl,--wrap=__mkntpathat -Wl,--wrap=__mkunixpath"
+# The Hidden attribute of a file on Windows (c_src/cosmo/beam_com.c, C100
+# of docs/UPSTREAM.md).
+FILE_WRAPS="-Wl,--wrap=CreateFile"
 # lseek() of a directory on FreeBSD and NetBSD, for readdir()
 # (c_src/cosmo/beam_com.c, C80 of docs/UPSTREAM.md).
 DIR_WRAPS="-Wl,--wrap=lseek"
@@ -505,7 +507,7 @@ step_openssl() {
         (
             cd "$ob/$arch"
             "$src/Configure" "linux-$arch" CC="$arch-unknown-cosmo-cc" \
-                AR="$arch-unknown-cosmo-ar" RANLIB=true \
+                AR="$arch-linux-cosmo-ar" RANLIB=true \
                 --prefix="$OPENSSL" --libdir=lib \
                 no-shared no-dso no-engine no-async no-tests no-apps \
                 no-docs no-module no-afalgeng no-uplink no-secure-memory \
@@ -662,7 +664,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_epmd.c "$ROOT"/c_src/cosmo/beam_com_epmd_srv.c \
        "$ROOT"/c_src/cosmo/beam_com_epmd_cli.c "$ROOT"/c_src/cosmo/beam_com_watch.c \
        "$ROOT"/c_src/cosmo/beam_com_agent.c "$ROOT"/c_src/cosmo/beam_com_pipe.c \
-       "$ROOT"/c_src/cosmo/beam_com_libc.h "$ROOT"/c_src/cosmo/beam_com_net.c \
+       "$ROOT"/c_src/cosmo/beam_com_net.c \
        "$ROOT"/c_src/cosmo/beam_com_net.h "$ROOT"/c_src/cosmo/beam_com_fs.c \
        "$ROOT"/c_src/cosmo/beam_com_fs.h "$ROOT"/c_src/cosmo/beam_com_seatbelt.c \
        "$ROOT"/c_src/cosmo/beam_com_seatbelt.h "$ROOT"/c_src/cosmo/beam_com_nif.c \
@@ -670,6 +672,7 @@ step_otp() {
        "$ROOT"/c_src/cosmo/beam_com_nif_so.c "$ROOT"/c_src/cosmo/beam_com_nif_macho.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_glibc.c "$ROOT"/c_src/cosmo/beam_com_nif_epoll.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_net.c "$ROOT"/c_src/cosmo/beam_com_nif_tty.c \
+       "$ROOT"/c_src/cosmo/beam_com_nif_lock.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_iso.c "$ROOT"/c_src/cosmo/beam_com_ldbl.c \
        "$ROOT"/c_src/cosmo/beam_com_nif_libc.h "$ROOT"/c_src/cosmo/beam_com_nif_cxx.h \
        "$ROOT"/c_src/cosmo/beam_com_sha1dc.c "$ROOT"/c_src/cosmo/beam_com_zipexec.c \
@@ -895,7 +898,7 @@ build_vix_nif() {
         # names of the NIF (such as raise_exception) are also in other
         # static NIFs (crypto).
         "$bin/$cpu-linux-cosmo-ld" -r -o "$obj/vix_nif.r" "$obj"/*.o
-        "$bin/$cpu-unknown-cosmo-objcopy" --keep-global-symbol=vix_nif_init \
+        "$bin/$cpu-linux-cosmo-objcopy" --keep-global-symbol=vix_nif_init \
             "$obj/vix_nif.r" "$obj/vix_nif.o.all"
         {
             echo "CREATE $a"
@@ -908,14 +911,14 @@ build_vix_nif() {
             esac
             echo SAVE
             echo END
-        } | "$bin/$cpu-unknown-cosmo-ar" -M
+        } | "$bin/$cpu-linux-cosmo-ar" -M
     done
 }
 
 # The calls of the C library that a Rust NIF makes with the numbers of
 # Linux (c_src/rust/cosmo_rust.c), and dlopen() and dlsym(), with which
 # Rustler finds the NIF functions of ERTS (c_src/rust/enif_table.c).
-RUST_SHIM_SYMS="syscall clock_gettime clock_nanosleep __errno_location
+RUST_SHIM_SYMS="syscall clock_gettime clock_nanosleep
     pthread_attr_init pthread_attr_destroy pthread_attr_setstacksize
     pthread_attr_getstack pthread_attr_getguardsize pthread_getattr_np
     pthread_create open openat mmap getauxval sched_getaffinity fstat stat
@@ -1030,7 +1033,7 @@ build_rust_nif() {
             ${features:+--features "$features"} "$@")
         cp "$out/cargo-$lib/$t/release/lib$lib.a" "$obj/lib$lib.a"
         # shellcheck disable=SC2086
-        "$bin/$cpu-unknown-cosmo-objcopy" $redefine "$obj/lib$lib.a"
+        "$bin/$cpu-linux-cosmo-objcopy" $redefine "$obj/lib$lib.a"
         # shellcheck disable=SC2086
         for c in cosmo_rust enif_table; do
             "$bin/$cpu-unknown-cosmo-cc" -O2 -I"$gen" $cflags \
@@ -1040,7 +1043,7 @@ build_rust_nif() {
         sh "$ROOT/scripts/rust_link.sh" "$COSMOCC" "$cpu" "$global" \
             "$obj/$lib.o" "$obj/cosmo_rust.o" "$obj/enif_table.o" "$obj/lib$lib.a"
         case $cpu in x86_64) a=$out/$lib.a ;; *) a=$out/.aarch64/$lib.a ;; esac
-        "$bin/$cpu-unknown-cosmo-ar" rcs "$a" "$obj/$lib.o"
+        "$bin/$cpu-linux-cosmo-ar" rcs "$a" "$obj/$lib.o"
     done
 }
 
@@ -1952,18 +1955,19 @@ step_multicall() {
     nifs="$nifs $fd_nif.a"
     # --wrap=close, --wrap=mkdir and --wrap=chown: see __wrap_close(),
     # __wrap_mkdir() and __wrap_chown() in c_src/cosmo/beam_com.c. The
-    # wraps of LIBC_WRAPS are in c_src/cosmo/beam_com_libc.h, and the
     # wraps of NET_WRAPS (--allow-net=HOST,...) in beam_com_net.c, and
     # the wraps of FS_WRAPS (the paths on Windows) in beam_com_fs.c, and
     # the wrap of MAC_WRAPS (getcwd() in Seatbelt) in beam_com_seatbelt.c,
     # and the wraps of PIPE_WRAPS (pipes on Windows) in beam_com_pipe.c,
-    # and the wrap of SOCK_WRAPS (sockets on Windows) in beam_com_sock.c,
-    # and the wrap of TIMER_WRAPS (the timer of Windows) in beam_com.c,
+    # and the wraps of SOCK_WRAPS (sockets) in beam_com_sock.c,
     # and the wrap of EXEC_WRAPS (SIGSYS of a port program) in beam_com.c,
+    # and the wrap of NAME_WRAPS (the names of new files) in beam_com.c,
+    # and the wraps of PATH_WRAPS (the paths of Windows) and of FILE_WRAPS
+    # (the hidden files of Windows) in beam_com.c,
     # and the wraps of DIR_WRAPS (lseek() of a directory) and of
     # THREAD_WRAPS (the FPU of a thread of Windows) in beam_com.c.
     make -f "$t/Makefile" TYPE=opt FLAVOR=$FLAVOR \
-        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $LIBC_WRAPS $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $TIMER_WRAPS $EXEC_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
+        EMU_LDFLAGS="$objs -Wl,--wrap=close -Wl,--wrap=mkdir -Wl,--wrap=chown $NET_WRAPS $FS_WRAPS $MAC_WRAPS $PIPE_WRAPS $SOCK_WRAPS $EXEC_WRAPS $NAME_WRAPS $PATH_WRAPS $FILE_WRAPS $DIR_WRAPS $THREAD_WRAPS" \
         "STATIC_NIFS=$nifs" "$ERL_TOP/bin/$t/beam.$FLAVOR"
 }
 
@@ -2091,7 +2095,8 @@ stage_tcc() {
         echo "$key $COSMOCC_VERSION" > "$d/stamp"
     fi
     mkdir -p "$STAGE/lib/beam_com/priv/cc"
-    cp -p "$d"/out/tcc-* "$COSMOCC/bin/make" "$STAGE/lib/beam_com/priv/cc/"
+    cp -p "$d"/out/tcc-* "$STAGE/lib/beam_com/priv/cc/"
+    cp -p "$COSMOCC/bin/gmake" "$STAGE/lib/beam_com/priv/cc/make"
     cp -Rp "$d/out/include" "$STAGE/lib/beam_com/priv/cc/"
     # The file of the C++ compiler that beam.com downloads for C++ code
     # (src/beam_com/beam_com_cxx.erl).
@@ -2517,18 +2522,12 @@ step_test() {
         "$BUILD/sqlite_check.com" | tee "$BUILD/test.out"
         grep -q '^sqlite: json \["alpha","beta","gamma"\]' "$BUILD/test.out"
     fi
-    # The functions of the libc at the edges of a mapping
-    # (tests/cosmo/libc_edges.c): first as the libc has them, for the log
-    # (a new cosmocc can make a wrap unnecessary), then with the wraps of
-    # the emulator, which must not fault.
+    # The functions of the libc at the edges of a mapping, and the command
+    # line of Windows (tests/cosmo/libc_edges.c).
     if [ "$CC" = cosmocc ]; then
         log "Checking the functions of the libc at the edges of a mapping"
         cosmocc -O2 -fno-builtin -o "$BUILD/libc_edges.com" "$ROOT/tests/cosmo/libc_edges.c"
-        "$BUILD/libc_edges.com"
-        # shellcheck disable=SC2086 # LIBC_WRAPS is a list of flags.
-        cosmocc -O2 -fno-builtin -DBEAM_COM_LIBC_WRAPS $LIBC_WRAPS \
-            -o "$BUILD/libc_edges_wrap.com" "$ROOT/tests/cosmo/libc_edges.c"
-        "$BUILD/libc_edges_wrap.com" | tee "$BUILD/test.out"
+        "$BUILD/libc_edges.com" | tee "$BUILD/test.out"
         grep -q '^results: ok$' "$BUILD/test.out"
         grep -q '^functions with a fault: 0$' "$BUILD/test.out"
         grep -q '^command line: 0 of 5467 arguments wrong$' "$BUILD/test.out"
@@ -2549,10 +2548,20 @@ step_test() {
         cosmocc -O2 -Wno-unused-function -o "$BUILD/pipe_check.com" "$ROOT/tests/cosmo/pipe_check.c"
         "$BUILD/pipe_check.com" | tee "$BUILD/test.out"
         grep -q '^pipe_check: ok$' "$BUILD/test.out"
+        # The unlock of a mutex (C95 of docs/UPSTREAM.md).
+        log "Checking the unlock of a mutex that another thread destroys"
+        cosmocc -O2 -Wall -o "$BUILD/mutex_check.com" "$ROOT/tests/cosmo/mutex_check.c"
+        "$BUILD/mutex_check.com" | tee "$BUILD/test.out"
+        grep -q '^mutex_check: ok$' "$BUILD/test.out"
+        # The memory of a NIF library (C99 of docs/UPSTREAM.md).
+        log "Checking the memory that the libc did not map"
+        cosmocc -O2 -Wall -o "$BUILD/mem_check.com" "$ROOT/tests/cosmo/mem_check.c"
+        (cd "$BUILD" && ./mem_check.com) | tee "$BUILD/test.out"
+        grep -q '^mem_check: ok$' "$BUILD/test.out"
         # The sends on a non-blocking socket (c_src/cosmo/beam_com_sock.c).
         # Here only the data; tests/run.ps1 runs the check on Windows.
         log "Checking the sends on a non-blocking socket"
-        cosmocc -O2 -Wl,--wrap=send -o "$BUILD/sock_check.com" "$ROOT/tests/cosmo/sock_check.c"
+        cosmocc -O2 $SOCK_WRAPS -o "$BUILD/sock_check.com" "$ROOT/tests/cosmo/sock_check.c"
         "$BUILD/sock_check.com" | tee "$BUILD/test.out"
         grep -q '^sock_check: ok$' "$BUILD/test.out"
         # The programs of the zip (c_src/cosmo/beam_com_zipexec.c): the
@@ -2617,6 +2626,13 @@ step_test() {
         fi
         cat "$BUILD/test.out"
         grep -q ': no no_such_function$' "$BUILD/test.out"
+        # The table holds each function that a header of the libc puts in
+        # place of another function (tests/cosmo/nif_names.c).
+        for opt in -O0 -O2; do
+            x86_64-unknown-cosmo-cc $opt -Wall -c -o "$BUILD/nif_names.o" \
+                "$ROOT/tests/cosmo/nif_names.c"
+            "$BUILD/nif_needs.com" "$BUILD/nif_names.o"
+        done
         # The check of the precompiled NIF libraries of Linux and macOS
         # (tests/cosmo/nif_so_check.c) builds: tests/run.sh loads such a
         # library in beam.com (tests/programs/so_check.erl).
@@ -2637,7 +2653,7 @@ step_test() {
         sh "$ROOT/tests/cosmo/cxx_probe.sh" "$BUILD"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
             log "Checking the shims with a NIF library of Linux for x86_64"
-            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12 dl:7 locks:7; do
+            for probe in jump:3 sig:4 unwind:1 mask:2 deps:12 dl:7 locks:7 mutex:127; do
                 "$BUILD/nif_so_check.com" -c "${probe%%:*}" "$BUILD/so_probe_x86_64.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"
@@ -2687,7 +2703,7 @@ step_test() {
             # personality routine; mask: the mask of sigsetjmp(); deps: the
             # libraries in the folder of the NIF; dl: dlopen(), dlsym() and
             # dladdr() of these libraries; locks: the locks of an older g++.
-            for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0x6f mask:0x2 deps:0xc dl:0x7 locks:0x7; do
+            for probe in regs:0x5eed5eed5eed5eed jump:0x3 sig:0x4 unwind:0x6f mask:0x2 deps:0xc dl:0x7 locks:0x7 mutex:0x7f; do
                 $probe_run -w -c "${probe%%:*}" "$BUILD/so_probe.so" | tee "$BUILD/test.out"
                 grep -q ": ${probe%%:*}: ${probe#*:}\$" "$BUILD/test.out"
                 grep -q '^nif_so_check: ok$' "$BUILD/test.out"

@@ -196,6 +196,38 @@ static std::string threads()
     return to_string(total) + " " + to_string(gone) + " " + to_string(counter);
 }
 
+// Four threads use a function-local static for the first time, all at once:
+// one of them makes it, and the others wait. The runtime of C++ asks for the
+// number of the thread, to find a constructor that uses its own object.
+static std::atomic<int> made{0};
+
+struct Slow {
+    int n;
+    Slow()
+    {
+        std::this_thread::sleep_for(50ms);
+        n = ++made;
+    }
+};
+
+static int slow()
+{
+    static Slow object;
+    return object.n;
+}
+
+static std::string first_use()
+{
+    std::vector<std::thread> all;
+    std::atomic<int> total{0};
+
+    for (int i = 0; i < 4; i++)
+        all.emplace_back([&] { total += slow(); });
+    for (auto &t : all)
+        t.join();
+    return to_string(total) + " " + to_string(made);
+}
+
 static std::string waits()
 {
     std::mutex mutex;
@@ -205,7 +237,8 @@ static std::string waits()
     std::shared_timed_mutex shared;
     std::shared_lock reader(shared);
     auto start = std::chrono::steady_clock::now();
-    std::string text = never.wait_for(lock, 20ms) == std::cv_status::timeout ? "timeout" : "none";
+    // C++ lets one wait end early. With a condition, wait_for() waits again.
+    std::string text = never.wait_for(lock, 20ms, [] { return false; }) ? "none" : "timeout";
 
     if (std::chrono::steady_clock::now() - start < 20ms)
         text += " early";
@@ -397,6 +430,7 @@ static ERL_NIF_TERM run(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
         {"no_memory", no_memory},
         {"classes", classes},
         {"threads", threads},
+        {"first_use", first_use},
         {"waits", waits},
         {"streams", streams},
         {"files", [&] { return files(top); }},

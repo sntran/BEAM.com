@@ -2,9 +2,10 @@
  * library, translated for Cosmopolitan.
  *
  * The std of Rust for musl has the numbers of Linux in its code: the
- * clocks, errno, the flags of open() and mmap(), the keys of getauxval(),
- * and the futex as a system call. Cosmopolitan sets these values for each
- * system at run time, and has no system call futex outside Linux. The
+ * clocks, the flags of open() and mmap(), the keys of getauxval(), and the
+ * futex as a system call. Cosmopolitan sets most of these values for each
+ * system at run time, and has no system call futex outside Linux. (Its
+ * error numbers are the ones of Linux on each system.) The
  * pthread_attr_t of musl has 56 bytes, and that of Cosmopolitan 64.
  *
  * objcopy --redefine-sym gives each call below its beam_rs_ name in the
@@ -26,45 +27,6 @@
 #include <sys/random.h>
 #include <time.h>
 #include <unistd.h>
-
-
-/* The error numbers of Cosmopolitan for this system, and of Linux. */
-static const struct { const errno_t *host; int linux; } errno_map[] = {
-  {&EPERM, 1},    {&ENOENT, 2},   {&ESRCH, 3},      {&EINTR, 4},     {&EIO, 5},
-  {&ENXIO, 6},    {&E2BIG, 7},    {&ENOEXEC, 8},    {&EBADF, 9},     {&ECHILD, 10},
-  {&EAGAIN, 11},  {&ENOMEM, 12},  {&EACCES, 13},    {&EFAULT, 14},   {&EBUSY, 16},
-  {&EEXIST, 17},  {&EXDEV, 18},   {&ENODEV, 19},    {&ENOTDIR, 20},  {&EISDIR, 21},
-  {&EINVAL, 22},  {&ENFILE, 23},  {&EMFILE, 24},    {&ENOTTY, 25},   {&EFBIG, 27},
-  {&ENOSPC, 28},  {&ESPIPE, 29},  {&EROFS, 30},     {&EMLINK, 31},   {&EPIPE, 32},
-  {&EDOM, 33},    {&ERANGE, 34},  {&EDEADLK, 35},   {&ENAMETOOLONG, 36},
-  {&ENOSYS, 38},  {&ENOTEMPTY, 39}, {&ELOOP, 40},   {&EOVERFLOW, 75},
-  {&ENOTSUP, 95}, {&EADDRINUSE, 98}, {&ECONNREFUSED, 111},
-  {&ETIMEDOUT, 110}, {&EINPROGRESS, 115},
-  {&ETXTBSY, 26},  {&EILSEQ, 84},  {&ENOTSOCK, 88}, {&EDESTADDRREQ, 89}, {&EMSGSIZE, 90},
-  {&EPROTOTYPE, 91}, {&ENOPROTOOPT, 92}, {&EPROTONOSUPPORT, 93}, {&EOPNOTSUPP, 95},
-  {&EAFNOSUPPORT, 97}, {&EADDRNOTAVAIL, 99}, {&ENETDOWN, 100}, {&ENETUNREACH, 101},
-  {&ECONNABORTED, 103}, {&ECONNRESET, 104}, {&ENOBUFS, 105}, {&EISCONN, 106},
-  {&ENOTCONN, 107}, {&EHOSTUNREACH, 113}, {&EALREADY, 114}, {&ESTALE, 116}, {&ECANCELED, 125},
-};
-
-/* errno: the value of Cosmopolitan for this system, as a number of Linux. */
-static int linux_errno(int e) {
-  for (size_t i = 0; i < sizeof(errno_map) / sizeof(errno_map[0]); i++)
-    if (*errno_map[i].host == e) return errno_map[i].linux;
-  return e;
-}
-
-static _Thread_local int last_errno = -1;
-
-int *beam_rs___errno_location(void) {
-  /* Rust reads errno just after a failed call. The value is translated
-   * once: a second read of the same value keeps it. */
-  int *e = __errno_location();
-  if (*e != last_errno) last_errno = *e = linux_errno(*e);
-  return e;
-}
-
-static void set_linux_errno(int linux) { last_errno = *__errno_location() = linux; }
 
 /* A system call of Linux, with the numbers of Linux of this CPU, for a
  * Linux host only (IsLinux()): the result, or -1 and errno. */
@@ -92,8 +54,7 @@ static long linux_syscall(long n, long a, long b, long c, long d, long e, long f
                    : "memory");
   r = x0;
 #endif
-  /* The numbers of Linux are the numbers of the system. */
-  if (r < 0 && r > -4096) return set_linux_errno((int)-r), -1;
+  if (r < 0 && r > -4096) return errno = (int)-r, -1;
   return r;
 }
 
@@ -114,7 +75,7 @@ static int host_clock(int linux) {
 
 int beam_rs_clock_gettime(int clock, struct timespec *ts) {
   int c = host_clock(clock);
-  if (c == -1) return set_linux_errno(22), -1;
+  if (c == -1) return errno = EINVAL, -1;
   return clock_gettime(c, ts);
 }
 
@@ -122,19 +83,23 @@ int beam_rs_clock_nanosleep(int clock, int flags, const struct timespec *t, stru
   int c = host_clock(clock);
   if (c == -1) return 22;
   int r = clock_nanosleep(c, flags, t, rem); /* TIMER_ABSTIME is 1 everywhere */
-  return r ? linux_errno(r) : 0;
+  return r;
 }
 
 /* syscall(): the futex and getrandom on each system, else Linux only. */
 #ifdef __x86_64__
+#define SYS_GETTID 186
 #define SYS_FUTEX 202
 #define SYS_GETRANDOM 318
 #define SYS_MEMBARRIER 324
 #else
+#define SYS_GETTID 178
 #define SYS_FUTEX 98
 #define SYS_GETRANDOM 278
 #define SYS_MEMBARRIER 283
 #endif
+
+int gettid(void); /* not in each set of headers of the tests */
 
 long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
   if (n == SYS_FUTEX) {
@@ -154,19 +119,23 @@ long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
         t = &abs;
       }
       int r = cosmo_futex_wait((_Atomic(int) *)a, (int)c, 0, clock, t);
-      if (r < 0) return set_linux_errno(linux_errno(-r)), -1;
+      if (r < 0) return errno = -r, -1;
       return 0;
     }
     if (op == 1 || op == 10) { /* FUTEX_WAKE, FUTEX_WAKE_BITSET */
       int r = cosmo_futex_wake((_Atomic(int) *)a, (int)c, 0);
       return r < 0 ? 0 : r;
     }
-    return set_linux_errno(38), -1;
+    return errno = ENOSYS, -1;
   }
   if (n == SYS_GETRANDOM) {
     ssize_t r = getrandom((void *)a, (size_t)b, 0);
-    return r < 0 ? (set_linux_errno(linux_errno(errno)), -1) : r;
+    return r;
   }
+  /* libc++ asks for the number of the thread when two threads use a
+   * function-local static for the first time. With one error for all
+   * threads, it takes the second one for a recursion, and aborts. */
+  if (n == SYS_GETTID) return gettid();
   /* membarrier(): wasmtime makes each core of the process run the code
    * that it wrote (aarch64). On Linux, the system call itself. */
   if (n == SYS_MEMBARRIER && IsLinux()) return linux_syscall(n, a, b, c, 0, 0, 0);
@@ -174,7 +143,7 @@ long beam_rs_syscall(long n, long a, long b, long c, long d, long e, long f) {
    * of Cosmopolitan does not take the numbers of Linux aarch64. std then
    * takes its fallback, for example fstat() for statx. */
   (void)e, (void)f;
-  return set_linux_errno(38), -1;
+  return errno = ENOSYS, -1;
 }
 
 /* pthread_attr_t: Rust gives 56 bytes. They keep a pointer to the
@@ -192,7 +161,7 @@ int beam_rs_pthread_attr_init(void *attr) {
   pthread_attr_t *real = malloc(sizeof(pthread_attr_t));
   if (!real) return 12;
   int r = pthread_attr_init(real);
-  if (r) return free(real), linux_errno(r);
+  if (r) return free(real), r;
   b->magic = BOXED;
   b->real = real;
   return 0;
@@ -209,64 +178,64 @@ int beam_rs_pthread_attr_destroy(void *attr) {
 
 int beam_rs_pthread_attr_setstacksize(void *attr, size_t size) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_setstacksize(real, size)) : 22;
+  return real ? pthread_attr_setstacksize(real, size) : 22;
 }
 
 int beam_rs_pthread_attr_getstack(void *attr, void **addr, size_t *size) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_getstack(real, addr, size)) : 22;
+  return real ? pthread_attr_getstack(real, addr, size) : 22;
 }
 
 int beam_rs_pthread_attr_getguardsize(void *attr, size_t *size) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_getguardsize(real, size)) : 22;
+  return real ? pthread_attr_getguardsize(real, size) : 22;
 }
 
 int beam_rs_pthread_attr_getstacksize(void *attr, size_t *size) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_getstacksize(real, size)) : 22;
+  return real ? pthread_attr_getstacksize(real, size) : 22;
 }
 
 int beam_rs_pthread_attr_setguardsize(void *attr, size_t size) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_setguardsize(real, size)) : 22;
+  return real ? pthread_attr_setguardsize(real, size) : 22;
 }
 
 int beam_rs_pthread_attr_setstack(void *attr, void *addr, size_t size) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_setstack(real, addr, size)) : 22;
+  return real ? pthread_attr_setstack(real, addr, size) : 22;
 }
 
 /* The detach state, the inherit-scheduler and the scope have the numbers
  * of Linux in Cosmopolitan (0 and 1). */
 int beam_rs_pthread_attr_setdetachstate(void *attr, int state) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_setdetachstate(real, state)) : 22;
+  return real ? pthread_attr_setdetachstate(real, state) : 22;
 }
 
 int beam_rs_pthread_attr_getdetachstate(void *attr, int *state) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_getdetachstate(real, state)) : 22;
+  return real ? pthread_attr_getdetachstate(real, state) : 22;
 }
 
 int beam_rs_pthread_attr_setinheritsched(void *attr, int inherit) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_setinheritsched(real, inherit)) : 22;
+  return real ? pthread_attr_setinheritsched(real, inherit) : 22;
 }
 
 int beam_rs_pthread_attr_getinheritsched(void *attr, int *inherit) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_getinheritsched(real, inherit)) : 22;
+  return real ? pthread_attr_getinheritsched(real, inherit) : 22;
 }
 
 int beam_rs_pthread_attr_setscope(void *attr, int scope) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_setscope(real, scope)) : 22;
+  return real ? pthread_attr_setscope(real, scope) : 22;
 }
 
 int beam_rs_pthread_attr_getscope(void *attr, int *scope) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_getscope(real, scope)) : 22;
+  return real ? pthread_attr_getscope(real, scope) : 22;
 }
 
 /* The scheduler policies of Linux: SCHED_OTHER 0, SCHED_FIFO 1 and
@@ -284,14 +253,14 @@ int beam_rs_pthread_attr_setschedpolicy(void *attr, int policy) {
   pthread_attr_t *real = unbox(attr);
   int h = host_policy(policy);
   if (!real || h < 0) return 22;
-  return linux_errno(pthread_attr_setschedpolicy(real, h));
+  return pthread_attr_setschedpolicy(real, h);
 }
 
 int beam_rs_pthread_attr_getschedpolicy(void *attr, int *policy) {
   pthread_attr_t *real = unbox(attr);
   int h, r;
   if (!real) return 22;
-  if ((r = pthread_attr_getschedpolicy(real, &h))) return linux_errno(r);
+  if ((r = pthread_attr_getschedpolicy(real, &h))) return r;
   *policy = h == SCHED_FIFO ? 1 : h == SCHED_RR ? 2 : 0;
   return 0;
 }
@@ -299,22 +268,22 @@ int beam_rs_pthread_attr_getschedpolicy(void *attr, int *policy) {
 /* struct sched_param: one int, as in Linux. */
 int beam_rs_pthread_attr_setschedparam(void *attr, const struct sched_param *param) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_setschedparam(real, param)) : 22;
+  return real ? pthread_attr_setschedparam(real, param) : 22;
 }
 
 int beam_rs_pthread_attr_getschedparam(void *attr, struct sched_param *param) {
   pthread_attr_t *real = unbox(attr);
-  return real ? linux_errno(pthread_attr_getschedparam(real, param)) : 22;
+  return real ? pthread_attr_getschedparam(real, param) : 22;
 }
 
 int beam_rs_pthread_getattr_np(pthread_t thread, void *attr) {
   int r = beam_rs_pthread_attr_init(attr);
   if (r) return r;
-  return linux_errno(pthread_getattr_np(thread, unbox(attr)));
+  return pthread_getattr_np(thread, unbox(attr));
 }
 
 int beam_rs_pthread_create(pthread_t *t, void *attr, void *(*fn)(void *), void *arg) {
-  return linux_errno(pthread_create(t, attr ? unbox(attr) : NULL, fn, arg));
+  return pthread_create(t, attr ? unbox(attr) : NULL, fn, arg);
 }
 
 /* open() and openat(): the flags of Linux. O_DIRECTORY and O_NOFOLLOW
@@ -344,7 +313,6 @@ int beam_rs_open(const char *path, int flags, ...) {
   unsigned mode = va_arg(va, unsigned);
   va_end(va);
   int r = open(path, host_oflags(flags), mode);
-  if (r < 0) set_linux_errno(linux_errno(errno));
   return r;
 }
 
@@ -354,7 +322,6 @@ int beam_rs_openat(int dir, const char *path, int flags, ...) {
   unsigned mode = va_arg(va, unsigned);
   va_end(va);
   int r = openat(dir == -100 ? AT_FDCWD : dir, path, host_oflags(flags), mode);
-  if (r < 0) set_linux_errno(linux_errno(errno));
   return r;
 }
 
@@ -368,7 +335,6 @@ void *beam_rs_mmap(void *addr, size_t len, int prot, int flags, int fd, long off
   if (flags & 0x4000) f |= MAP_NORESERVE;
   /* MAP_STACK (0x20000) is a hint: Cosmopolitan has none. */
   void *r = mmap(addr, len, prot, f, fd, off);
-  if (r == MAP_FAILED) set_linux_errno(linux_errno(errno));
   return r;
 }
 
@@ -386,7 +352,7 @@ unsigned long beam_rs_getauxval(unsigned long key) {
  * take the number of CPUs from sysconf(), whose keys are the same. */
 int beam_rs_sched_getaffinity(int pid, size_t size, void *set) {
   (void)pid, (void)size, (void)set;
-  return set_linux_errno(38), -1;
+  return errno = ENOSYS, -1;
 }
 
 /* struct stat: on x86_64, the layout of musl is the layout of Cosmopolitan
@@ -417,7 +383,7 @@ _Static_assert(sizeof(struct musl_stat) == 144, "the struct stat of musl x86_64"
 #endif
 
 static int musl_stat(int r, const struct stat *h, struct musl_stat *m) {
-  if (r) return set_linux_errno(linux_errno(errno)), -1;
+  if (r) return -1;
   memset(m, 0, sizeof(*m));
   m->st_dev = h->st_dev;
   m->st_ino = h->st_ino;

@@ -63,14 +63,6 @@ gives `{error, eacces}`, and a socket or a port without its flag
 `{error, eperm}`. Without `--allow-run`, kernel uses its own DNS
 client, because the native resolver is a port program.
 
-On Linux, `--allow-net` without `--allow-run` does not allow the system
-calls `sendmsg` and `recvmsg`. `pledge()` of Cosmopolitan puts them
-under the promises `sendfd` and `recvfd`, which let a program send open
-files over a Unix socket, and only `--allow-run` gives these promises.
-Thus `socket:sendmsg/2` and `socket:recvmsg/2` give `{error, eperm}`,
-also for an allowed host. `socket:sendto/3`, `socket:recvfrom/2`,
-`gen_tcp` and `gen_udp` work.
-
 | System | The sandbox |
 |---|---|
 | Linux | yes: seccomp (system calls) and Landlock (paths, Linux 5.13 and later) |

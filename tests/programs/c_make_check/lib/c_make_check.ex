@@ -6,7 +6,9 @@ defmodule CMakeCheck do
 
   # Each line ends with "ok", and the last line is "c_make_check: ok".
   def start(_type, _args) do
-    check("the Makefile of the project", fn -> CMakeCheck.Greet.greet() == "hello from make" end)
+    check("the Makefile of the project", fn ->
+      CMakeCheck.Greet.greet() == "hello from make 4 times"
+    end)
 
     check("brotli", fn ->
       {:ok, data} = :brotli.encode(@text)

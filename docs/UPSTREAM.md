@@ -23,15 +23,18 @@ Status words of the Cosmopolitan items:
 
 An item that is not a problem now says so in a line
 **Status: obsolete** (the part that needed it is not in BEAM.com now) or
-**Status: fixed upstream**. No item has been sent upstream yet.
+**Status: fixed upstream**.
 
-BEAM.com uses cosmocc 4.0.2-patched.9 of
+BEAM.com uses cosmocc 5.1.0-patched.3 of
 [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
-official cosmocc 4.0.2 with one commit for each fix of its
+official cosmocc 5.1.0 with one commit for each fix of its
 [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md).
-The status of such an item starts with "fixed in sntran/cosmopolitan
-4.0.2-patched.N" (the first release with the fix), and its part "Fix in sntran/cosmopolitan" names the
-commit.
+That file has the commit of each item that the fork fixes, and names the
+items that upstream fixed in 5.1.0. The status of an item that the
+fork fixes starts with "fixed in sntran/cosmopolitan 4.0.2-patched.N" (the
+first release with the fix), and its part "Fix in sntran/cosmopolitan"
+names the commit of that branch. An item whose status names only 4.0.2 is
+from the time before 5.1.0: check it again before you use it.
 
 The reproducers are small C files. Compile them with `cosmocc` (the fat
 x86_64 + aarch64 compiler) unless the text says something else.
@@ -352,7 +355,7 @@ That is a large change.
 
 ### C15. Windows: `sysconf(_SC_OPEN_MAX)` fails with `EINVAL`
 
-**Status:** 4.0.2 in CI (`windows-latest`).
+**Status: fixed upstream** in 5.1.0, which gives 1024. Open in 4.0.2.
 
 **Effect.** ERTS stops at boot with
 `erts_poll_init(): Failed to get max number of files: einval`.
@@ -391,12 +394,22 @@ forker port starts no `erl_child_setup`
 - `posix_spawn()` of Cosmopolitan gives the child each descriptor with
   no `O_CLOEXEC` (`libc/proc/describefds.c`), and the sockets and the
   files of ERTS have no `O_CLOEXEC`. On Unix, `erl_child_setup` closes
-  them. So `beam_com_spawn_nt()` adds a close action for each descriptor
-  from 3, before the actions of the pipes. It holds the lock of the
-  descriptor table (`__fds_lock()`) until `posix_spawn()` returns, so no
-  new descriptor can come in between. In a test, a listen socket of the
-  VM stayed open in a port program (`ping -n 15`) for 14 s after its
-  close; now a connection gets `econnrefused`.
+  them. So `beam_com_spawn_nt()` adds a close action for each number from
+  3 to 64 above the last descriptor. In a test, a listen socket of the VM
+  stayed open in a port program (`ping -n 15`) for 14 s after its close;
+  now a connection gets `econnrefused`.
+- Since 5.1.0, `posix_spawn()` runs the actions in order, in a child of
+  `vfork()` that is a part of the same process, with a copy of the
+  descriptor table. 4.0.2 read the ends of the pipes from the table of the
+  parent. So the ends first get copies at free numbers, then the others
+  close, and then the copies go to 0 and 1 (or 3 and 4). In the child,
+  `__wrap_close()` gives no error for a number that is not open.
+- Do not hold `__fds_lock()` during `posix_spawn()`. The child has its own
+  pid, and the unlock of a recursive mutex refuses another pid. The lock
+  then stays taken, and the VM hangs.
+- Since 5.1.0, a program that ignores SIGCHLD gets no exit status of a
+  child on Windows, as on Unix. ERTS ignores the signal, so
+  `spawn_nt_sigchld()` gives it the default action.
 - The pid is known at once, so no message "Go" comes on the output of
   the program: the first event of the port (input, or a timer of 0 ms)
   sends the ack of the open.
@@ -405,13 +418,14 @@ forker port starts no `erl_child_setup`
   with its code, not with a wait status (`code << 8`), and the thread
   converts it.
 - The write end of the pipe is non-blocking, as on Unix. A pipe of
-  Cosmopolitan on Windows has a buffer of 4 KiB (`PIPE_BUF`,
+  Cosmopolitan on Windows has a buffer of 64 KiB (4 KiB in 4.0.2,
   `libc/calls/pipe-nt.c`). Cosmopolitan cancels a non-blocking write
   that does not fit, and gives `EAGAIN` (`libc/calls/readwrite-nt.c`).
   It does this also when a reader waits and a part of the data went
-  into the pipe: that data is lost. And `poll()` and `select()` report a write end as ready at once,
-  also when the pipe is full. In a test, 3000 bytes to `cat` came back
-  in 27 ms, and of 5000 bytes, only 40 came back in 20 s. The wraps of
+  into the pipe: that data is lost. And `poll()` and `select()` report a
+  write end as ready at once, also when the pipe is full. In a test, 3000
+  bytes to `cat` came back in 27 ms, and of 5000 bytes, only 40 came back
+  in 20 s. The wraps of
   `write()`, `writev()` and `select()` in `c_src/cosmo/beam_com_pipe.c`
   get the free space of the pipe with `NtQueryInformationFile()`
   (`WriteQuotaAvailable`). A write gives at most that number of bytes to
@@ -419,9 +433,15 @@ forker port starts no `erl_child_setup`
   `select()` does not report a full pipe: it waits in steps of 5 ms and
   reports the pipe when it has space again. `tests/cosmo/pipe_check.c`
   checks this on Windows; with no wraps, it fails.
+- On Unix, `select()` reports a pipe only when `PIPE_BUF` (4096) bytes fit.
+  Without this rule, a reader that takes one byte at a time (`dd bs=1`)
+  got 1 or 2 bytes for each `select()` of the VM: 200,000 bytes were not
+  complete after 60 s. So the wrap of `select()` waits for 4096 free bytes,
+  but at most 5 ms, because a reader that waits for many bytes also makes
+  the free space small.
 - Windows subtracts the size of a read that waits from
-  `WriteQuotaAvailable`. A reader that waits for 4096 bytes or more on
-  an empty pipe gives 0, as a full pipe does. Most native programs read
+  `WriteQuotaAvailable`. A reader that waits for as many bytes as an empty
+  pipe holds gives 0, as a full pipe does. Most native programs read
   so (`python`, `git`, `findstr`): no write reached them, and the halt
   of the VM waited for the queue of the port. So for the value 0, the
   wrap starts a write of 1 byte with its own `OVERLAPPED`, and gives 1.
@@ -664,43 +684,64 @@ the process (`/proc/self/exe`, see C31), and its own file.
 **Possible upstream fix.** Document it next to `unveil()`, or unveil the
 loader that started the process automatically.
 
-### C25. close() and a /zip open() in another thread: a race
+### C25. close() and the open of a file in another thread: a race
 
-**Status:** cosmocc 4.0.2 (`libc/calls/close.c`, `libc/runtime/zipos-open.c`).
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/close.c`). 4.0.2 had another race at the same place. Fixed in
+the release 5.1.0-patched.2 of the fork.
 
-**Symptom.** About 1 start in 100, when the machine is busy, kernel
-does not start: `File operation error: ebadf. Target:
-/zip/lib/kernel-11.0.4/ebin/inet_parse.beam. Function: read_file`, then
-`undef` for `inet_parse`. Seen first when `kernel` and `stdlib` were
-stored in the zip without compression (7 of 600 starts with 4 starts at
-the same time); 0 of 600 with compressed entries, but the race is the
-same.
+**Symptom.** `close()` of an open file gives -1 with `EBADF`, and the file
+stays open for ever. With 8 threads that open and close `/dev/null`, after
+16 to 856 calls of a thread (6 of 6 runs, Linux x86_64).
 
-**Cause.** `close()` of a kernel descriptor calls the `close` system
-call and then clears the entry of the descriptor in `g_fds`, without the
-lock of the table. A `/zip` open in another thread reserves a number
-with `fcntl(2, F_DUPFD)` and writes its entry under the lock. When the
-open comes between the two steps of `close()`, it gets the number that
-the kernel has just freed, and `close()` then clears its entry. After
-that, the number is a copy of stderr: `fstat()` shows the size of the
-log file, and `read()` fails with `EBADF`. In BEAM.com, the poll thread
-closes the UDP socket of `inet_db` while a file thread reads
-`inet_parse.beam`. A stored entry opens faster (no inflate), so the open
-comes into the gap more often.
+**Reproducer.** The table of the descriptors must have an entry for the
+number. An open of `/zip` files makes the table larger.
 
-**Workaround in BEAM.com.** The emulator is linked with
-`-Wl,--wrap=close`, and `__wrap_close()` in `c_src/cosmo/beam_com.c` holds
-`__fds_lock()` around the real `close()` (the lock is recursive). With
-it: 0 of 600 starts fail.
+```c
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+static void *work(void *arg) {
+  for (int i = 0; i < 100000; ++i) {
+    int fd = open("/dev/null", O_RDONLY);
+    if (close(fd)) printf("close(%d): errno %d\n", fd, errno);
+  }
+  return 0;
+}
+int main(void) {
+  int z[40];
+  pthread_t t[8];
+  for (int i = 0; i < 40; ++i) z[i] = open("/zip/.cosmo", O_RDONLY);
+  for (int i = 0; i < 40; ++i) close(z[i]);
+  for (int i = 0; i < 8; ++i) pthread_create(t + i, 0, work, 0);
+  for (int i = 0; i < 8; ++i) pthread_join(t[i], 0);
+}
+```
 
-**Possible upstream fix.** Clear the entry of a kernel descriptor under
-`__fds_lock()`, and only when it is still empty (not a `kFdZip` entry of
-another thread); or hold the lock around the system call and the
-release, as `close()` already does for `/zip` descriptors.
+**Cause.** `close()` marks the entry of the descriptor as reserved
+(`kFdReserved`), calls the `close` system call, and then clears the entry.
+Between the last two steps, another thread can open a file and get the
+same number from the kernel. Its `close()` then finds the mark of the first
+thread, gives `EBADF`, and does not call the system.
+
+In 4.0.2, `close()` cleared the entry with no mark. When a `/zip` open of
+another thread came into the gap, `close()` cleared the entry of that open,
+and its `read()` gave `EBADF`. About 1 start in 100 of a busy machine
+stopped with `File operation error: ebadf` for a file of kernel. The mark
+of 5.1.0 prevents this case.
+
+**Workaround in BEAM.com.** None since that release. Before, `close()` of
+the emulator held the lock of the table of the descriptors.
+
+**Possible upstream fix.** On Unix, call `sys_close()` at once when the
+entry is empty (`kFdEmpty`), and do not touch the table: the descriptor
+belongs to the kernel alone. With it, 8 of 8 runs of the reproducer pass.
 
 ### C26. close() of a /zip file and the open of a real file: a race
 
-**Status:** cosmocc 4.0.2 (`libc/runtime/zipos-close.c`,
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2 (`libc/runtime/zipos-close.c`,
 `libc/calls/close.c`, `libc/calls/fstat.c`).
 
 **Symptom.** A build of an Elixir project (`beam.com
@@ -719,21 +760,13 @@ number that the kernel has just freed, and calls `fstat()` on it.
 `fstat()` (and `read()` and the others) sees the old `kFdZip` entry, and
 uses the freed handle.
 
-**Workaround in BEAM.com.** `__wrap_close()` in `c_src/cosmo/beam_com.c`
-(the wrapper of C25) closes a `/zip` descriptor in the safe order: it
-clears the entry (`__releasefd()`), then calls the `close` system call,
-then frees the handle (`__zipos_drop()`), all under the lock. It does
-this only in the process itself, not in a child of `vfork()` (which
-shares the memory, and where Cosmopolitan only closes the kernel
-descriptor), and not on Windows (no kernel descriptor for `/zip` files).
-With it: 0 of 400 runs fail.
-
-**Possible upstream fix.** In `close()` of a `kFdZip` descriptor, clear
-the entry before the `close` system call, and free the handle after it.
+**Fix.** The `close()` of 5.1.0 clears the entry of a `/zip` descriptor
+first, then calls the `close` system call, and then frees the handle.
+Before, `__wrap_close()` of BEAM.com did this (0 of 400 runs failed).
 
 ### C27. mkdir() of a drive root gives EACCES on Windows
 
-**Status:** cosmocc 4.0.2 (`libc/calls/mkdirat-nt.c`).
+**Status:** 4.0.2 and 5.1.0 (`libc/calls/mkdirat-nt.c`).
 
 **Symptom.** On Windows, `beam.com INPUT -o OUTPUT` of Elixir code failed:
 `File.Error ... reason: eacces, action: "make directory (with -p)"` for
@@ -754,7 +787,7 @@ says that `mkdir()` of an existing path gives `EEXIST`.
 
 ### C28. chown() gives ENOSYS on Windows, also with -1 and -1
 
-**Status:** cosmocc 4.0.2 (`libc/calls/chown.c`, `fchownat.c`).
+**Status:** 4.0.2 and 5.1.0 (`libc/calls/chown.c`, `fchownat.c`).
 
 **Symptom.** On Windows, `mix test` stopped at the start: `File.Error
 could not touch ".../mix_user_check_...": function not implemented`, in
@@ -946,10 +979,9 @@ that executes a program at once.
 
 ### C33. x86_64: memchr() of 0 bytes reads 16 bytes
 
-**Status:** 4.0.2 (`libc/intrin/memchr.c`). The `memchr()` of the
-`master` branch of Cosmopolitan gives `NULL` at once when `n` is 0, but
-4.0.2 does not have that change. Seen in CI one time in about 50 runs
-of the unit tests (October 2026).
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2
+(`libc/intrin/memchr.c`). Seen in CI one time in about 50 runs of the unit
+tests (October 2026).
 
 **Symptom.** `beam.com test --cover` stopped with `Uncaught SIGSEGV
 (SEGV_MAPERR)` in `memchr`, which `decode_packet_3` called. `RDX` (n)
@@ -985,30 +1017,20 @@ faults. The C standard permits `memchr(end, c, 0)`, and the result is
 at the end of a mapping stopped the VM. `memrchr()` reads nothing when
 `n` is 0. On aarch64, `memchr()` has another implementation.
 
-**Workaround in BEAM.com.** The emulator is linked with
-`-Wl,--wrap=memchr` (`LIBC_WRAPS` in `scripts/steps.sh`), and
-`__wrap_memchr()` in `c_src/cosmo/beam_com_libc.h` gives `NULL` when `n`
-is 0. Else it calls the `memchr()` of Cosmopolitan. `memccpy()` calls
-`memchr()`, so the wrap also covers it.
-
 **The other functions.** `tests/cosmo/libc_edges.c` calls 20 functions
 with buffers that end at the end of a mapping, and with buffers that
 start after a page that is not mapped, for each length from 0 to 80.
 With cosmocc 4.0.2 on x86_64, three functions fault: `memchr()` and
-`memccpy()` with a length of 0, and `strncpy()` (C34). The other 17 do
-not fault: `memrchr()`, `memcmp()`, `bcmp()`, `memmem()`, `memcpy()`,
-`memmove()`, `strnlen()`, `strncmp()`, `strncasecmp()`, `strndup()`,
-`wmemchr()`, `wcsnlen()`, `strlen()`, `strchr()`, `strrchr()`,
-`strstr()` and `strcmp()`. `step_test` runs the program without the
-wraps, for the log, and with them, where no function must fault.
-
-**Possible upstream fix.** A release after 4.0.2 that has the
-`memchr()` of `master`. Then remove the wrap, when the log of
-`step_test` shows no fault of `memchr()` and `memccpy()`.
+`memccpy()` with a length of 0, and `strncpy()` (C34). With 5.1.0, no
+function faults, on x86_64 and aarch64. `step_test` runs the program, and
+a fault stops the build. Before, a wrap of the emulator gave `NULL` for a
+length of 0.
 
 ### C34. strncpy() reads the source past n bytes
 
-**Status:** 4.0.2 and `master` (`libc/str/strncpy.c`).
+**Status:** fixed in sntran/cosmopolitan 5.1.0-patched.1 ("Fix overread
+in strncpy() and stpncpy()"). Open in 4.0.2 and 5.1.0
+(`libc/str/strncpy.c`).
 
 **Symptom.** `tests/cosmo/libc_edges.c` (C33): `strncpy(dst, src, n)`
 faults for each `n` when the `n` bytes of `src` end at the end of a
@@ -1022,19 +1044,13 @@ function reads only `n` bytes. The two calls of `strncpy()` in ERTS
 so ERTS does not get the fault today. C code that copies a field of a
 fixed size can get it.
 
-**Workaround in BEAM.com.** The emulator is linked with
-`-Wl,--wrap=strncpy`, and `__wrap_strncpy()` in
-`c_src/cosmo/beam_com_libc.h` reads at most `n` bytes: `strnlen()`,
-`memcpy()`, and `memset()` for the rest of `dst`.
-
 **Possible upstream fix.** `srclen = strnlen(src, dstlen)` in place of
 `strlen(src)` in `strncpy()`.
 
 ### C35. The `#if` guards of ERTS cannot compare two errno names
 
-**Status:** 4.0.2 (`libc/errno.h`), with Erlang/OTP 29.1.1
-(`erts/emulator/beam/erl_errno_str.c`). In `master`, each errno name is
-an integer constant with the number of Linux.
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2 (`libc/errno.h`), with
+Erlang/OTP 29.1.1 (`erts/emulator/beam/erl_errno_str.c`).
 
 **Symptom.** The VM gave the atom `errno_N` in place of the name of the
 BEAM for 11 to 13 POSIX errors, by host. On Linux, a loop of symbolic
@@ -1046,8 +1062,8 @@ names of the errors that only one host has, such as `eremoteio` on Linux
 and `eauth` on macOS and the BSDs, were also `errno_N`. The differential
 test of `wasm_tcp` (`tests/support/tcp_diff.ex`) found it.
 
-**Cause.** In Cosmopolitan, each errno name is a variable, because its
-value comes from the host at run time. `libc/errno.h` has
+**Cause.** In Cosmopolitan 4.0.2, each errno name is a variable, because
+its value comes from the host at run time. `libc/errno.h` has
 `#define ELOOP ELOOP`, so `#ifdef ELOOP` is true. But in `#if`, the
 preprocessor reads the name as 0. `errno_name()` of ERTS has a guard
 for each pair of names that can have one value, for example
@@ -1063,28 +1079,22 @@ Also, for a name that a host does not have, Cosmopolitan can give the
 value of a near name: `ETIME` is `ETIMEDOUT` (60) on FreeBSD and
 OpenBSD, and `ENOSR` is `ENOMSG` (90) on OpenBSD.
 
-**Workaround in BEAM.com.** `patches/otp/0001-cosmopolitan.patch` adds
-`cosmo_errno_name()` to `erl_errno_str.c`. `errno_name()` calls it
-before the fallback. It does the 13 guards at run time, in the order of
-`errno_name()`, with two more guards for `ETIME` and `ENOSR`. Then it
-reads a table of the names of one host, with the numbers of the
-`errno.h` of Linux, macOS, FreeBSD, OpenBSD, and NetBSD, and
-`IsLinux()` and the other host functions of `<cosmo.h>`. A check with
-the patched file found the names of a native BEAM for each number on
-these five hosts: a native build with the values of each host, and a
-cosmocc build with the values of Cosmopolitan for each host. In CI,
-`tests/errno_test.exs` checks `eloop` and `ealready`, and `tests/run.sh`
-checks `eloop` on each system. On Windows, the names stay as before: a
-native BEAM on Windows reads the codes of Windows.
+**Fix.** In 5.1.0, each errno name is a constant with the number of Linux,
+on each system. The libc changes the numbers of the host. Thus the guards of
+ERTS work, and the same error has the same name on each system. An error
+that only one system has gets the name of the nearest error of Linux: for
+example, `EPWROFF` of macOS is `enodev`.
 
-The patch compiles this code only when `ELOOP == 0` in `#if`, that is,
-when the errno names are variables. With a later cosmocc, the code goes
-away. Then check the names that only one host has again, because
-`master` gives the numbers of Linux on each host.
+**What stays in BEAM.com.** `libc/errno.h` leaves out 37 numbers that a
+Linux kernel can give, such as `EUCLEAN` and `EREMOTEIO`.
+`patches/otp/0001-cosmopolitan.patch` defines 36 of them in
+`erl_errno_str.c`, and `errno_name_fallback()` then has their names.
+`ELIBACC` (79) stays out, because 79 is `EFTYPE` in `libc/errno.h`. A check
+of the numbers 1 to 133 gives the names of a native BEAM on Linux for all
+others. In CI, `tests/errno_test.exs` checks `eloop` and `ealready`, and
+`tests/run.sh` checks `eloop` on each system.
 
-**Possible upstream fix.** In Cosmopolitan, `master` already has an
-integer constant for each errno name. In ERTS: the comparisons of the
-guards in C code at run time, when the errno names are not constants.
+**Possible upstream fix.** The other names of Linux in `libc/errno.h`.
 
 ### C36. macOS arm64: a child of fork() faults with all signals blocked
 
@@ -1132,7 +1142,8 @@ fault) stop the child, and block the signals in each call of
 
 ### C37. closefrom() does nothing on macOS
 
-**Status:** 4.0.2 and `master` (`libc/calls/closefrom.c`).
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2
+(`libc/calls/closefrom.c`).
 
 **Symptom.** On macOS, each port program got the descriptors of the
 emulator that do not have `FD_CLOEXEC`: in CI, `lsof` showed pipes of
@@ -1145,32 +1156,27 @@ The `configure` of OTP finds `closefrom()` in Cosmopolitan, so
 The native build on macOS has no `closefrom()`, and closes each
 descriptor of `/dev/fd`.
 
-**Workaround in BEAM.com.** When `closefrom(4)` fails, `erl_child_setup`
-closes each descriptor of `/dev/fd` from 4, as on the systems with no
-`closefrom()` (`patches/otp/0001-cosmopolitan.patch`). `tests/run.sh`
-checks that a port program gets only the descriptors 0, 1 and 2, on
-Linux and macOS.
-
-**Possible upstream fix.** On XNU, a loop over the descriptors of
-`/dev/fd`, or over `getdtablesize()`, in `closefrom()`.
+**Fix.** The `closefrom()` of 5.1.0 closes each number up to the limit of
+the descriptors (`ulimit -n`) on macOS. `erl_child_setup` calls it one
+time for each start of the VM. The loop takes 1.4 ms for a limit of
+10,240, and 130 ms for 1,048,576 (measured on Linux). `tests/run.sh`
+checks that a port program gets only the descriptors 0, 1 and 2, on Linux
+and macOS.
 
 ### C38. O_NONBLOCK and FD_CLOEXEC are not constants
 
-**Status:** 4.0.2.
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2.
 
 **Symptom.** glib 2.90.0 does not compile: "expression in static
 assertion is not constant" for `G_STATIC_ASSERT (O_NONBLOCK !=
 FD_CLOEXEC)` in `glib/glib-unix.c`.
 
-**Cause.** Cosmopolitan finds the values of `O_NONBLOCK` and of some
+**Cause.** Cosmopolitan 4.0.2 finds the values of `O_NONBLOCK` and of some
 other flags at run time, for the OS that runs the file. So they are
 variables, not constants.
 
-**Workaround in BEAM.com.** `patches/libvips/glib-cosmopolitan.patch`
-removes the assertion when `__COSMOPOLITAN__` is defined.
-
-**Possible upstream fix.** None in Cosmopolitan: this is its design. In
-glib, a check at run time, or no check for Cosmopolitan.
+**Fix.** In 5.1.0, the flags of `open()` and `FD_CLOEXEC` are constants with
+the numbers of Linux, on each system.
 
 ### C39. MCAST_JOIN_SOURCE_GROUP with no struct group_source_req
 
@@ -1220,7 +1226,7 @@ of meson with a limit of 20 s, so the check fails, and libvips uses no
 
 ### C41. aarch64: the Rust code of Linux uses x18 and x28
 
-**Status:** 4.0.2, aarch64. Rust nightly-2026-07-27 and nightly-2026-11-01.
+**Status:** 4.0.2 and 5.1.0, aarch64. Rust nightly-2026-07-27 and nightly-2026-11-01.
 
 **Symptom.** A staticlib of Rust (std of `aarch64-unknown-linux-musl`)
 links with cosmocc, and crashes on Linux and macOS in the unwinding of
@@ -1242,7 +1248,8 @@ flag of rustc that reserves a register.
 
 ### C42. The std of Rust for musl has the numbers of Linux
 
-**Status:** 4.0.2.
+**Status:** 4.0.2, and in part 5.1.0, where errno, the signals and the
+flags of `open()` have the numbers of Linux on each system.
 
 **Symptom.** A staticlib of Rust (std of `*-unknown-linux-musl`) runs on
 Linux x86_64, and fails on the other systems: the clocks, errno, the
@@ -1250,13 +1257,13 @@ flags of `open()` and `mmap()`, and the futex. On Linux aarch64,
 `available_parallelism()` crashes.
 
 **Cause.** The std of Rust has the values of Linux in its code.
-Cosmopolitan sets these values for each system at run time, and its
+Cosmopolitan sets many of these values for each system at run time, and its
 `syscall()` takes only the numbers of Linux x86_64. Also, the
 `pthread_attr_t` of musl has 56 bytes (64 in Cosmopolitan), and the
 `struct stat` of musl aarch64 has 128 bytes (144 in Cosmopolitan).
 
 **Workaround in BEAM.com.** `c_src/rust/cosmo_rust.c` translates the
-calls: errno, the clocks, the futex (to `cosmo_futex_wait()` and
+calls: the clocks, the futex (to `cosmo_futex_wait()` and
 `cosmo_futex_wake()`), `getrandom`, `pthread_attr_*` (a box with a
 pointer), `open`, `openat`, `mmap`, `getauxval`, and the `stat` family.
 Each other system call gives `ENOSYS`, and the std then takes its
@@ -1582,7 +1589,8 @@ and the old map stays for the files that are open.
 
 ### C53. bind() refuses a Unix socket with a short path
 
-**Status:** HEAD (`libc/sock/bind.c`). Seen on Linux x86_64.
+**Status:** fixed in sntran/cosmopolitan 5.1.0-patched.1 ("Support short
+unix socket addresses"). Open in 4.0.2 and 5.1.0 (`libc/sock/bind.c`).
 
 **Symptom.** `gen_tcp:listen(0, [{ifaddr, {local, "/tmp/a.sock"}}])`
 gives `{error, einval}`. The same call with a path of 14 bytes or more
@@ -1609,22 +1617,13 @@ int main(void) {
 }
 ```
 
-**Workaround in BEAM.com.** For an `AF_UNIX` address of fewer than 16
-bytes with a path, the wrap of `bind()` (`c_src/cosmo/beam_com_net.c`)
-gives `bind()` a copy of 16 bytes with zeros after the path. The path
-ends at its first zero, so the socket gets the same path.
-`tests/cosmo/net_check.c` and `tests/run.sh` check it. An abstract
-address of Linux (a zero at the start of the path) with a name of 12
-bytes or fewer still gives `EINVAL`: there each byte is a part of the
-name, so a longer copy is another name.
-
-**Possible upstream fix.** For `AF_UNIX`, check only that the size has
-the family (`sizeof(sa_family_t)`), as `sockaddr2linux()` does.
+`tests/cosmo/net_check.c` and `tests/run.sh` check short paths. Before,
+the wrap of `bind()` gave the libc a longer copy of the address.
 
 ### C54. symlink() on Windows reads a relative target from the working directory
 
-**Status:** HEAD (`libc/calls/symlinkat-nt.c`). Seen on Windows Server
-2025 (x86_64).
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2
+(`libc/calls/symlinkat-nt.c`). Seen on Windows Server 2025 (x86_64).
 
 **Symptom.** `mix release` of a Phoenix app on Windows makes a release
 with no `priv` of the app, so the server gives 404 for each static
@@ -1654,15 +1653,9 @@ int main(void) {
 }
 ```
 
-**Workaround in BEAM.com.** `__wrap_symlink()` and `__wrap_symlinkat()`
-of `c_src/cosmo/beam_com_fs.c` read a relative target from the
-directory of the link. When it is a directory, they add a `/` at the end
-of the target, and Cosmopolitan then makes a link to a directory.
-`readlink()` gives the target with the `/`.
-
-**Possible upstream fix.** For a relative target, call
-`GetFileAttributes()` on the directory of the link joined with the
-target.
+**Fix.** `sys_symlinkat_nt()` of 5.1.0 reads a relative target from the
+directory of the link. `tests/programs/file_names_check.erl` checks it.
+Before, the wrap of `symlink()` in BEAM.com added a `/` to such a target.
 
 ### C55. The path functions change the name of a named pipe
 
@@ -1690,7 +1683,8 @@ already does for `\\?\`.
 
 ### C56. fexecve() of an ELF file with FD_CLOEXEC fails with ENOEXEC
 
-**Status:** 4.0.2 (`libc/proc/fexecve.c`), Linux x86_64.
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2
+(`libc/proc/fexecve.c`), Linux x86_64.
 
 **Symptom.** `fexecve()` of a memfd with `MFD_CLOEXEC` that holds an
 ELF program gives `ENOEXEC`. Without `MFD_CLOEXEC`, and with glibc, the
@@ -1885,8 +1879,8 @@ Windows on ARM64 selects. The patch shows the parts that need a change.
 
 ### C59. Windows: select() sees a pipe up to 10 ms late when the set has sockets
 
-**Status:** 4.0.2 (`libc/calls/poll-nt.c`), Windows on x86_64 and on
-ARM64.
+**Status:** 4.0.2 and 5.1.0 (`libc/calls/poll-nt.c`), Windows on x86_64
+and on ARM64. With 5.1.0, the file below gives a mean of 30 ms.
 
 **Symptom.** On Windows, a download with `httpc` got about 0.6 MB/s. A
 ping-pong of one byte over loopback TCP in the mode `{active, once}`
@@ -1984,8 +1978,8 @@ pipes.
 
 ### C60. Windows: send() on a non-blocking socket blocks
 
-**Status:** 4.0.2 (`libc/sock/send-nt.c`, `libc/sock/sendto-nt.c`),
-Windows on x86_64 and on ARM64.
+**Status:** 4.0.2 and 5.1.0 (`libc/sock/send-nt.c`,
+`libc/sock/sendto-nt.c`), Windows on x86_64 and on ARM64.
 
 **Symptom.** On Windows, a transfer of 64 MB over loopback TCP between
 two processes of one VM got about 1.1 MB/s, and in some runs it did not
@@ -2143,8 +2137,8 @@ sharing error can wait and try again, as `rmdir()` does (C68).
 
 ### C65. Windows: close() of a socket with a linger leaks the connection
 
-**Status:** 4.0.2 (`libc/sock/closesocket-nt.c`, `libc/calls/close.c`),
-Windows.
+**Status:** 4.0.2 and 5.1.0 (`libc/sock/closesocket-nt.c`,
+`libc/calls/close.c`), Windows.
 
 **Symptom.** On Windows, after `gen_tcp:close/1` of a socket with
 `{linger, {true, 10}}` and data in flight, the peer got the data but
@@ -2173,8 +2167,8 @@ the fd when `closesocket()` fails.
 
 ### C66. Windows: SO_REUSEADDR is SO_EXCLUSIVEADDRUSE, and SO_REUSEPORT is missing
 
-**Status:** 4.0.2 (`libc/sysv/consts.sh`, `libc/sock/setsockopt.c`),
-Windows.
+**Status:** 4.0.2 and 5.1.0 (`libc/sysv/consts.sh`,
+`libc/sock/setsockopt.c`), Windows.
 
 **Symptom.** On Windows, a second UDP socket on one port with
 `[{reuseaddr, true}, {reuseport, true}]` gave `{error, eaddrinuse}`
@@ -2205,33 +2199,22 @@ no fallback from `SO_REUSEPORT` to `SO_EXCLUSIVEADDRUSE`.
 
 ### C67. Windows: a timer of 1 ms takes about 15 ms
 
-**Status:** 4.0.2 (`libc/calls/clock_nanosleep-nt.c`), Windows. Erlang/OTP
-for Windows has the same behavior.
+**Status: fixed upstream** in 5.1.0. Open in 4.0.2
+(`libc/calls/clock_nanosleep-nt.c`), Windows. Erlang/OTP for Windows has
+the same behavior.
 
 **Symptom.** On Windows, 100 calls of `timer:sleep(1)` took 1.45 s
 (x86_64) and 1.6 s (ARM64); on Linux, 0.2 s.
 
 **Cause.** The waits of ERTS (`select()`, futexes and
 `pthread_cond_timedwait()`) end at a tick of the system timer, about
-15.6 ms by default. The libc raises the timer resolution only during
-`clock_nanosleep()`, and at the end of the sleep it releases the request
-of the whole process with `NtSetTimerResolution(0, false)`. Erlang/OTP
-for Windows does not raise the resolution.
+15.6 ms by default. The libc of 4.0.2 raised the timer resolution only
+during `clock_nanosleep()`. Erlang/OTP for Windows does not raise it.
 
-**Workaround in BEAM.com.** At the start of the VM on Windows,
-`windows_timer_setup()` of `c_src/cosmo/beam_com.c` asks for 1 ms with
-`NtSetTimerResolution()`, for the life of the process. Since Windows 10
-2004, such a request has an effect on this process only (Microsoft
-documents it for `timeBeginPeriod()`). The link wraps
-`NtSetTimerResolution()` (`TIMER_WRAPS` of `scripts/steps.sh`): after
-the request of the VM, the wrap ignores the calls of the libc, so a
-`nanosleep()` of a NIF does not release the request. The helper programs
-(`erl_child_setup`, `inet_gethost`, `epmd`) do not ask.
-`tests/programs/timer_check.erl` fails on Windows when 100 timers of
-1 ms take 800 ms or more.
-
-**Possible upstream fix.** In `clock_nanosleep()`, count the requests,
-and release only a request of the libc.
+**Fix.** A program of 5.1.0 that has `clock_nanosleep()` calls
+`timeBeginPeriod(1)` at its start, for the life of the process. Before,
+BEAM.com did this itself. `tests/programs/timer_check.erl` fails on Windows
+when 100 timers of 1 ms take 800 ms or more.
 
 ### C68. Windows: rmdir() of a directory that is not empty waits 2 s
 
@@ -2847,15 +2830,15 @@ back `msg_controllen` and `msg_flags`. `recvmsg()` must not convert the
 address buffer before the call: it can give the kernel a buffer of
 `sizeof(union sockaddr_storage_bsd)` bytes.
 
-On Linux, the `pledge()` of Cosmopolitan puts `sendmsg` under the
-promise `sendfd` and `recvmsg` under `recvfd`. Under `--allow-net`
-without `--allow-run`, these calls of the NIF thus give `eperm`
-(`docs/SANDBOX.md`). This is not a fault.
+On Linux, the `pledge()` of 5.1.0 permits `sendmsg` and `recvmsg` with the
+promise `dns`, which `--allow-net` gives. In 4.0.2 they needed the promises
+`sendfd` and `recvfd`, so these calls of the NIF gave `eperm` with no
+`--allow-run`.
 
 ### C80. `readdir()` stops the program for a directory with large offsets
 
-**Status:** open in 4.0.2-patched.9 (`libc/stdio/dirstream.c`), FreeBSD
-and NetBSD.
+**Status:** 4.0.2 and 5.1.0 (`libc/stdio/dirstream.c`), FreeBSD and
+NetBSD.
 
 **Symptom.** On FreeBSD 15.1 with ZFS,
 `file:list_dir("/etc/ssl/certs")` stopped the VM (`SIGILL`):
@@ -2969,7 +2952,7 @@ number has only characters of ASCII, and a text goes through UTF-8.
 
 ### C85. Windows x86_64: the FPU of a thread has a precision of 53 bits
 
-**Status:** 4.0.2 and the master branch of 2026-11-19.
+**Status:** 4.0.2 and 5.1.0.
 
 **Symptom.** In a thread on Windows, `truncl()`, `roundl()`, `rintl()`,
 `lroundl()`, `modfl()` and `exp10l()` give wrong values, and
@@ -2990,7 +2973,8 @@ start of each thread on Windows.
 
 ### C86. Windows: a backslash before a quote moves behind it in an argument
 
-**Status:** 4.0.2 and the master branch of 2026-11-19.
+**Status:** fixed in sntran/cosmopolitan 5.1.0-patched.1 ("Fix backslashes
+before quotes in Windows command lines"). Open in 4.0.2 and 5.1.0.
 
 **Symptom.** A program that `posix_spawn()` or `execve()` starts on Windows
 gets `"\a"\` for the argument `\"a\"`. For example, `make` starts `sh -c`
@@ -3006,15 +2990,531 @@ next character that is not a quote. At a quote, it writes `"""` and keeps
 the count. The comment of the function says that it round-trips with
 `GetDosArgv()`.
 
-**Workaround in BEAM.com.** The emulator is linked with
-`-Wl,--wrap=mkntcmdline` (`LIBC_WRAPS` of `scripts/steps.sh`).
-`__wrap_mkntcmdline()` of `c_src/cosmo/beam_com_libc.h` writes two
-backslashes for each one before the quote. The `make` of `cosmocc` is a
-program of its own, so its recipes still have the fault
-(`docs/NIFS.md`, "A Makefile").
-
 **Possible upstream fix.** In the branch for `"` of `mkntcmdline()`: write
 `slashes * 2` backslashes, and set `slashes` to 0.
+
+### C87. Windows: execve() of a program that a native program started
+
+**Status:** fixed in sntran/cosmopolitan 5.1.0-patched.1 ("Fix execve()
+on Windows when the parent isn't cosmo"). Open in 5.1.0. 4.0.2 does not
+have this fault.
+
+**Symptom.** `cmd.exe` starts an APE program, which calls `execve()`. Then
+`cmd.exe` reads an exit code such as 587202792 at once, and the new program
+still runs.
+
+**Cause.** On Windows, `execve()` gives the new process to its parent, and
+exits with a number that only a parent of Cosmopolitan knows. In 5.1.0,
+`getppid()` gives the number of each parent, also of a native program, so
+`execve()` finds a parent of Cosmopolitan in each case.
+
+**Fix in sntran/cosmopolitan.** `sys_getppid_nt_win32()` gives 0 for a
+parent that is not a process of Cosmopolitan. `execve()` then waits for the
+new process, and gives its exit code.
+
+### C88. x86_64: the thread-local code of another compiler
+
+**Status:** 5.1.0, by design. Not a bug of Cosmopolitan.
+
+**Symptom.** A crash on macOS and Windows x86_64 in Rust code that uses a
+thread-local variable. No fault on Linux.
+
+**Cause.** The std of Rust gets the address of a thread-local variable from
+`__tls_get_addr()`. In the link of a program, `ld` makes
+`mov %fs:0,%rax` from this call. macOS and Windows keep the thread
+pointer at another place. A program of 4.0.2 changed these instructions at
+its start (`__morph_tls()`). A program of 5.1.0 does not. The compiler of `cosmocc` puts a call
+of `__get_tls_REG()` into the assembly code of C and C++ (`tlscc`), and the
+code of another compiler does not get it. On aarch64, `fixupobj` changes
+the code of each object.
+
+**Workaround in BEAM.com.** `c_src/rust/tls_x86_64.c`, which
+`scripts/rust_link.sh` runs, puts a call of `__get_tls_rax()` in the place
+of `__tls_get_addr()` before the link. It knows the general dynamic and the
+local dynamic form, and gives an error for each other form.
+`tests/cosmo/rust_link_check.sh` checks both forms.
+
+### C89. mkdir() of a path that ends with `..` gives `EILSEQ`
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/isevilpath.c`). 4.0.2 does not have this check. Fixed in the
+release 5.1.0-patched.2 of the fork. The fork keeps the check of the names.
+
+**Symptom.** `File.mkdir_p("a/../b")` of Elixir fails with `unknown POSIX
+error: eilseq` on each system.
+
+**Reproducer.**
+
+```c
+#include <errno.h>
+#include <stdio.h>
+#include <sys/stat.h>
+int main(void) {
+  mkdir("a", 0755);
+  if (mkdir("a/..", 0755)) printf("%s\n", errno == EEXIST ? "ok" : "not EEXIST");
+}
+```
+
+**Cause.** `mkdir()`, `mknod()`, `rename()`, and `open()` with `O_CREAT` ask
+`__is_evil_path()`. It refuses a name that has a control character or bytes
+that are not UTF-8, or that ends with a dot or a space, because Windows
+changes such a name. It permits `.` and `..`. But the loop that looks for
+the last part of the path stops at the slash, not after it. So for `a/..`
+the last part is `/..`, which ends with a dot.
+
+**Workaround in BEAM.com.** Only for the names themselves. The emulator is
+linked with `-Wl,--wrap=__is_evil_path` (`NAME_WRAPS` of `scripts/steps.sh`),
+and `__wrap___is_evil_path()` in `c_src/cosmo/beam_com.c` permits each name on
+Unix. The kernel decides, as with a native BEAM: a program of Erlang can make
+the file `foo.`. `tests/programs/file_names_check.erl` checks the names and
+the path `a/..` on each system.
+
+**Possible upstream fix.** In the loop of `__is_evil_path()`, compare
+`c[-1]` with the slash before `--c`.
+
+### C90. Windows: `/tmp` is not the temporary directory
+
+**Status:** 5.1.0, by design. 4.0.2 took `/tmp` for the directory of
+`GetTempPath()`.
+
+**Symptom.** On Windows, a program that writes to `/tmp/x` gets `ENOENT`.
+The probe of Rust stopped at its first file, because
+`std::env::temp_dir()` gives `/tmp` when `TMPDIR` is not set.
+
+**Cause.** `__mkntpath()` of 5.1.0 makes `C:\tmp\x` from `/tmp/x`, as from
+each other path that starts with a slash. Most computers have no `C:\tmp`.
+
+**Workaround in BEAM.com.** The emulator is linked with
+`-Wl,--wrap=__mkntpath` and `-Wl,--wrap=__mkntpathat` (`PATH_WRAPS` of
+`scripts/steps.sh`). In `c_src/cosmo/beam_com.c`, the wraps put the
+directory of `GetTempPath()` in the place of `/tmp`, as 4.0.2 did. Thus a
+project for Unix, the std of Rust, SQLite and the NIF libraries of Linux
+find their temporary directory. `tests/programs/file_names_check.erl`
+checks it.
+
+**Possible upstream fix.** None: this is the design. `__get_tmpdir()` and
+`tmpfile()` of the libc use `GetTempPath()`.
+
+### C91. The compilers do not know `-MQ`
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`tool/build/tlscc.c`). 4.0.2 has no `tlscc`. Fixed in the release
+5.1.0-patched.2 of the fork.
+
+**Symptom.** Each project of Meson stops at its first file: `tlscc: fatal
+error: too many input arguments`.
+
+**Reproducer.** `x86_64-unknown-cosmo-cc -MD -MQ x.o -MF x.d -c x.c`
+
+**Cause.** `tlscc` reads the arguments of the compiler. The list of the
+flags that take the next argument has `-MF` and `-MT`, but not `-MQ`. So
+the file after `-MQ` counts as an input file.
+
+**Workaround in BEAM.com.** None since that release.
+
+**Possible upstream fix.** `-MQ` in the list `kJoinArgs`.
+
+### C92. Linux with no IPv6: `getifaddrs()` fails
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/sock/ifaddrs.c`). 4.0.2 does not read the IPv6 addresses. Fixed in
+the release 5.1.0-patched.2 of the fork.
+
+**Symptom.** `inet:getifaddrs/0` gives `{error, enoent}` in a container
+with no IPv6, or with `ipv6.disable=1`. Thus the module `peer` does not
+start a node over TCP.
+
+**Cause.** `getifaddrs()` reads `/proc/net/if_inet6`. A kernel with no
+IPv6 does not have this file, and the function gives the error of the open.
+It also leaks its socket and its memory.
+
+**Workaround in BEAM.com.** None since that release.
+
+**Possible upstream fix.** When the file does not open, list the IPv4
+addresses only.
+
+### C93. C++: `std::remove_extent_t` in the signature of a function template
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`third_party/libcxx/__type_traits/remove_extent.h` and
+`remove_all_extents.h`). 4.0.2 has GCC 14, which has no such built-in
+trait. Fixed in the release 5.1.0-patched.2 of the fork.
+
+**Symptom.** Abseil (in PDFium) does not compile: `use of built-in trait
+'__remove_extent(...)' in function signature; use library traits instead`.
+
+**Reproducer.**
+
+```cpp
+#include <type_traits>
+template <class T> int f(const std::remove_extent_t<T> *p) { return *p; }
+int main() { int a[2] = {0}; return f<int[2]>(a); }
+```
+
+**Cause.** The libc++ of Cosmopolitan uses the built-in trait when the
+compiler has it. GCC 16 has it, but GCC cannot give a name to a function
+template with a built-in trait in its signature. For `remove_cv`,
+`remove_pointer` and some others, libc++ has a check for GCC.
+
+**Workaround in BEAM.com.** None since that release.
+
+**Possible upstream fix.** `&& !defined(_LIBCPP_COMPILER_GCC)` in the two
+headers.
+
+### C94. The error of a socket (`SO_ERROR`) is not a number of Linux
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/sock/getsockopt.c` and `getsockopt-nt.c`). On macOS and the BSDs,
+4.0.2 does not have it, because its `errno` has the numbers of the system.
+Fixed in the release 5.1.0-patched.2 of the fork.
+
+**Symptom.** On macOS, FreeBSD, NetBSD and OpenBSD, `gen_tcp:connect/3` to
+a port with no listener gives `{error, enodata}`, not `econnrefused`. On
+Windows, a program gets the number of Winsock (10061).
+
+**Reproducer.** A `connect()` with `O_NONBLOCK` to such a port, then
+`poll()`, then `getsockopt(fd, SOL_SOCKET, SO_ERROR, ...)`
+(`tests/cosmo/sock_check.c`). macOS and the BSDs give 61. This is
+`ECONNREFUSED` there, and `ENODATA` on Linux.
+
+**Cause.** In 5.1.0, `errno` has the numbers of Linux on each system. The
+wrapper of a system call changes the number, but `getsockopt()` gives the
+value of `SO_ERROR` as the kernel wrote it. On Windows,
+`sys_getsockopt_nt()` reads the error and changes its number. Then it
+continues and asks Winsock again. This writes the number of Winsock over
+the first value.
+
+**Workaround in BEAM.com.** None since that release.
+`tests/cosmo/sock_check.c` checks the number of a refused connection.
+
+**Possible upstream fix.** Call `__errno_host2linux()` for `SO_ERROR` in
+`getsockopt()`, and return after the first read in `sys_getsockopt_nt()`.
+
+### C95. pthread_mutex_unlock() writes into the mutex after the unlock
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/intrin/pthread_mutex_unlock.c`), each system. 4.0.2 does not have
+this fault. Fixed in the release 5.1.0-patched.2 of the fork.
+
+**Symptom.** A program with threads stops with SIGSEGV or with a panic of
+nsync, each time at another place. With vix as a native NIF object, 4 of
+30 runs failed on Linux x86_64, and 1 of 2 on OpenBSD. With 4.0.2, 0 of
+150 runs failed.
+
+**Reproducer.** `tests/cosmo/mutex_check.c`: a thread waits for another
+one with a mutex and a condition variable, destroys them, and uses their
+memory again. Of 100,000 mutexes, 100 to 300 got a write after that.
+
+**Cause.** A mutex of 5.1.0 has a pointer to its unlock function, which the
+first unlock sets. `pthread_mutex_unlock_impl()` calls `nsync_mu_unlock()`
+first, and then writes the pointer. In between, another thread can take
+the lock, release it, destroy the mutex and free its memory. POSIX permits
+this. The write then changes the memory of another object.
+
+**Workaround in BEAM.com.** None since that release.
+`tests/cosmo/mutex_check.c` stays as a check of the libc.
+
+**Possible upstream fix.** Write the pointer before `nsync_mu_unlock()`.
+
+### C96. Windows: an argument `C:\dir` goes to the program as `/C/dir`
+
+**Status:** 5.1.0, by design (`libc/runtime/winmain.greg.c`). 4.0.2 changes
+such an argument only when the file exists.
+
+**Effect.** A program of Cosmopolitan gets `/c/d e/` for the argument
+`c:\d e\`: each argument that starts with a letter, `:` and `\`. Both
+names are for the same file, so a path still works. A program that needs
+the text of the argument gets another one.
+
+**Workaround in BEAM.com.** None. `tests/programs/peer_check.erl` uses no
+such argument.
+
+### C97. Windows: a path on the system drive has no drive
+
+**Status:** 5.1.0, by design (`libc/calls/mkunixpath.c`). 4.0.2 gives
+`/C/Users/me`.
+
+**Effect.** `__mkunixpath()` removes the drive of `$SYSTEMDRIVE`: on most
+computers, `getcwd()` gives `/Users/me` for `C:\Users\me`. A path without
+a drive is still correct for the program itself. But the libc writes a
+path as `C:\Users\me` in the arguments and the variables of a new program
+only when the path starts with a drive. So a program of Windows gets
+`/Users/me`, and that name has a meaning only on the current drive.
+
+**Symptom.** The `tailwind` of a new Phoenix project does not find
+`phoenix-colocated/hello/colocated.css`: `NODE_PATH` has names such as
+`/Users/me/hello/deps`.
+
+**Workaround in BEAM.com.** `__wrap___mkunixpath()` of
+`c_src/cosmo/beam_com.c` gives the path its drive again. It reads the drive
+before the call of the libc, because `GetProgramExecutableName()` gives one
+buffer for the two paths. `tests/programs/file_names_check.erl` checks the
+work directory and the path of the program.
+
+### C98. FreeBSD: posix_openpt() and openpty() fail with EINVAL
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/posix_openpt.c`). Not in 4.0.2. Fixed in the release
+5.1.0-patched.2 of the fork.
+
+**Cause.** Since 5.1.0, the `O_` flags have the numbers of Linux on each
+system, and the libc translates them for each system call. The system call
+`posix_openpt()` of FreeBSD gets them without the translation. `O_NOCTTY`
+of Linux is not a flag that it knows, so it gives `EINVAL`.
+
+**Symptom.** `openpty()` fails. In BEAM.com, only `openpty()` of a NIF
+library of Linux uses this function (`tty 1` of `tests/cosmo/so_probe.c`).
+
+**Workaround in BEAM.com.** None since that release.
+`tests/cosmo/so_probe.c` opens a terminal on each system.
+
+### C99. The libc gives EFAULT for memory that it did not map
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/readv.c`, `libc/sock/recv-nt.c` and many other functions). Not
+in 4.0.2. Fixed in the release 5.1.0-patched.2 of the fork.
+
+**Effect.** `read()`, `write()`, `open()`, `recv()` and other functions ask
+`__kisdangerous()` for each address, and give `EFAULT` when the memory is
+not in the list of the libc. Only `mmap()` of the libc makes an entry of
+this list. So these functions refuse memory that a program gets from the
+system itself: `VirtualAlloc()` on Windows, a raw system call on Linux, and
+the `malloc()` of a library that `cosmo_dlopen()` loads.
+
+**Symptom.** On Windows, explorer cannot make an HTTPS request: the `read()`
+of the root certificates and the `recv()` of its NIF library give `EFAULT`.
+On each system, Erlang can fail to write a binary of a NIF library to a file
+or a socket.
+
+**Reproducer.** `tests/cosmo/mem_check.c`.
+
+**Workaround in BEAM.com.** None since that release.
+`tests/cosmo/mem_check.c` stays as a check of the libc.
+
+**Fix in the fork.** For an address that the libc does not know,
+`__kisdangerous()` asks the system. On Windows, it uses `VirtualQuery()`. On
+the other systems, it calls `sigprocmask()` with an operation that does not
+exist: the kernel first reads the set of signals at the address, and gives
+`EFAULT` for bad memory and `EINVAL` for good memory.
+
+### C100. Windows: a file with another name than `.name` stays hidden
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/open-nt.c`). Not in 4.0.2. In the release 5.1.0-patched.2 of
+the fork, a program can write such a file again, and `rename()` removes the
+attribute. A new file with a dot is still hidden.
+
+**Effect.** A new file with a dot at the start of its name gets the Hidden
+attribute of Windows. `rename()` does not remove it. When a program then
+opens the file with `O_TRUNC`, `CreateFile()` of Windows gives
+`ERROR_ACCESS_DENIED`, because the call does not name the attribute. 4.0.2
+has the second part for a file that another program hid.
+
+**Symptom.** Many programs write `.name.tmp`, and then rename it to `name`.
+The Explorer does not show the file, and a second write gives `EACCES`:
+
+```erlang
+ok = file:write_file(".t", "x"),
+ok = file:rename(".t", "t"),
+{error, eacces} = file:write_file("t", "y").
+```
+
+**Workaround in BEAM.com.** `__wrap_CreateFile()` of `c_src/cosmo/beam_com.c`
+makes no file hidden, as a native BEAM. Else the Explorer would not show the
+`.gitignore` and the `.formatter.exs` of a new project. A hidden file stays
+hidden when a program writes over it. `tests/programs/file_names_check.erl`
+checks both.
+
+**Possible upstream fix.** `open()` keeps the Hidden and the System attribute
+of a file that exists, and `rename()` and `link()` remove the Hidden
+attribute when the new name has no dot at its start.
+
+### C101. NetBSD: readdir() ends too early while another program removes files
+
+**Status:** 5.1.0 (`libc/stdio/dirstream.c`). 4.0.2 has it only in very
+large directories.
+
+**Cause.** The kernel of NetBSD gives `EINVAL` for the next read of a
+directory when the entry at the place of this read is gone. The buffer of
+`readdir()` had 32,768 bytes in 4.0.2, and has 2,904 bytes in 5.1.0. So a
+directory with 1,000 files needs about 11 reads, not 1 or 2.
+
+**Symptom.** `readdir()` gives `NULL` with `errno` 22, and the names after
+this place do not come. In a test with 1,000 files, of which a second
+program removed 500, 26 of 40 scans were not complete (0 of 40 with 4.0.2).
+The check "mac_listener (1000 files)" of `tests/run.sh` failed in 1 of 2 runs
+of CI: the watcher reported files that still existed as removed.
+
+**Workaround in BEAM.com.** The watcher (`read_names()` of
+`c_src/cosmo/beam_com_watch.c`) reads all names before it looks at the
+first file, and starts again after an error.
+
+**Possible upstream fix.** A larger buffer.
+
+### C102. Windows: PowerShell stops at once when no console window exists
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/proc/creationflags-nt.c`). Not in 4.0.2. Fixed in the release
+5.1.0-patched.2 of the fork.
+
+**Cause.** When `GetConsoleWindow()` gives nothing, 5.1.0 starts each new
+program with `DETACHED_PROCESS`, so that no window opens for it. The program
+then has no console. PowerShell and other programs of .NET stop at once
+without a console. A process has no console window when it is a service or a
+scheduled task, or when another program starts it with `CREATE_NO_WINDOW`,
+as in CI.
+
+**Symptom.** `powershell -Command "Write-Output hi; exit 3"` from a port
+gives no output and the status 0.
+
+**Workaround in BEAM.com.** None since that release.
+`tests/programs/peer_check.erl` checks PowerShell.
+
+**Fix in the fork.** `__get_creation_flags_nt()` asks for the console with
+`GetConsoleCP()`. When this process has a console, also one with no window,
+the program gets it. Else the program gets a new console with no window
+(`CREATE_NO_WINDOW`). 4.0.2 opened a window in the second case. This change
+needs the fix of C103: with this change alone, a program with no console
+cannot start a program that calls `execve()`.
+
+### C103. Windows: a program that execve() starts stops with status 31
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/calls/ntspawn.c`). In 4.0.2, only when the parent uses another
+console. Fixed in the release 5.1.0-patched.2 of the fork.
+
+**Cause.** `execve()` starts a new process, and names the parent of this
+process as its parent (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`). Windows then
+takes the console from the parent: `CreateProcess()` uses the number of the
+console handle in this process, and looks for this number in the parent.
+Each process that gets its console from its parent has the same number (4).
+But the first process of a console has another number, for example 0x6c, and
+a process with no console has no such handle. The new process then cannot
+connect to a console.
+
+**Symptom.** The new process stops with status 31 (`ERROR_GEN_FAILURE`)
+before its first instruction, or its parent gets no status. Each program
+that `beam.com` starts from its zip uses `execve()`, for example `cc` and
+`make`. Two cases:
+
+- `beam.com` is the first program of its console: a double click, or the
+  command of a new tab in Windows Terminal. The build of a C NIF then waits
+  with no end.
+- The parent has no console. With the fix of C102 alone, this is `sh` in a
+  recipe of `make`: `make: *** [Makefile:2: all] Error 31`.
+
+**Workaround in BEAM.com.** None since that release.
+`tests/programs/console_check.erl` checks both cases.
+
+**Fix in the fork.** `ntspawn()` makes a handle of the console of this process
+in the parent, and gives its number to `CreateProcess()` with
+`PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`. The new process then has the console
+of this process, as after `execve()` on Unix. Windows has this attribute
+since Windows 10 1809. `BaseGetConsoleReference()` of `kernelbase.dll` gives
+the handle. Without the attribute or the function, `CreateProcess()` does what
+it did before.
+
+### C104. Windows: waitpid() right after posix_spawn() has no end
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/proc/wait4-nt.c`). Not in 4.0.2. Fixed in the release
+5.1.0-patched.2 of the fork.
+
+**Cause.** `posix_spawn()` uses `vfork()`. The child of `vfork()` is first an
+event object, and after `execve()` a worker thread of the libc closes the
+event and takes the handle of the process. `waitpid()` reads the handle,
+makes a semaphore for the signals, and then waits for both. The worker
+thread can close the event between these steps. Windows gives the number of
+a closed handle to the next object, which is then the semaphore. So
+`waitpid()` waits two times for its own semaphore, and not for the child.
+
+**Symptom.** On Windows on ARM64, about 5 of 100 processes that start their
+first child wait with no end, although the child stopped. The programs `sh`,
+`make` and `cc` of `beam.com` are such processes. On Windows x64, 2,160
+chains of processes under load did not show it.
+
+**Workaround in BEAM.com.** None since that release. In the fork,
+`waitpid()` waits for its own copy of the handle. With it, 1,200 chains had no
+hang.
+
+### C105. Windows: a child is lost after a signal interrupts waitpid()
+
+**Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-24
+(`libc/proc/wait4-nt.c`). Fixed in the release 5.1.0-patched.2 of the fork.
+
+**Cause.** The worker thread of the libc does not look at a child while a
+thread waits for it with `waitpid(pid)`. When a signal interrupts this
+`waitpid()`, nothing tells the worker thread to look at the child again.
+
+**Symptom.** After the child stops, `waitpid(pid, &status, WNOHANG)` gives 0
+with no end, and the program gets no `SIGCHLD`.
+
+**Workaround in BEAM.com.** None. We saw this fault only in a test program,
+not in BEAM.com. In the fork, `waitpid()` wakes the worker thread when it
+stops its wait.
+
+### C106. Windows: fork() fails with EAGAIN when a process has many maps
+
+**Status:** 5.1.0 and the master branch of 2026-12-24
+(`libc/intrin/maps.c`). Fixed in the release 5.1.0-patched.3 of the fork.
+
+**Cause.** The libc keeps a list of the memory maps in tables of 64 KiB. The
+first table is in the program. For the next ones, Windows selects a low
+address, where each new process has its heaps and stacks. `fork()` needs the
+table at the same address in the child.
+
+**Symptom.** With 900 maps, 1 or more of 12 calls of `fork()` failed in 10 of
+32 processes on Windows on ARM64. With the fix, none failed.
+
+**Workaround in BEAM.com.** None. On Windows, `beam.com` starts its programs
+with `posix_spawn()`, which does not copy the memory.
+
+### C107. Windows: a program that another shell starts loses its output
+
+**Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-24
+(`libc/intrin/fds.c`). Fixed in the release 5.1.0-patched.3 of the fork.
+
+**Cause.** A program of Cosmopolitan gives its child a list of the open
+handles in the variable `_COSMO_FDS_V2`. A program of Cosmopolitan removes the
+variable when it starts, but `cmd.exe` and PowerShell do not know it. So they
+give it to the programs that they start. The libc of such a program then
+closes the handles that Windows gave it for its input and output, and uses the
+numbers of the list. These numbers are of another process.
+
+**Symptom.** Two cases, each with the processes `beam.com`, then `cmd.exe` or
+PowerShell, then `beam.com` again:
+
+- `cmd /c "beam.com ... > file"` writes an empty file.
+- After `Start-Process` of PowerShell, no number of the list is a handle of
+  the new process. Windows later gives such a number to a new object. In 14
+  of 261 starts of `tests/programs/console_check.erl` this was the end of a
+  pipe, and the libc made a copy of it for `kprintf()`. The reader of the pipe
+  then waited with no end.
+
+**Workaround in BEAM.com.** None since that release.
+
+**Fix in the fork.** The libc uses a handle of the list only when the process
+inherited it. For the input and the outputs, the handle must also be the same
+object as the one that Windows gave (`CompareObjectHandles()`). Then two
+programs that write to one file continue to use the same position.
+
+### C108. Windows: execve() loses the output with many open files
+
+**Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-24
+(`libc/proc/describefds.c`). Fixed in the release 5.1.0-patched.3 of the fork.
+
+**Cause.** `execve()` makes a copy of each open handle in the parent process,
+and puts the number of the copy in place of the number in this process. It
+compared the input and the outputs with each open file, also after it had
+replaced them. The number of a copy can be equal to the number of another
+file in this process, and then the output becomes that file.
+
+**Symptom.** With 300 open files, `execve()` of `cmd.exe` lost the output each
+time. The programs of Cosmopolitan are not affected, because they read the
+list of C107.
+
+**Workaround in BEAM.com.** None. We saw this fault only in a test program,
+not in BEAM.com.
 
 ## WAMR (WebAssembly Micro Runtime)
 

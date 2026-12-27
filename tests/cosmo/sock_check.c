@@ -14,6 +14,9 @@
  * the reads of the same thread never came: a watchdog thread stops the
  * check after 60 s. Also a send into a full socket must give EAGAIN.
  *
+ * Before that, a connect() to a port with no listener, on a socket with
+ * O_NONBLOCK: SO_ERROR must then give ECONNREFUSED on each system (C94).
+ *
  * The last line is "sock_check: ok". On the other systems, the calls go
  * to the libc, and the check is the same.
  */
@@ -21,6 +24,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +66,35 @@ static void nonblock(int fd)
 {
     if (fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) < 0)
         fail("fcntl");
+}
+
+/* The error of a connect() that does not wait, to the port of a socket
+ * that closed. Windows tries for about 2 s. */
+static void refused(void)
+{
+    struct sockaddr_in sa = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(sa), n = sizeof(int);
+    struct pollfd p = {.events = POLLOUT};
+    int l = socket(AF_INET, SOCK_STREAM, 0), e = -1;
+
+    if (l < 0 || bind(l, (struct sockaddr *)&sa, sizeof(sa)) ||
+        getsockname(l, (struct sockaddr *)&sa, &len) || close(l))
+        fail("the port with no listener");
+    if ((p.fd = socket(AF_INET, SOCK_STREAM, 0)) < 0)
+        fail("socket");
+    nonblock(p.fd);
+    if (!connect(p.fd, (struct sockaddr *)&sa, sizeof(sa)))
+        e = 0;
+    else if (errno != EINPROGRESS)
+        e = errno;
+    else if (poll(&p, 1, 20000) != 1)
+        fail("poll");
+    else if (getsockopt(p.fd, SOL_SOCKET, SO_ERROR, &e, &n) || n != sizeof(int))
+        fail("getsockopt");
+    close(p.fd);
+    printf("sock_check: a refused connection: %s\n", e ? strerror(e) : "no error");
+    if (e != ECONNREFUSED)
+        exit(1);
 }
 
 /* A send of the bytes from OFF, with the method WAY, as the wraps call
@@ -113,6 +146,7 @@ int main(void)
 
     pthread_create(&dog, NULL, watchdog, NULL);
     pthread_detach(dog);
+    refused();
     /* The pattern: CHUNK bytes from each offset mod 251. */
     pat = malloc(CHUNK + 251);
     buf = malloc(CHUNK);
