@@ -1407,6 +1407,8 @@ jobs:
           cat > "$RUNNER_TEMP/guest.sh" <<'EOF'
           set -u
           cd "$1"
+          # The VM has no variable of the job. tests/run.sh reads this one.
+          export BEAM_COM_COMMIT="$2"
           echo 1 > guest.status
           if [ ! -w "${HOME:-/nonexistent}" ]; then
               HOME=$(mktemp -d 2>/dev/null || mktemp -d "$PWD/.guest-home.XXXXXX")
@@ -1428,7 +1430,7 @@ jobs:
           rm -f guest.status
           vng -r --user "$(id -un)" --network user --memory 8G --cpus 4 --rwdir="$PWD" \
             --append "lsm=lockdown,capability,yama" \
-            -- sh "$RUNNER_TEMP/guest.sh" "$PWD" || true
+            -- sh "$RUNNER_TEMP/guest.sh" "$PWD" "$BEAM_COM_COMMIT" || true
           echo "The status of the tests in the VM: $(cat guest.status 2>/dev/null || echo none)"
           [ "$(cat guest.status 2>/dev/null)" = 0 ]
 
