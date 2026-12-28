@@ -34,7 +34,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  OTP_VERSION: "29.2"
+  OTP_VERSION: "29.2.1"
   COSMOCC_VERSION: "5.1.0-patched.3"
   OPENSSL_VERSION: "4.0.4"
 

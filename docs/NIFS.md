@@ -1672,7 +1672,7 @@ the same for `SIGNAL` and `PROCESS_CLOCKS`).
 
 An AOT file holds machine code: compile it with `wamrc`, the AOT
 compiler of [WAMR](https://github.com/bytecodealliance/wasm-micro-runtime),
-of the WAMR version of `beam.com` (2.4.5; see `WAMR_VERSION` in
+of the WAMR version of `beam.com` (2.4.6; see `WAMR_VERSION` in
 `scripts/steps.sh`). Give these options:
 
 ```sh

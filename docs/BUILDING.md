@@ -29,8 +29,8 @@ The build downloads:
   [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md),
   the Windows layer of the aarch64 libc, and the loader
   `bin/ape-arm64.exe` of Windows on ARM64;
-- the source of Erlang/OTP 29.2, OpenSSL 4.0.4, SQLite 3.54.1,
-  esqlite, WAMR 2.4.5 and Elixir 1.20.5;
+- the source of Erlang/OTP 29.2.1, OpenSSL 4.0.4, SQLite 3.55.0,
+  esqlite, WAMR 2.4.6 and Elixir 1.20.5;
 - the hex.pm packages whose NIFs it links (exqlite, bcrypt_elixir and
   argon2_elixir), with a check of their SHA-256;
 - emsdk 6.0.10, for the WebAssembly runtime of `--target wasm32`.

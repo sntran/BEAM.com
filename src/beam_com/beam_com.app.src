@@ -6,7 +6,7 @@
              'Elixir.Rustler.Compiler']},
   {registered, []},
   {applications, [kernel, stdlib, compiler, sasl]},
-  %% build.sh sets the full version of Erlang/OTP (29.2), the commit of
+  %% build.sh sets the full version of Erlang/OTP (29.2.1), the commit of
   %% the source of the build and its date (BEAM_COM_COMMIT of
   %% scripts/steps.sh), and the Elixir packages whose NIFs are linked into
   %% beam.com, with their versions ([{exqlite, "0.43.0"}, ...]; see

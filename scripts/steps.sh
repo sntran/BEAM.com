@@ -26,7 +26,7 @@
 #   scripts/steps.sh part_keys      the keys of the parts of this build
 #
 # Environment:
-#   OTP_VERSION      OTP git tag without "OTP-" (default 29.2)
+#   OTP_VERSION      OTP git tag without "OTP-" (default 29.2.1)
 #   COSMOCC_VERSION  cosmocc release to download (default 5.1.0-patched.3:
 #                    the cosmocc of github.com/sntran/cosmopolitan, with
 #                    the changes of its PATCHES.md). For another release,
@@ -35,7 +35,7 @@
 #   SQLITE           0: leave out SQLite (the esqlite NIF, linked into
 #                    beam.com, and the esqlite application in the zip;
 #                    default 1)
-#   SQLITE_VERSION   SQLite version (default 3.54.1), and SQLITE_YEAR, the
+#   SQLITE_VERSION   SQLite version (default 3.55.0), and SQLITE_YEAR, the
 #                    year directory of its download on sqlite.org (2026)
 #   EXQLITE_VERSION  Version of the hex.pm package exqlite (default 0.43.0),
 #                    whose NIF is linked into beam.com (for ecto_sqlite3),
@@ -91,7 +91,7 @@
 #                    value of WASM).
 #   WASM             1: link WebAssembly (WAMR) into beam.com, and put the
 #                    wasm application in the zip (default 1)
-#   WAMR_VERSION     WAMR git tag without "WAMR-" (default 2.4.5)
+#   WAMR_VERSION     WAMR git tag without "WAMR-" (default 2.4.6)
 #   WASM_RUNTIME     The WebAssembly runtime for --target wasm32 (beam.wasm
 #                    and beam.mjs: ERTS built with Emscripten, 5 MB, 2 MB in
 #                    the zip): a directory with them, or "none" (not in the
@@ -146,14 +146,14 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-OTP_VERSION=${OTP_VERSION:-29.2}
+OTP_VERSION=${OTP_VERSION:-29.2.1}
 COSMOCC_VERSION=${COSMOCC_VERSION:-5.1.0-patched.3}
 OPENSSL_VERSION=${OPENSSL_VERSION:-4.0.4}
 EMSDK_VERSION=${EMSDK_VERSION:-6.0.10}
 # The pins of the sources of the default versions: the commit of each
 # git tag (a tag can move), and the SHA-256 of each download (a release
 # asset can change). For another version, give its pin too.
-OTP_COMMIT=${OTP_COMMIT:-4a11817e5a5d17296c59884a4639e6e81ea56da3}
+OTP_COMMIT=${OTP_COMMIT:-6c3c93a67d57d665c2fe204fcf587cb22eaf328f}
 COSMOCC_SHA256=${COSMOCC_SHA256:-2f14724533d9039cb9dd4b518098fe4df8bf9f9d706a78af2cc182f2afe1c986}
 COSMOCC_URL=${COSMOCC_URL:-https://github.com/sntran/cosmopolitan/releases/download/$COSMOCC_VERSION/cosmocc-$COSMOCC_VERSION.zip}
 OPENSSL_COMMIT=${OPENSSL_COMMIT:-17b1bb350226597ba99c8670164dc63576f0d715}
@@ -162,9 +162,9 @@ SQLITE=${SQLITE:-1}
 # esqlite (Apache-2.0), with the SQLite amalgamation (public domain) of
 # sqlite.org instead of the older copy in esqlite.
 ESQLITE_COMMIT=${ESQLITE_COMMIT:-40ade34f481070ea99a2fd83a9e11d22c98085c9}
-SQLITE_VERSION=${SQLITE_VERSION:-3.54.1}
+SQLITE_VERSION=${SQLITE_VERSION:-3.55.0}
 SQLITE_YEAR=${SQLITE_YEAR:-2026}
-SQLITE_SHA256=${SQLITE_SHA256:-0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9}
+SQLITE_SHA256=${SQLITE_SHA256:-c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782}
 # The NIFs of Elixir packages (with the SHA-256 of the hex.pm tarball).
 # The tools of Elixir compile these packages without a C compiler (see
 # src/beam_com/beam_com_make.erl).
@@ -205,14 +205,14 @@ TINYCC=${TINYCC:-1}
 WASM=${WASM:-1}
 # The C compiler for the edge (stage_xcc, scripts/xcc_pins.sh).
 XCC=${XCC:-$WASM}
-WAMR_VERSION=${WAMR_VERSION:-2.4.5}
-WAMR_COMMIT=${WAMR_COMMIT:-25bd7eb63e828e4bd242cc9b38d260b4b31c6605}
+WAMR_VERSION=${WAMR_VERSION:-2.4.6}
+WAMR_COMMIT=${WAMR_COMMIT:-0fa421193212b3fb45c7f59ec53662cc2851fcc7}
 ELIXIR=${ELIXIR:-1}
 ELIXIR_VERSION=${ELIXIR_VERSION:-1.20.5}
 ELIXIR_COMMIT=${ELIXIR_COMMIT:-4a28692668bef879029291b7ff329a84a1f933bb}
 # rebar3 of a custom build (REBAR3=1).
-REBAR3_VERSION=${REBAR3_VERSION:-3.27.1}
-REBAR3_SHA256=${REBAR3_SHA256:-708407032479514dd68b581a0b09a68b5a781fb6f53dcf4ad81ce4ef6b92940f}
+REBAR3_VERSION=${REBAR3_VERSION:-3.28.1}
+REBAR3_SHA256=${REBAR3_SHA256:-e4946e0906c5116dc2fabf80ea4831adab69137b43c8aa1aed719d2e91093122}
 ELIXIR_APPS="elixir eex ex_unit iex logger mix"
 OTP_APPS=${OTP_APPS:-}
 OTP_OMIT=${OTP_OMIT:-}
@@ -774,7 +774,7 @@ step_sqlite() {
             https://github.com/mmzeeman/esqlite.git "$ESQLITE_COMMIT"
         git -C "$ESQLITE" checkout -q FETCH_HEAD
     fi
-    # The amalgamation of SQLITE_VERSION: 3.54.1 is 3540100 in the name.
+    # The amalgamation of SQLITE_VERSION: 3.55.0 is 3550000 in the name.
     amalgamation=$(echo "$SQLITE_VERSION" | awk -F. '{printf "sqlite-amalgamation-%d%02d%02d00", $1, $2, $3}')
     if ! grep -q "define SQLITE_VERSION *\"$SQLITE_VERSION\"" "$ESQLITE/c_src/sqlite3/sqlite3.h"; then
         log "Downloading SQLite $SQLITE_VERSION"
