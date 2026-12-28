@@ -3516,6 +3516,42 @@ list of C107.
 **Workaround in BEAM.com.** None. We saw this fault only in a test program,
 not in BEAM.com.
 
+### C109. x86_64: a read of thread-local data changes the flags of the CPU
+
+**Status:** 5.1.0 (`libc/sysv/tlsasm.S`, issue 1558 of
+jart/cosmopolitan). Fixed in the master branch of 2026-12-26, and in the
+release 5.1.0-patched.4 of the fork.
+
+**Cause.** The compilers of cosmocc put a call of `__get_tls_REG()` in
+place of a read of `%fs:0`. The read does not change the flags of the CPU,
+but the function did. A compiler can put the read between a compare and
+its jump. Then the jump goes the wrong way, with no message.
+
+**In BEAM.com.** A scan of the machine code found none of these places in
+the emulator (246 calls) and in tailwind.com 0.7.0 (605 calls). A native
+NIF object of cosmocc 5.1.0 can have such a place. It calls the function of
+`beam.com`, so the fix in `beam.com` is enough for it.
+
+**Workaround in BEAM.com.** None.
+
+### C110. Windows: an empty UDP datagram gives `EINVAL`
+
+**Status:** 4.0.2 and 5.1.0 (`libc/sock/iovec2nt.c`, issue 1561 of
+jart/cosmopolitan). The master branch of 2026-12-26 gives no error, but it
+does not send the datagram. Fixed in the release 5.1.0-patched.4 of the
+fork.
+
+**Cause.** `__iovec2nt()` leaves out each empty buffer. For a send of 0
+bytes, it gave Winsock a list of 0 buffers, and `WSASendTo()` refuses that
+with `WSAEINVAL`. The fork gives Winsock one empty buffer.
+
+**Symptom.** `gen_udp:send/4` and `socket:sendto/3` of `<<>>` fail with
+`einval`. A send with no address, on a connected socket, works:
+`c_src/cosmo/beam_com_sock.c` does it (C60).
+
+**Workaround in BEAM.com.** None. `udp_empty()` of
+`tests/programs/socket_check.erl` checks it on each system.
+
 ## WAMR (WebAssembly Micro Runtime)
 
 Seen with WAMR 2.4.5 and its `cosmopolitan` platform, in a fat (x86_64 +
