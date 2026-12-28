@@ -46,8 +46,8 @@ permissions:
   contents: read
 
 env:
-  OTP_VERSION: "29.2"
-  COSMOCC_VERSION: "5.1.0-patched.3"
+  OTP_VERSION: "29.2.1"
+  COSMOCC_VERSION: "5.1.0-patched.4"
   OPENSSL_VERSION: "4.0.4"
   EMSDK_VERSION: "6.0.10"
   # The line Commit of "beam.com --version". The merge commit that GitHub

@@ -25,6 +25,7 @@ main(_) ->
     tcp(),
     nowait(),
     udp(),
+    udp_empty(),
     msg(),
     options(),
     gen_tcp_socket(),
@@ -189,6 +190,31 @@ gen_tcp_socket() ->
              end,
     [gen_tcp:close(S) || S <- [A, C, L]],
     check("gen_tcp with inet_backend socket", {Got, Active} =:= {<<"hello">>, <<"again">>}).
+
+%% An empty datagram (C110 of docs/UPSTREAM.md): it arrives, with the
+%% address of its sender, before the next one. gen_udp uses the driver
+%% inet_drv here.
+udp_empty() ->
+    {ok, R} = gen_udp:open(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
+    {ok, Port} = inet:port(R),
+    {ok, G} = gen_udp:open(0, [binary, {ip, {127, 0, 0, 1}}]),
+    {ok, S} = socket:open(inet, dgram, udp),
+    ok = socket:bind(S, loop(0)),
+    {ok, #{port := From}} = socket:sockname(S),
+    {ok, Gen} = inet:port(G),
+    Sent = [gen_udp:send(G, {127, 0, 0, 1}, Port, <<>>),
+            gen_udp:send(G, {127, 0, 0, 1}, Port, <<"a">>),
+            socket:sendto(S, <<>>, loop(Port), 5000),
+            socket:sendto(S, <<"b">>, loop(Port), 5000)],
+    Got = [gen_udp:recv(R, 0, 5000) || ok <- Sent],
+    [gen_udp:close(X) || X <- [R, G]],
+    socket:close(S),
+    Ip = {127, 0, 0, 1},
+    check("udp: empty datagrams",
+          {Sent, Got} =:= {[ok, ok, ok, ok],
+                           [{ok, {Ip, Gen, <<>>}}, {ok, {Ip, Gen, <<"a">>}},
+                            {ok, {Ip, From, <<>>}}, {ok, {Ip, From, <<"b">>}}]}
+          orelse {Sent, Got}).
 
 %% gen_udp on the socket back end.
 gen_udp_socket() ->

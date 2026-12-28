@@ -102,7 +102,7 @@ started 3 times faster (see "Windows on ARM64" in
 - In the aarch64 code of a native NIF object, `IsWindows()` of
   `libc/dce.h` is always false with the headers of the official cosmocc.
   An object that asks for the system must use the cosmocc of the build
-  (5.1.0-patched.3 of sntran/cosmopolitan), or read `__hostos`.
+  (5.1.0-patched.4 of sntran/cosmopolitan), or read `__hostos`.
 - Windows 10 on ARM64 has no x64 emulation, and it runs no APE file.
 
 ## In a sandbox that terminates TLS (OpenShell)
@@ -160,7 +160,7 @@ give the rule the file of your app, build a native file with `--target`
 - A release that you add with `zip` brings the applications that it
   needs, when they are not in the zip of `beam.com` (pure Erlang ones
   only).
-- A release must be for the same OTP as `beam.com` (29.2). BEAM.com
+- A release must be for the same OTP as `beam.com` (29.2.1). BEAM.com
   writes a warning when `start_erl.data` names another ERTS version.
 - `beam.com INPUT -o OUTPUT` takes only Hex packages (no git
   dependencies). For Elixir: no umbrella projects, no

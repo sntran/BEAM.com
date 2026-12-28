@@ -6,7 +6,7 @@ systems.
 
 ## What BEAM.com has now
 
-- ERTS of Erlang/OTP 29.2 as one Actually Portable Executable, with
+- ERTS of Erlang/OTP 29.2.1 as one Actually Portable Executable, with
   the JIT (BeamAsm) for x86_64 and aarch64 in one file, and no page that
   is writable and executable. See [`JIT.md`](JIT.md).
 - `beam.com INPUT` and `beam.com INPUT -o OUTPUT`: run and build `.erl`
@@ -20,8 +20,8 @@ systems.
   See [`ELIXIR.md`](ELIXIR.md).
 - Port programs on each system, also on Windows (`posix_spawn()`, C16
   of [`UPSTREAM.md`](UPSTREAM.md)).
-- Static NIFs: `crypto` and `asn1` (OpenSSL 4.0.4), SQLite 3.54.1
-  (esqlite and exqlite), WebAssembly (WAMR 2.4.5), bcrypt_elixir and
+- Static NIFs: `crypto` and `asn1` (OpenSSL 4.0.4), SQLite 3.55.0
+  (esqlite and exqlite), WebAssembly (WAMR 2.4.6), bcrypt_elixir and
   argon2_elixir. See [`LIBRARIES.md`](LIBRARIES.md).
 - A sandbox with the permission flags of Deno (Linux, OpenBSD, macOS arm64 and Windows). See
   [`SANDBOX.md`](SANDBOX.md).
@@ -97,8 +97,8 @@ systems.
 ## Watch list (checked 2026-10-08)
 
 All the parts of the build are at their latest stable release (cosmocc
-5.1.0, Erlang/OTP 29.2, Elixir 1.20.5, OpenSSL 4.0.3, SQLite 3.53.4,
-WAMR 2.4.5, emsdk 6.0.10).
+5.1.0, Erlang/OTP 29.2.1, Elixir 1.20.5, OpenSSL 4.0.4, SQLite 3.55.0,
+WAMR 2.4.6, emsdk 6.0.10).
 
 - **Cosmopolitan** is at 5.1.0, with the fixes of
   [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan). When
