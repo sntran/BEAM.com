@@ -367,6 +367,25 @@ class OtpElixirVersions(unittest.TestCase):
         settings = cb.settings(cb.issue(body))
         self.assertEqual((settings["OTP_VERSION"], settings["ELIXIR_VERSION"]), ("29.1.3", "1.21.0-rc.0"))
 
+    def test_the_livebook_build_finds_the_commit_of_each_version(self):
+        # The site uses the beam.com of edge, which can have an earlier
+        # version than the sources. A curl that only prints its URL shows
+        # the commit that wasm/livebook/setup.sh takes.
+        for version, commit in cb.OTP_VERSIONS.items():
+            with self.subTest(version), tempfile.TemporaryDirectory() as tmp:
+                for name, text in (("beam.com", f"echo '  Erlang/OTP  : {version}'"),
+                                   ("curl", "echo \"$@\"; exit 1")):
+                    with open(os.path.join(tmp, name), "w") as f:
+                        f.write(f"#!/bin/sh\n{text}\n")
+                    os.chmod(f.name, 0o755)
+                env = {k: v for k, v in os.environ.items() if k != "OTP_COMMIT"}
+                env.update(BEAM_COM=os.path.join(tmp, "beam.com"),
+                           PATH=tmp + os.pathsep + os.environ["PATH"])
+                run = subprocess.run(["sh", os.path.join(HERE, "..", "wasm", "livebook", "setup.sh"),
+                                      os.path.join(tmp, "build")],
+                                     env=env, capture_output=True, text=True)
+                self.assertIn(f"/erlang/otp/{commit}/lib/os_mon/", run.stdout, run.stderr)
+
     def test_another_release_candidate_is_refused(self):
         with self.assertRaisesRegex(SystemExit, "Not a version of Elixir"):
             build_settings(["elixir_version: 1.21.0-rc.9"])

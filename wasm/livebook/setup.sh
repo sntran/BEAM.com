@@ -55,8 +55,11 @@ cd "$DIR"
 # of beam.com. The patch turns off its port programs.
 OTP=$("$BEAM_COM" --version | sed -n 's/^ *Erlang\/OTP *: *//p')
 # The files of the commit of the tag, not of the tag (a tag can move).
-if [ -z "${OTP_COMMIT:-}" ] && [ "$OTP" = 29.2.1 ]; then
-    OTP_COMMIT=6c3c93a67d57d665c2fe204fcf587cb22eaf328f
+# The table OTP_VERSIONS of scripts/custom_build.py has the commit of each
+# version. The beam.com of edge can have an earlier version than main.
+if [ -z "${OTP_COMMIT:-}" ]; then
+    OTP_COMMIT=$(sed -n '/^OTP_VERSIONS = {/,/^}/s/^ *"\([^"]*\)": "\([0-9a-f]*\)",$/\1 \2/p' \
+        "$HERE/../../scripts/custom_build.py" | awk -v v="$OTP" '$1 == v { print $2 }')
 fi
 : "${OTP_COMMIT:?set OTP_COMMIT, the commit of the tag OTP-$OTP}"
 OS_MON=https://raw.githubusercontent.com/erlang/otp/$OTP_COMMIT/lib/os_mon
