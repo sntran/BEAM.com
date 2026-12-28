@@ -25,7 +25,7 @@ An item that is not a problem now says so in a line
 **Status: obsolete** (the part that needed it is not in BEAM.com now) or
 **Status: fixed upstream**.
 
-BEAM.com uses cosmocc 5.1.0-patched.3 of
+BEAM.com uses cosmocc 5.1.0-patched.4 of
 [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan): the
 official cosmocc 5.1.0 with one commit for each fix of its
 [`PATCHES.md`](https://github.com/sntran/cosmopolitan/blob/main/PATCHES.md).

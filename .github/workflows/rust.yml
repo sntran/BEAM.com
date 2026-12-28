@@ -35,7 +35,7 @@ concurrency:
 
 env:
   OTP_VERSION: "29.2.1"
-  COSMOCC_VERSION: "5.1.0-patched.3"
+  COSMOCC_VERSION: "5.1.0-patched.4"
   OPENSSL_VERSION: "4.0.4"
 
 jobs:
