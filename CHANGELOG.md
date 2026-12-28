@@ -11,7 +11,7 @@ Hex packages on each system, and it compiles C and C++ code itself. The
 module `socket` works, crypto is faster, and Erlang/OTP 29.2.1, OpenSSL
 4.0.4 and Cosmopolitan 5.1.0 are in the file.
 
-`beam.com` has 50.7 MB, from 40.8 MB in 0.1.0-rc.8. The largest new parts
+`beam.com` has 50.8 MB, from 40.8 MB in 0.1.0-rc.8. The largest new parts
 are the assembly code of OpenSSL, the C compilers, `libstdc++` and the
 loaders of NIF libraries.
 
