@@ -732,7 +732,7 @@ if [ -d examples ]; then
         tests/programs/reuse_check.erl
     # The socket NIF (C79, O31): TCP, UDP, the select messages, options,
     # and gen_tcp and gen_udp with {inet_backend, socket}.
-    check beam.com '^socket_check: open and close: ok$@@^socket_check: tcp: connect, send and recv: ok$@@^socket_check: nowait: the select messages of accept and recv: ok$@@^socket_check: udp: sendto and recvfrom: ok$@@^socket_check: msg: sendmsg and recvmsg: ok$@@^socket_check: msg: the control message of recvttl: ok$@@^socket_check: msg: sendmsg with a control message, .*: ok$@@^socket_check: options: each value reads back: ok$@@^socket_check: options: type: ok$@@^socket_check: gen_tcp with inet_backend socket: ok$@@^socket_check: gen_udp with inet_backend socket: ok$@@^socket_check: ok$' \
+    check beam.com '^socket_check: open and close: ok$@@^socket_check: tcp: connect, send and recv: ok$@@^socket_check: nowait: the select messages of accept and recv: ok$@@^socket_check: udp: sendto and recvfrom: ok$@@^socket_check: udp: empty datagrams: ok$@@^socket_check: msg: sendmsg and recvmsg: ok$@@^socket_check: msg: the control message of recvttl: ok$@@^socket_check: msg: sendmsg with a control message, .*: ok$@@^socket_check: options: each value reads back: ok$@@^socket_check: options: type: ok$@@^socket_check: gen_tcp with inet_backend socket: ok$@@^socket_check: gen_udp with inet_backend socket: ok$@@^socket_check: ok$' \
         tests/programs/socket_check.erl
     # A precompiled NIF library from Hex: the builds of rusty_csv 0.5.0
     # for musl and glibc (beam_com_nif_so.c), on x86_64 on each system and
