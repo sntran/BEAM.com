@@ -16,24 +16,26 @@ jobs:
         try: [1, 2, 3]
     env:
       GH_TOKEN: ${{ github.token }}
-      NAME: lag-${{ matrix.mb }}-${{ matrix.try }}
+      NAME: wait-${{ matrix.mb }}-${{ matrix.try }}
     steps:
       - run: mkdir site && head -c ${{ matrix.mb }}M /dev/urandom > site/f
-      - id: up
+      - id: upload
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
           path: site
           name: ${{ env.NAME }}
           retention-days: 1
-      - name: Poll the list
+      - name: Wait until GitHub lists the artifact
         env:
-          ID: ${{ steps.up.outputs.artifact_id }}
+          ID: ${{ steps.upload.outputs.artifact_id }}
         run: |
-          start=$(date +%s%N)
-          for i in $(seq 200); do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$NAME" --jq "[.artifacts[]|select(.id==$ID)]|length")
-            echo "RESULT $NAME after $(( ($(date +%s%N)-start)/1000000 )) ms: $n"
-            [ "$n" = 1 ] && break
-            sleep 1
+          for try in $(seq 30); do
+            ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$NAME" --jq '.artifacts[].id') || ids=
+            if grep -qx "$ID" <<< "$ids"; then
+              echo "the artifact $ID is in the list (try $try)"
+              exit 0
+            fi
+            sleep 2
           done
-          for i in 1 2 3 4 5; do gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$NAME" --jq '"RESULT again: \(.total_count)"'; done
+          echo "GitHub does not list the artifact $ID" >&2
+          exit 1
