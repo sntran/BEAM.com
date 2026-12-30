@@ -47,6 +47,9 @@ order, with `git apply`.
 | `0009-windows-reuse.patch` | `erts/emulator/drivers/common/inet_drv.c` | On Windows, `reuseaddr` and `reuseport` as in Erlang/OTP for Windows: `SO_REUSEADDR` of Winsock only for both options together, and `inet:getopts/2` from that state. The field `bsd_compat` starts at 0. | C66, O30 |
 | `0010-socket-nif.patch` | `erts/emulator/nifs/common/prim_socket_nif.c` | The socket NIF uses `IOV_MAX` when `sysconf(_SC_IOV_MAX)` fails. | C79 |
 | | `erts/emulator/nifs/unix/unix_socket_syncio.c` | The name of the `#else` branch of `SIOCATMARK`. `recvmsg()` and `sendmsg()` give the control messages in the layout of each system. | O31, C17, C79 |
+| `0011-nif-older-module.patch` | `erts/emulator/beam/erl_nif.c` | A module that is older than its linked NIF loads: the functions that the module does not have are left out. | - |
+| `0012-init-stop-in-boot.patch` | `lib/kernel/src/error_handler.erl` | A program can call `init:stop/0` while the system boots in interactive mode: `init` does not wait for itself. | O32 |
+| `0013-tcp-module-family.patch` | `lib/kernel/src/inet.erl` | The options `inet` and `inet6` give the TCP module of `inet_db:set_tcp_module/1`, for `wasm_tcp` of the WebAssembly runtime. | O33 |
 
 ## OpenSSL (`patches/openssl/`)
 

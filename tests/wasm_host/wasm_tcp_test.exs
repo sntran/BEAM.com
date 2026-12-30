@@ -608,6 +608,28 @@ defmodule WasmTcpTest do
     assert 0 == :sys.get_state(pid).inflight
   end
 
+  test "connect/3 takes an address of socket: an IP address or loopback" do
+    for {family, addr, host} <- [
+          {:inet, {192, 0, 2, 1}, "192.0.2.1"},
+          {:inet, :loopback, "127.0.0.1"},
+          {:inet6, {0x2001, 0xDB8, 0, 0, 0, 0, 0, 1}, "2001:db8::1"},
+          {:inet6, :loopback, "::1"}
+        ] do
+      connect =
+        Task.async(fn ->
+          :wasm_tcp.connect(%{family: family, addr: addr, port: 80}, [:binary], 5000)
+        end)
+
+      assert_receive {:host, %{"t" => "tcp_connect", "id" => id, "host" => ^host, "port" => 80},
+                      _},
+                     5000
+
+      [{^id, pid}] = :ets.lookup(:wasm_host_server, id)
+      send(pid, {:wasm_host, "tcp_open", %{"id" => id}, ""})
+      assert {:ok, {:"$inet", :wasm_tcp, ^pid}} = Task.await(connect, 5000)
+    end
+  end
+
   test "connect/4 takes the flags of tcp_open" do
     test = self()
 

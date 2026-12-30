@@ -3,6 +3,14 @@
 The release job of CI puts the section of a version at the start of the
 notes of its release.
 
+## Unreleased
+
+- At the edge, a connection to an IP address works again with Req, Finch
+  and Mint. Mint 1.12 gives `gen_tcp` the family of the address, and that
+  option selected the sockets of the VM, which has none: the request got
+  `eafnosupport`. `gen_tcp:listen/2` with a family, `gen_tcp:connect/2,3`
+  with an address of `socket` and `:httpc` work there too.
+
 ## 0.1.0-rc.9
 
 The main changes: `beam.com` runs projects whose packages have a NIF, with

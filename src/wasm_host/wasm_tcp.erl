@@ -54,7 +54,7 @@
 -module(wasm_tcp).
 -behaviour(gen_server).
 
--export([getaddrs/2, getserv/1, connect/4, listen/2, accept/1, accept/2, splice/2, host_info/1,
+-export([getaddrs/2, getserv/1, connect/3, connect/4, listen/2, accept/1, accept/2, splice/2, host_info/1,
          send/2, sendfile/4, recv/2, recv/3, unrecv/2,
          close/1, shutdown/2, controlling_process/2, setopts/2, getopts/2,
          peername/1, sockname/1, getstat/2]).
@@ -113,6 +113,17 @@ start(Init) ->
 getaddrs(Address, _Timer) -> {ok, [Address]}.
 getserv(Port) when is_integer(Port) -> {ok, Port};
 getserv(_) -> {error, einval}.
+
+%% gen_tcp:connect/2,3 with an address of socket (a map). As inet_tcp and
+%% inet6_tcp: an IP address or loopback.
+connect(#{family := Family, addr := loopback} = SockAddr, Opts, Timeout) ->
+    IP = case Family of
+        inet -> {127, 0, 0, 1};
+        inet6 -> {0, 0, 0, 0, 0, 0, 0, 1}
+    end,
+    connect(SockAddr#{addr := IP}, Opts, Timeout);
+connect(#{addr := IP, port := Port}, Opts, Timeout) when is_tuple(IP) ->
+    connect(IP, Port, Opts, Timeout).
 
 %% A wrong option gives {error, einval}: gen_tcp:connect then exits with
 %% badarg, as with inet_tcp.

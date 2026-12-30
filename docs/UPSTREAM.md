@@ -4453,6 +4453,29 @@ catches it, and the stop goes on. The test is
 **Possible upstream fix.** The same, and a clause for
 `{BootPid, progress, _}` in `shutdown_loop/4` of `init`.
 
+### O33. The family options win over the TCP module of `inet_db`
+
+**Status:** OTP 29.0.6 to 29.2.1 (`lib/kernel/src/inet.erl`).
+
+**Symptom.** `inet_db:set_tcp_module/1` names the module of the sockets of
+`gen_tcp`. In the WebAssembly runtime it is `wasm_tcp` (the sockets of the
+host). `gen_tcp:connect({127,0,0,1}, 80, [inet])` gave
+`{error, eafnosupport}` there, and `[inet]` with a name gave
+`{error, nxdomain}`. The same calls with no family work. Mint 1.12 gives
+the family of an IP address, and `httpc` gives a family for each request.
+`gen_tcp:listen(Port, [inet6])` also failed.
+
+**Cause.** `inet:tcp_module/1,2` looks at the options first. `inet` gives
+`inet_tcp` and `inet6` gives `inet6_tcp`, the modules of `inet_drv`. Only
+with no family does it take the module of `inet_db`.
+
+**Workaround in BEAM.com.** `patches/otp/0013-tcp-module-family.patch`:
+when the module of `inet_db` is not `inet_tcp` or `inet6_tcp`, the two
+families give that module too. The option `{tcp_module, Module}` still
+wins. The test is `tests/programs/tcp_family_check.erl`.
+
+**Possible upstream fix.** The same.
+
 ## Emscripten
 
 Seen with Emscripten 6.0.10, in the WebAssembly spike (docs/history/WASM-LOG.md,
