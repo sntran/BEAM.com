@@ -3,6 +3,20 @@
 The release job of CI puts the section of a version at the start of the
 notes of its release.
 
+## Unreleased
+
+- At the edge, a connection to an IP address works again with Req, Finch
+  and Mint. Mint 1.12 gives `gen_tcp` the family of the address, and that
+  option selected the sockets of the VM, which has none: the request got
+  `eafnosupport`. `gen_tcp:listen/2` with a family, `gen_tcp:connect/2,3`
+  with an address of `socket` and `:httpc` work there too.
+- Two files of `beam.com` can run at the same time, for example two
+  versions. Each one has its own `make`, `rebar3`, `escript` and file
+  watcher in the cache (`bin/tools-HASH`). Before, all of them used one
+  folder, and the last one that started replaced the programs of the
+  others. A build with a NIF then stopped with "beam.com has the NIF of
+  exqlite 0.43.0".
+
 ## 0.1.0-rc.9
 
 The main changes: `beam.com` runs projects whose packages have a NIF, with

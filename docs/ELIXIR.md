@@ -88,7 +88,9 @@ The name can also be without `.com` (`mix`), or with `.exe` on Windows
   fetches from hex.pm. For Erlang packages, `mix local.rebar` installs
   rebar3, which Mix runs as an escript. When no `escript` is in `PATH`,
   the tools put the program `escript` of the cache of beam.com
-  (`~/.cache/beam.com/bin/path`) at the start of `PATH`. On NetBSD, `sh`
+  (`~/.cache/beam.com/bin/tools-HASH/path`) at the start of `PATH`. HASH
+  is the hash of the path of the file: each `beam.com` has its own
+  programs in the cache, so two versions can run at the same time. On NetBSD, `sh`
   stops at the first NUL byte of an APE file. There, this program is a
   script that starts `beam.com` with the APE loader (`/usr/bin/ape` or
   `~/.ape-1.10`, see [`PLATFORMS.md`](PLATFORMS.md)).
@@ -158,8 +160,9 @@ iex.com -S mix phx.server        # http://localhost:4000
   static NIF by the name of its module, before it opens the file in
   `priv`, so the NIF files are not needed.
 - These packages compile with `elixir_make`, which runs `make`. The
-  tools set `MAKE` (when it is not set) to a program `make` in the cache
-  of BEAM.com: a link to the file (on macOS, a script that runs it).
+  tools set `MAKE` (when you did not set it) to a program `make` in the
+  cache of BEAM.com (`bin/tools-HASH`): a link to the file (on macOS, a
+  script that runs it).
   This `make` does nothing for `exqlite`, `bcrypt_elixir` and
   `argon2_elixir`, and runs
   the `make` of `PATH` for other packages with C code (an error when

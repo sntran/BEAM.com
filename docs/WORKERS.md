@@ -400,9 +400,11 @@ Node.js 26 on Linux x86_64:
   Cloudflare blocks "outbound TCP sockets to Cloudflare IP ranges", and a
   Worker cannot connect to itself. Protocols other than HTTP to such a
   host get `econnrefused`.
-- `:httpc` does not work: it gives the family option `inet`, and then
-  `gen_tcp` uses `inet_tcp` of the VM, not the sockets of the host. Its
-  name lookup gets `nxdomain`. Use Req, Finch or Mint.
+- The family options `inet` and `inet6` of `gen_tcp` and `ssl` also give
+  the sockets of the host. Mint gives a family for an IP address, and
+  `:httpc` gives one for each request. `:httpc` reads the root
+  certificates for each request, also for `http`: build the file with
+  `--cacerts`, or give the option `ssl` to the request.
 - The text `vars` of the Worker and its secrets are the environment of
   the VM. `PHX_SERVER=true` is set for a release with Phoenix.
 - **The Origin of a WebSocket.** Phoenix compares the `Origin` of a
@@ -447,6 +449,8 @@ system:
 - `inet:sockname/1` gives `{{0,0,0,0}, 0}` for a connection, and the port
   of `listen/2` for a listener (also 0). `inet:peername/1` gives the
   address that the host gave, or `{0,0,0,0}` for a name.
+- The host selects the address family. With `inet6`, a connect to an IPv4
+  address works, and `gen_tcp` of a computer gives `eafnosupport`.
 - `getopts/2` gives the value that the program set, or the value of a
   socket of Linux. The options of the operating system (`buffer`,
   `recbuf`, `sndbuf`, `nodelay`, `keepalive`, `linger`, ...) do nothing.

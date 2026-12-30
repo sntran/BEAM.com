@@ -1,0 +1,32 @@
+inet:tcp_module/1,2: a replaced TCP module also takes the family options
+
+inet_db:set_tcp_module/1 names the module of the sockets of gen_tcp and
+ssl. The family options inet and inet6 win over it, and name inet_tcp and
+inet6_tcp. In the WebAssembly runtime, wasm_tcp of the application
+wasm_host is the module, because the VM has no sockets. A connect or a
+listen with a family then went to the sockets of the VM, and gave
+{error, eafnosupport}. Mint gives a family for an IP address, and httpc
+gives one for each request.
+
+When the module is not one of the two modules of OTP, the families now
+name that module. The option {tcp_module, Module} still wins.
+
+--- a/lib/kernel/src/inet.erl
++++ b/lib/kernel/src/inet.erl
+@@ -3283,7 +3283,15 @@
+ tcp_module_1(Opts, Address) ->
+     mod(
+       Opts, tcp_module, Address,
+-      #{inet => inet_tcp, inet6 => inet6_tcp, local => local_tcp}).
++      tcp_modules(inet_db:tcp_module())).
++
++%% BEAM.com: the module of inet_db:set_tcp_module/1 also takes the options
++%% inet and inet6, unless it is one of the two modules of OTP.
++tcp_modules(Mod)
++  when Mod =:= inet_tcp; Mod =:= inet6_tcp; Mod =:= undefined ->
++    #{inet => inet_tcp, inet6 => inet6_tcp, local => local_tcp};
++tcp_modules(Mod) ->
++    #{inet => Mod, inet6 => Mod, local => local_tcp}.
+ 
+ -doc false.
+ gen_tcp_module([{inet_backend, Flag}|Opts]) ->

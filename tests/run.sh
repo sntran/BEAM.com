@@ -1770,6 +1770,11 @@ if [ -f "$dir/beam.com" ]; then
     # path, the watcher shows its usage.
     case $os in darwin) watcher=mac_listener var=FSMAC ;; *) watcher=inotifywait var=FSINOTIFY ;; esac
     check elixir.com "^usage: $watcher " -e "{out, 1} = System.cmd(System.fetch_env!(\"FILESYSTEM_${var}_EXECUTABLE_FILE\"), [], stderr_to_stdout: true); IO.write(out)"
+    # Each file has its own programs in the cache: a second file that
+    # starts does not change the make of the first one, and it does not use
+    # the make that the first one gave to it. elixir.com and mix.com are
+    # two files here.
+    check elixir.com '^other make: true, same program: true$' -e "read = fn m -> with {:error, _} <- File.read_link(m), do: File.read(m) end; m = System.fetch_env!(\"MAKE\"); a = read.(m); {n, 0} = System.cmd(\"$dir/mix.com\", [\"run\", \"--no-mix-exs\", \"-e\", \"IO.write(System.fetch_env!(~s(MAKE)))\"]); IO.puts(\"other make: #{m != n and Path.basename(n) == \"make\" and read.(n) != a}, same program: #{read.(m) == a}\")"
     # Mix runs rebar3 as "#!/usr/bin/env escript". With no escript in
     # PATH (as here), the tools put the program escript of the cache
     # at the start of PATH.
