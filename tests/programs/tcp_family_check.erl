@@ -17,12 +17,12 @@ main(_) ->
     V6 = {0, 0, 0, 0, 0, 0, 0, 1},
     wasm_tcp = inet_db:tcp_module(),
     Checks =
-        [{text("connect", To, Opts), fun() -> get(gen_tcp:connect(To, Port, [binary, {active, false} | Opts])) end}
+        [{text("connect", To, Opts), fun() -> page(gen_tcp:connect(To, Port, [binary, {active, false} | Opts])) end}
          || {To, Opts} <- [{IP, []}, {IP, [inet]}, {"localhost", [inet]}, {"localhost", [inet6]}]] ++
         %% An address of the socket module.
         [{text("connect sockaddr", Addr, []),
           fun() ->
-              get(gen_tcp:connect(#{family => inet, addr => Addr, port => Port}, [binary, {active, false}]))
+              page(gen_tcp:connect(#{family => inet, addr => Addr, port => Port}, [binary, {active, false}]))
           end}
          || Addr <- [IP, loopback]] ++
         [{text("listen", P, Opts), fun() -> {ok, _} = gen_tcp:listen(P, Opts), ok end}
@@ -45,7 +45,7 @@ check(Name, F) ->
 text(What, To, Opts) -> lists:flatten(io_lib:format("~s ~0p ~0p", [What, To, Opts])).
 
 %% A request on a socket of the host.
-get({ok, {'$inet', wasm_tcp, _} = S}) ->
+page({ok, {'$inet', wasm_tcp, _} = S}) ->
     ok = gen_tcp:send(S, "GET / HTTP/1.0\r\nhost: localhost\r\n\r\n"),
     <<"HTTP/1.1 200", _/binary>> = Text = all(S, <<>>),
     <<"hello">> = binary:part(Text, byte_size(Text), -5),
