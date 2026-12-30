@@ -1606,9 +1606,50 @@ static int netbsd_loader(char *buf, size_t size)
     return 0;
 }
 
+/* The directory of the programs of this file in the directory bin of the
+ * cache: "/tools-HASH", with the hash of the path of this file (FNV-1a, 64
+ * bits). So two files, for example two versions or two custom builds, that
+ * run at the same time do not replace the programs of each other. */
+#define TOOLS_DIR "/tools-"
+#define TOOLS_DIGITS 16
+
+static void tools_dir(char *name, size_t size, const char *exe)
+{
+    unsigned long long hash = 14695981039346656037ull;
+
+    for (; *exe; exe++)
+        hash = (hash ^ (unsigned char)*exe) * 1099511628211ull;
+    snprintf(name, size, TOOLS_DIR "%0*llx", TOOLS_DIGITS, hash);
+}
+
+/* True when PATH names a program in a directory of tools_dir(), of this
+ * file or of another one. */
+static int is_tools_program(const char *path)
+{
+    const char *p = path;
+
+    while ((p = strstr(p, "/bin" TOOLS_DIR))) {
+        p += strlen("/bin" TOOLS_DIR);
+        if (strspn(p, "0123456789abcdef") == TOOLS_DIGITS && p[TOOLS_DIGITS] == '/')
+            return 1;
+    }
+    return 0;
+}
+
+/* True when the user set VAR, the variable of a tool. A program that a
+ * beam.com started can start another beam.com: the variable then has the
+ * program of the first one, and the second one sets its own. */
+static int tool_is_set(const char *var)
+{
+    const char *value = getenv(var);
+
+    return value && !is_tools_program(value);
+}
+
 /*
  * A program of this file in the cache of BEAM.com (BEAM_COM_CACHE, else
- * the user cache, as beam_com_script), in its directory bin:
+ * the user cache, as beam_com_script), in its directory bin/tools-HASH
+ * (tools_dir()):
  *
  *   - Linux, FreeBSD and OpenBSD: a link NAME to this file.
  *   - NetBSD: a script as below, with the APE loader that execve() of
@@ -1623,28 +1664,30 @@ static int netbsd_loader(char *buf, size_t size)
  *     (the name of a link can be lost when the APE loader starts the
  *     file).
  *
- * Sub is "" or a subdirectory of bin ("/path"), for a directory that
- * holds only this program. Returns the path of the program, or NULL
+ * Sub is "" or a subdirectory of tools-HASH ("/path"), for a directory
+ * that holds only this program. Returns the path of the program, or NULL
  * (also on Windows).
  */
 static char *cache_program_in(const char *sub, const char *name)
 {
     const char *cache = getenv("BEAM_COM_CACHE"), *xdg = getenv("XDG_CACHE_HOME"),
                *home = getenv("HOME"), *exe = GetProgramExecutableName();
-    char *dir, *link, *tmp, *script = NULL, target[4096], loader[4096];
+    char *dir, *link, *tmp, *script = NULL, target[4096], loader[4096], tools[32];
     ssize_t n;
     int fd, ok;
 
     if (beam_com_is_windows() || !exe || *exe != '/' || strchr(exe, '\''))
         return NULL;
     if (cache && *cache)
-        dir = join(cache, "/bin", sub);
+        dir = join(cache, "/bin", "");
     else if (xdg && *xdg)
-        dir = join(xdg, "/beam.com/bin", sub);
+        dir = join(xdg, "/beam.com/bin", "");
     else if (home)
-        dir = join(home, "/.cache/beam.com/bin", sub);
+        dir = join(home, "/.cache/beam.com/bin", "");
     else
         return NULL;
+    tools_dir(tools, sizeof(tools), exe);
+    dir = join(dir, tools, sub);
     make_dirs(dir);
     link = join(dir, "/", name);
     /* A new file, then rename(): two tools that start at the same time
@@ -1783,7 +1826,7 @@ static void make_link(void)
 {
     char *link;
 
-    if (getenv("MAKE"))
+    if (tool_is_set("MAKE"))
         return;
     if (beam_com_is_windows())
         link = (link = windows_cc_links()) ? join(link, "/make.exe", "") : NULL;
@@ -1799,9 +1842,9 @@ static void make_link(void)
 /*
  * cc_links: the directory for the start of PATH of a build with a Makefile
  * (c_src/cosmo/beam_com_cc.c), in the cache of BEAM.com, with the names of
- * the tools: bin/cc. On Windows, it also has sh, mkdir, cp and others
- * (c_src/cosmo/beam_com_sh.c), and BEAM_COM_CC_SH=1 gives them on another
- * system, for the tests (bin/cc-sh). Prints the path of the directory.
+ * the tools: bin/tools-HASH/cc. On Windows, it also has sh, mkdir, cp and
+ * others (c_src/cosmo/beam_com_sh.c), and BEAM_COM_CC_SH=1 gives them on
+ * another system, for the tests (bin/tools-HASH/cc-sh). Prints the path of the directory.
  */
 static int cc_links(void)
 {
@@ -1847,7 +1890,7 @@ static void watch_link(void)
                               : "FILESYSTEM_FSINOTIFY_EXECUTABLE_FILE";
     char *link;
 
-    if (!getenv(var) && (link = cache_program(IsXnu() ? "mac_listener" : "inotifywait")))
+    if (!tool_is_set(var) && (link = cache_program(IsXnu() ? "mac_listener" : "inotifywait")))
         setenv(var, link, 1);
 }
 
@@ -1860,7 +1903,7 @@ static void rebar3_link(void)
 {
     char *link;
 
-    if (getenv("MIX_REBAR3") || !file_exists(BEAM_COM_BINDIR "/rebar3") ||
+    if (tool_is_set("MIX_REBAR3") || !file_exists(BEAM_COM_BINDIR "/rebar3") ||
         !(link = cache_program("rebar3")))
         return;
     setenv("MIX_REBAR3", link, 1);
@@ -1874,16 +1917,17 @@ static void rebar3_link(void)
  * directory of the program escript in the cache of BEAM.com
  * (cache_program_in()) at the start of PATH. An escript of PATH stays.
  *
- * The directory bin/path holds only escript: the programs make and
- * inotifywait of bin must not hide the make and the inotifywait of PATH
- * (beam_com_make.erl runs the make of PATH).
+ * The directory bin/tools-HASH/path holds only escript: the programs make
+ * and inotifywait of bin/tools-HASH must not hide the make and the
+ * inotifywait of PATH (beam_com_make.erl runs the make of PATH).
  */
 static void escript_link(void)
 {
     const char *path = getenv("PATH");
-    char *link;
+    char *found = find_program("escript"), *link;
 
-    if (find_program("escript") || !(link = cache_program_in("/path", "escript")))
+    if ((found && !is_tools_program(found)) ||
+        !(link = cache_program_in("/path", "escript")) || (found && strcmp(found, link) == 0))
         return;
     *strrchr(link, '/') = '\0';
     setenv("PATH", path && *path ? join(link, ":", path) : link, 1);
