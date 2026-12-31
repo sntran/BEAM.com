@@ -1094,8 +1094,8 @@ if [ -d examples ]; then
     net_extra= rw_extra=
     case $os-$(uname -m) in
         linux-*)
-            net_extra="write $dir/sandbox.tmp sockopts rawopt" rw_extra=listen
-            net='read: ok@@read: error eacces@@listen: ok@@write: error e[a-z]*@@sockopts: ok@@rawopt: refused@@done'
+            net_extra="write $dir/sandbox.tmp sockopts packetopts rawopt" rw_extra=listen
+            net='read: ok@@read: error eacces@@listen: ok@@write: error e[a-z]*@@sockopts: ok@@packetopts: ok@@rawopt: refused@@done'
             rw="read: ok@@read: error eacces@@write: ok@@listen: error $sock@@done"
             runs='run true: ok@@run sh: error@@done'
             env='read: ok@@read: error eacces@@done' ;;
@@ -1121,7 +1121,8 @@ if [ -d examples ]; then
     esac
     # -N: the network, and the files that it needs (/etc/hosts), not
     # other files. The options of a TCP socket that inet sets and reads
-    # (issue 157), but on Linux not each option (rawopt).
+    # (issue 157, and C113 for packetopts), but on Linux not each option
+    # (rawopt).
     check sandbox_net.com "$net" read /etc/hosts read "$dir/beam.com" listen $net_extra
     rm -f "$dir/sandbox.tmp"
     # A new file in a directory of --allow-write.

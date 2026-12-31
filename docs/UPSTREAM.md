@@ -3471,8 +3471,9 @@ with `posix_spawn()`, which does not copy the memory.
 
 ### C107. Windows: a program that another shell starts loses its output
 
-**Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-24
-(`libc/intrin/fds.c`). Fixed in the release 5.1.0-patched.3 of the fork.
+**Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-30
+(`libc/intrin/fds.c`, issue 1559 of jart/cosmopolitan). Fixed in the release
+5.1.0-patched.3 of the fork.
 
 **Cause.** A program of Cosmopolitan gives its child a list of the open
 handles in the variable `_COSMO_FDS_V2`. A program of Cosmopolitan removes the
@@ -3551,6 +3552,112 @@ with `WSAEINVAL`. The fork gives Winsock one empty buffer.
 
 **Workaround in BEAM.com.** None. `udp_empty()` of
 `tests/programs/socket_check.erl` checks it on each system.
+
+### C111. Windows: the programs that one `cmd.exe` starts have one process id
+
+**Status:** 5.1.0 and the master branch of 2026-12-30
+(`libc/runtime/winmain.greg.c`, a comment in issue 1559 of
+jart/cosmopolitan). Fixed in the release 5.1.0-patched.5 of the fork.
+
+**Cause.** It is the same as in C107, with the variable `_COSMO_PID`. A
+program of Cosmopolitan gives its child the process id in this variable.
+`cmd.exe` does not know the variable, and gives it to each program that it
+starts.
+
+**Symptom.** `beam.com` starts `cmd.exe`, and `cmd.exe` starts two programs.
+Then `getpid()` gives the same number in both programs, the number of
+`cmd.exe`. They also share the file of their signals.
+
+**Workaround in BEAM.com.** None.
+
+**Fix in the fork.** The variable `_COSMO_PPID` has the process id that
+Windows gives the parent. The libc uses `_COSMO_PID` only when this id is the
+id of its real parent. After `execve()` in a program of `cmd.exe`, the old
+process stays and is the parent, so the variable now has the id of that
+process. Before, it had 0.
+
+### C112. Windows: fstat() changes the position in a file of another program
+
+**Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-30
+(`libc/calls/winexec.c`, pull request 1563 of jart/cosmopolitan). Fixed in
+the release 5.1.0-patched.5 of the fork.
+
+**Cause.** `fstat()` reads the first two bytes of a file, to know if it is a
+program. When another program such as `cmd.exe` opened the file, this read
+moves the position in the file. Both programs share that position.
+
+**Symptom.** In `(first.com & findstr x) < file`, `findstr` does not get the
+first two bytes when `first.com` calls `fstat()` for its input.
+
+**Workaround in BEAM.com.** None.
+
+### C113. Linux: pledge() allows more than its promises say
+
+**Status:** 4.0.2 and 5.1.0 (`libc/calls/pledge-linux.c`). Fixed in the master
+branch of 2026-12-30, and in the release 5.1.0-patched.5 of the fork.
+
+**Cause.** Two faults in the filters for the kernel:
+
+- The filter of `setsockopt()` checks the level and the number of an option
+  each on its own. So a number of one level was allowed at each level.
+- A jump of the filter of `open()` for the promise "cpath" went to the
+  instruction that allows the call.
+
+**Symptom.** A program with `--allow-net` could set options of a socket that
+are not in the list, for example `SO_ATTACH_FILTER`: it has the number of
+`IPV6_V6ONLY`. With "cpath" alone, a program could open a file that exists.
+`beam.com` always gives "rpath" and "wpath" too, and the rules for the paths
+are Landlock rules. So the second fault had no effect there.
+
+**In BEAM.com.** The options `tos`, `ttl` and `keepcnt` of `inet` worked only
+because of the first fault. The fork has them in the list, and a program can
+also read them, and `keepintvl`. `packetopts` of
+`tests/programs/sandbox_check.erl` checks this.
+
+### C114. Windows: kill() has no effect on a program that is not of Cosmopolitan
+
+**Status:** 5.1.0 and the master branch of 2026-12-30
+(`libc/proc/kill-nt.c`). The second fault is in 4.0.2 too. Fixed in the
+release 5.1.0-patched.5 of the fork.
+
+**Cause.** The libc writes a signal into a file in `C:\ProgramData\cosmo`,
+and the libc of the other program reads it. Since 5.0.0, `posix_spawn()`
+makes this file for each child, also for a program that does not read it.
+`kill()` then gives 0, and nothing occurs.
+
+**Symptom.** `SIGTERM` does not end a child such as `ping.exe` or `cmd.exe`.
+And `kill(PID, 0)`, which only asks if a process exists, ends the process
+when PID is its number of Windows.
+
+**Workaround in BEAM.com.** None.
+
+**Fix in the fork.** Windows refuses to shorten a file while a process maps
+it. So `kill()` can find if the child reads its file. If not, it uses
+`TerminateProcess()`, as 4.0.2 did. Without this fix, the fix of C111 would
+make `kill()` of `cmd.exe` worse: a program in `cmd.exe` got the signal only
+because it had the process id of `cmd.exe`.
+
+### C115. Windows: `program >> file` writes over the start of the file
+
+**Status:** 4.0.2, 5.1.0 and the master branch of 2026-12-30
+(`libc/intrin/fds.c`). Fixed in the release 5.1.0-patched.5 of the fork.
+
+**Cause.** The libc keeps its own position for each open file. For an input
+or an output that another program opened, it started at 0. For `>>`,
+`cmd.exe` opens the file and moves the position of the handle to the end.
+
+**Symptom.** After `echo first>f` and `beam.com ...>>f` in `cmd.exe`, the
+output of `beam.com` replaces the start of the file. In
+`(echo first& beam.com ...)>f`, it replaces the output of `echo`. Two programs
+in `(a & b)<f` both read the start of the file.
+
+**Workaround in BEAM.com.** None.
+
+**Fix in the fork.** The libc starts at the position of the handle.
+
+**What stays.** A file that a program of Cosmopolitan opened has no position
+in its handle. `cmd.exe` cannot write to it with `echo` ("The parameter is
+incorrect"), and a program that Python starts with `subprocess` begins at 0.
 
 ## WAMR (WebAssembly Micro Runtime)
 

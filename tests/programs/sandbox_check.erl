@@ -35,6 +35,8 @@
 %%   sandbox_check listen       open a TCP socket on 127.0.0.1
 %%   sandbox_check sockopts     set and read the options of a connected
 %%                              TCP socket that inet sets (issue 157)
+%%   sandbox_check packetopts   set and read the options tos, ttl, keepcnt
+%%                              and keepintvl of a connected TCP socket
 %%   sandbox_check rawopt       read TCP_CONGESTION, an option that the
 %%                              sandbox of Linux does not allow
 %%   sandbox_check connect HOST PORT
@@ -128,6 +130,9 @@ run(["listen" | Rest]) ->
 run(["sockopts" | Rest]) ->
     report(sockopts, sockopts()),
     run(Rest);
+run(["packetopts" | Rest]) ->
+    report(packetopts, sockopts([{tos, 16}, {ttl, 60}, {keepcnt, 3}, {keepintvl, 9}])),
+    run(Rest);
 run(["rawopt" | Rest]) ->
     io:format("rawopt: ~s~n", [rawopt()]),
     run(Rest);
@@ -185,8 +190,10 @@ report(Action, {error, Reason}) -> io:format("~s: error ~p~n", [Action, Reason])
 %% inet:getopts/2 leaves out an option that it cannot read. Postgrex and
 %% Mint read sndbuf and recbuf after each connect.
 sockopts() ->
-    Opts = [{sndbuf, 65536}, {recbuf, 65536}, {nodelay, true},
-            {keepalive, true}, {linger, {true, 1}}],
+    sockopts([{sndbuf, 65536}, {recbuf, 65536}, {nodelay, true},
+              {keepalive, true}, {linger, {true, 1}}]).
+
+sockopts(Opts) ->
     Names = [Name || {Name, _} <- Opts],
     {ok, L} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}]),
     {ok, Port} = inet:port(L),
