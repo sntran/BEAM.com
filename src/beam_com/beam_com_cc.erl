@@ -34,7 +34,7 @@
 %% faster.
 -module(beam_com_cc).
 
--export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/3, make/4, make_hook/1, edge/1, file/2,
+-export([nifs/3, plan/1, plan/2, can_build/1, write/4, make/3, make/4, make_hook/1, edge/0, edge/1, file/2,
          note/1, is_long/1, needs_clang/1]).
 
 -ifdef(TEST).

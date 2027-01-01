@@ -2,13 +2,14 @@ rustler 0.38.0 for wasm32-wasip1: the NIF library in WebAssembly of
 docs/NIFS.md. rustler finds the enif_* functions with dlsym() at run
 time. In WebAssembly, there is no dlsym(): this change declares each
 function as an import of the module "env" and fills the table of rustler
-with them. It is not in rustler yet.
+with them. It also exports the allocator for the host of the module, which
+the edge needs. It is not in rustler yet.
 
 Apply it in a clone of rusterlium/rustler (the directory rustler/ of
 that repository), or in a copy of the crate rustler 0.38.0 with
 Cargo.toml.orig as Cargo.toml:
 
-    git apply patches/rustler/0001-wasm32-imports.patch
+    git apply patches/rustler/0.38.0/0001-wasm32.patch
 
 diff -ruN a/rustler/Cargo.toml b/rustler/Cargo.toml
 --- a/rustler/Cargo.toml
@@ -41,7 +42,7 @@ diff -ruN a/rustler/build.rs b/rustler/build.rs
 +pub struct ImportsBuilder<'a>(&'a mut String);
 +impl ApiBuilder for ImportsBuilder<'_> {
 +    fn init(&mut self) {
-+        writeln!(self.0, "mod wasm_imports {{\n    #![allow(dead_code)]\n    use super::*;\n    extern \"C\" {{").unwrap();
++        writeln!(self.0, "mod wasm_imports {{\n    #![allow(dead_code)]\n    use super::*;\n    #[link(wasm_import_module = \"env\")]\n    extern \"C\" {{").unwrap();
 +    }
 +    fn finish(&mut self) {
 +        writeln!(self.0, "    }}\n}}").unwrap();
@@ -139,6 +140,32 @@ diff -ruN a/rustler/src/sys/nif_filler.rs b/rustler/src/sys/nif_filler.rs
  mod internal {
      use super::*;
  
+@@ -57,3 +57,25 @@
+ }
+ 
+ pub(crate) use internal::new;
++
++/// The allocator that the host of the WebAssembly module calls, for example
++/// for the arguments of a NIF. The functions are exports of the module.
++#[cfg(target_family = "wasm")]
++mod wasm_allocator {
++    use std::ffi::c_void;
++
++    extern "C" {
++        fn malloc(size: usize) -> *mut c_void;
++        fn free(ptr: *mut c_void);
++    }
++
++    #[no_mangle]
++    unsafe extern "C" fn erl_nif_wasm_malloc(size: usize) -> *mut c_void {
++        malloc(size)
++    }
++
++    #[no_mangle]
++    unsafe extern "C" fn erl_nif_wasm_free(ptr: *mut c_void) {
++        free(ptr)
++    }
++}
 diff -ruN a/rustler/src/sys/types.rs b/rustler/src/sys/types.rs
 --- a/rustler/src/sys/types.rs
 +++ b/rustler/src/sys/types.rs

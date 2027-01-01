@@ -28,7 +28,7 @@
 %% arguments and the environment.
 -module(beam_com_wasm).
 
--export([release_dir/2, write/3, overlay/4, edge_nifs/0, edge_runtime/1]).
+-export([release_dir/2, write/3, overlay/4, edge_nifs/0, edge_runtime/1, native_file/1]).
 -export([sqlite_shim/1, wasm_shim/0, nif_modules/2]).
 
 -ifdef(TEST).

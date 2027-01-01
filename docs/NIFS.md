@@ -1768,18 +1768,52 @@ the AOT file.
 
 ## Rust (rustler)
 
-rustler 0.38 finds the `enif_*` functions with `dlsym()` at run time,
-so it does not compile for `wasm32-wasip1`. A small change to rustler
-makes a rustler NIF work:
-[`patches/rustler/0001-wasm32-imports.patch`](../patches/rustler/0001-wasm32-imports.patch)
-declares the `enif_*` functions as imports of `env` on `target_family =
-"wasm"`. A test NIF with integers, strings, lists, binaries, atoms and a
-resource passed with it. That change is not in rustler yet. With it:
+rustler does not compile for `wasm32-wasip1` yet. A small change to rustler
+makes a rustler NIF work (R1 of [`UPSTREAM.md`](UPSTREAM.md)). There is a
+patch for each of two versions:
+[`patches/rustler/0.39.0`](../patches/rustler/0.39.0/0001-wasm32.patch) and
+[`patches/rustler/0.38.0`](../patches/rustler/0.38.0/0001-wasm32.patch).
+Apply it to a copy of the crate, and give this copy to Cargo as a `path` or
+a `git` dependency. Then:
 
 ```sh
+rustup target add wasm32-wasip1
 cargo build --release --target wasm32-wasip1
-cp target/wasm32-wasip1/release/my_nif.wasm priv/
+cp target/wasm32-wasip1/release/my_nif.wasm priv/native/libmy_nif.wasm
 ```
+
+The name is the name that the package gives to `load_nif/2`, with `.wasm`.
+
+A package of `rustler_precompiled` can publish this build too. Add
+`wasm32-wasip1` to the `targets` of the package, and publish the archive
+with the name that `rustler_precompiled` expects
+(`libNAME-vVERSION-nif-2.15-wasm32-wasip1.so.tar.gz`, with the `.wasm` file
+as `libNAME-vVERSION-nif-2.15-wasm32-wasip1.so`). `beam.com DIR -o FILE` and
+`--target wasm32` then get it for the edge, and check its checksum. The
+native program uses the build of its platform. With `--target wasm32`, a
+package with no such build gets a warning.
+
+- **Panics.** A panic in WebAssembly is a trap: it stops the call with
+  `error:{wasm_trap, Message}`. rustler cannot make an exception of it.
+- **Threads.** `std::thread::spawn` fails, so a library that waits for an
+  answer of Elixir in a thread does not work. Give the work to Elixir as
+  the result of the call, as the example below does.
+
+### An example: lol_html
+
+[`tests/programs/lol_html_check`](../tests/programs/lol_html_check) has the
+HTML rewriter of Cloudflare, `lol_html`, with handlers in Elixir. `lol_html`
+calls a handler while it parses, and a NIF cannot wait for Elixir. So the
+NIF gives its output in parts: an element that a selector finds is an event
+before the bytes of its start tag, and its end is an event before the bytes
+of its end tag. `LolHtmlCheck.Rewriter` runs the handlers between the parts,
+and a handler can call other processes. No thread is necessary, and the same
+code runs natively and at the edge.
+
+CI builds the crate for Linux and for WebAssembly, and runs the program
+natively and in the runtime of the edge. The library has 0.5 MB. For a page
+of 100 KB with 2,000 links, each with a call of the handler, the program
+needs about 20 ms natively and about 110 ms at the edge (Node.js).
 
 ## What a NIF library in WebAssembly can do
 
@@ -1884,7 +1918,9 @@ and `.dll`, and the builds of the platforms of a precompiled NIF
 `native()` of `app.com.js` have the rule. A package with only a native
 NIF (vix, rusty_csv, ex_pdfium) has no NIF at the edge. lazy_html has
 one: `beam.com` gives it ("C++ (lazy_html)", above). A package with C
-code has one too: `beam.com` compiles it ("C code at the edge", above).
+code has one too: `beam.com` compiles it ("C code at the edge", above). A
+package of `rustler_precompiled` has one when it publishes a build for
+`wasm32-wasip1` ("Rust (rustler)", above).
 
 - **Workers.** A Worker cannot compile WebAssembly at run time. So
   `beam.com --nif-modules app.com .` writes each NIF library of the

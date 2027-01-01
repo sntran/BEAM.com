@@ -27,7 +27,7 @@
          parents/1, keep/3, nif_libs/1, slashes/2, generate/2, native/2,
          base_kind/1, check_base/2,
          tool/2, main/3, with_main/2, priv_files/1, extract/3, hash/1, platform_file/1,
-         platform_apps/1, nif_platforms/1, nif_edge/1, app_names/1, deps/2, copy_priv/2,
+         platform_apps/1, nif_platforms/1, nif_edge/1, edge_entry/1, app_names/1, deps/2, copy_priv/2,
          without_docs/3,
          with_extract/2, compile_all/2, first_names/1, mix_release/3, why/1,
          install_dep/3, elixir_make/4,
@@ -209,6 +209,7 @@ build_input(Input, Output, Opts, ExtraApps, Base, Root) ->
 %% program of -o), or host, the build of the computer only (the run of a
 %% project, and a file for WebAssembly).
 nif_platforms(#{target := ?WASM}) -> host;
+nif_platforms(#{edge_only := true}) -> host;
 nif_platforms(Opts) -> maps:get(nif_platforms, Opts, all).
 
 %% The C code for WebAssembly (beam_com_cc:edge/1): wanted for a file or a
@@ -731,7 +732,8 @@ kept_data(Name, Root) ->
 
 %% --target wasm32 with -o FILE.com: the entries that the WebAssembly
 %% runtime reads (lib/, releases/ and .wasm/, see app.com.js of wasm_host)
-%% and the licenses, in a zip with no native program before them.
+%% and the licenses, in a zip with no native program before them. The NIF
+%% libraries for a CPU are not in it (beam_com_wasm:native_file/1).
 output_data(Bin, Keep, New, Edge, _Exec, #{edge_only := true}) ->
     Edge =:= [] andalso
         throw({error, "--target wasm32: there is no WebAssembly runtime in ~ts, so no edge part",
@@ -742,7 +744,8 @@ output_data(Bin, Keep, New, _Edge, Exec, Opts) ->
     exe_data(Bin, Keep, New, Exec, Opts).
 
 edge_entry(Name) ->
-    lists:any(fun(Dir) -> lists:prefix(Dir, Name) end, ["lib/", "releases/", ".wasm/", "licenses/"]).
+    lists:any(fun(Dir) -> lists:prefix(Dir, Name) end, ["lib/", "releases/", ".wasm/", "licenses/"])
+        andalso not beam_com_wasm:native_file(Name).
 
 %% A file of only the edge part is not a program.
 mode(#{edge_only := true}) -> 8#644;

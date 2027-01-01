@@ -5518,25 +5518,33 @@ Seen with rustler 0.38.0, for a NIF library in WebAssembly
 
 ### R1. rustler cannot build for `wasm32-wasip1`
 
-**Symptom.** `cargo build --target wasm32-wasip1` of a rustler NIF stops
-with `unresolved imports libc::RTLD_GLOBAL` and `cannot find type
-ErlNifEvent`.
+**Status:** rustler 0.38.0 and 0.39.0.
 
-**Cause.** On each system but Windows, rustler fills its table of
-`enif_*` functions with `dlsym()` at run time
-(`src/sys/nif_filler.rs`, with `libloading`). WebAssembly has no
-`dlsym()`. `ErlNifEvent` has a type only for `unix` and `windows`.
+**Symptom.** `cargo build --target wasm32-wasip1` of a rustler NIF stops.
+With 0.38.0: `unresolved imports libc::RTLD_GLOBAL` and `cannot find type
+ErlNifEvent`. With 0.39.0: `rustler only supports unix and windows targets`
+and `Rustler relies on unwinding`.
 
-**Workaround in BEAM.com.**
-[`patches/rustler/0001-wasm32-imports.patch`](../patches/rustler/0001-wasm32-imports.patch)
-(not used by the build of BEAM.com): on `target_family = "wasm"`,
-`build.rs` declares each function as an import (`extern "C"`, the
-module `env`) and fills the table with them, and `ErlNifEvent` is a
-`c_int`. A test NIF with integers, strings, lists, binaries, atoms and a
-resource passed with it.
+**Cause.**
 
-**Possible upstream fix.** The same change. It does not change the
-other targets.
+- 0.38.0 fills its table of `enif_*` functions with `dlsym()` at run time on
+  each system but Windows. WebAssembly has no `dlsym()`.
+- 0.39.0 links the functions directly, but not for this target. Since Rust
+  1.96, the linker refuses a function with no definition and no name of its
+  module.
+- `ErlNifEvent` has a type only for `unix` and `windows`.
+- 0.39.0 refuses `panic = "abort"`. The std of this target has no unwinding.
+- The host of a module needs its allocator, and Cargo exports none.
+
+**Workaround in BEAM.com.** A patch for each version
+([`patches/rustler/`](../patches/rustler), not used by the build of
+BEAM.com). Each `enif_*` function is an import of the module `env`,
+`ErlNifEvent` is a `c_int`, and rustler exports `erl_nif_wasm_malloc` and
+`erl_nif_wasm_free`. CI builds `tests/programs/lol_html_check` with the patch
+of 0.39.0, and runs it natively and at the edge.
+
+**Possible upstream fix.** The same change. It does not change the other
+targets.
 
 ### R2. rustler finds the NIF functions with dlsym()
 

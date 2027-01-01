@@ -55,7 +55,7 @@
 
 -ifdef(TEST).
 -export([linked/1, nif_module/2, check/3, unlinked/0, linux_target/2, metadata/1, precompiled/2,
-         other_builds/3]).
+         other_builds/3, edge_build/3]).
 -endif.
 
 %% The environment variable of rustler_precompiled that forces the build
@@ -73,6 +73,10 @@
 %%   - aarch64-linux: Linux and Windows on aarch64.
 %%   - aarch64-darwin: macOS on Apple silicon.
 -define(PLATFORMS, ["x86_64-linux", "aarch64-linux", "aarch64-darwin"]).
+
+%% The target of a precompiled NIF for the edge: a NIF library in
+%% WebAssembly (docs/NIFS.md, "Rust (rustler)").
+-define(EDGE_TARGET, "wasm32-wasip1").
 
 %% The packages with a NIF of Rust that beam.com can link: the package,
 %% the module of the NIF and the name of the crate.
@@ -401,6 +405,12 @@ precompiled_using(Module, Opts1) ->
                     Class:Reason ->
                         no_build(App, "the other platforms", 'Elixir.Exception':format(Class, Reason))
                 end,
+            beam_com_cc:edge() =/= none andalso
+                try edge_build(Module, App, Native)
+                catch
+                    Class1:Reason1 ->
+                        no_build(App, "the edge", 'Elixir.Exception':format(Class1, Reason1))
+                end,
             %% :filename.join(:code.priv_dir(App), Native), at the load.
             {ok, {{'.', [], [filename, join]}, [],
                   [{{'.', [], [code, priv_dir]}, [], [App]}, Native]}, LoadData};
@@ -421,39 +431,67 @@ precompiled_using(Module, Opts1) ->
 %% build that the package does not have, or that fails, gives a warning:
 %% the program then cannot load the NIF on that platform.
 other_builds(Module, App, Native) ->
+    #{targets := Targets, target := Target} = metadata(Module),
+    {_NifVsn, Triple} = nif_target(Target),
+    [case T of
+         none ->
+             no_build(App, Platform, "the package has no build for it");
+         _ ->
+             Dir = filename:join(filename:dirname(Native), platform_dir(Platform)),
+             build_of(Module, App, Platform, T, Dir, filename:basename(Native) ++ ".so")
+     end || {Platform, T} <- other_targets(Targets, target_platform(Triple))],
+    ok.
+
+%% The edge part of a program, or --target wasm32 (beam_com_cc:edge/1): the
+%% build of the crate for ?EDGE_TARGET, when the package has this target.
+%% It goes beside the NIF of the current system, as Native.wasm: the
+%% runtime of the edge loads this name (docs/NIFS.md, "At the edge"). A
+%% package with no such target gets a warning only for --target wasm32.
+edge_build(Module, App, Native) ->
+    #{targets := Targets} = metadata(Module),
+    case lists:any(fun(T) -> unicode:characters_to_list(T) =:= ?EDGE_TARGET end, Targets) of
+        true ->
+            build_of(Module, App, "the edge", ?EDGE_TARGET, filename:dirname(Native),
+                     filename:basename(Native) ++ ".wasm");
+        false ->
+            beam_com_cc:edge() =:= wanted
+                andalso no_build(App, "the edge", "the package has no build for " ?EDGE_TARGET),
+            ok
+    end.
+
+%% The NIF version and the target of the key target of the metadata:
+%% "nif-2.15-x86_64-unknown-linux-gnu".
+nif_target(NifTarget) ->
+    "nif-" ++ Rest = unicode:characters_to_list(NifTarget),
+    [NifVsn, Triple] = string:split(Rest, "-"),
+    {NifVsn, Triple}.
+
+%% The build of the crate for Target, as the file Nif in the folder Dir of
+%% the priv directory of App. Platform: its name in a warning.
+build_of(Module, App, Platform, Target, Dir, Nif) ->
     Meta = metadata(Module),
-    "nif-" ++ NifTarget = unicode:characters_to_list(maps:get(target, Meta)),
-    [NifVsn, Triple] = string:split(NifTarget, "-"),
+    {NifVsn, _} = nif_target(maps:get(target, Meta)),
     Checksums = case read_map("checksum-" ++ atom_to_list(Module) ++ ".exs") of
                     none -> #{};
                     Map -> Map
                 end,
     {ok, Nifs} = 'Elixir.RustlerPrecompiled':nifs_from_metadata(Meta),
     Cache = filename:dirname(unicode:characters_to_list(maps:get(cached_tar_gz, Meta))),
-    Priv = code:priv_dir(App),
-    [case Target of
-         none ->
-             no_build(App, Platform, "the package has no build for it");
-         _ ->
-             %% Not a variant: LIB_NAME--VARIANT.so.tar.gz.
-             Suffix = "-nif-" ++ NifVsn ++ "-" ++ unicode:characters_to_list(Target)
-                 ++ ".so.tar.gz",
-             case [E || {N, _} = E <- Nifs, lists:suffix(Suffix, unicode:characters_to_list(N))] of
-                 [{Name, Url} | _] ->
-                     Dir = filename:join([Priv, filename:dirname(Native), platform_dir(Platform)]),
-                     Nif = filename:basename(Native) ++ ".so",
-                     try other_build(Module, Name, Url, Checksums, Cache, Dir, Nif) of
-                         ok -> ok;
-                         {error, Text} -> no_build(App, Platform, Text)
-                     catch
-                         Class:Reason ->
-                             no_build(App, Platform, 'Elixir.Exception':format(Class, Reason))
-                     end;
-                 [] ->
-                     no_build(App, Platform, ["the package has no build for NIF ", NifVsn])
-             end
-     end || {Platform, Target} <- other_targets(maps:get(targets, Meta), target_platform(Triple))],
-    ok.
+    %% Not a variant: LIB_NAME--VARIANT.so.tar.gz.
+    Suffix = "-nif-" ++ NifVsn ++ "-" ++ unicode:characters_to_list(Target) ++ ".so.tar.gz",
+    case [E || {N, _} = E <- Nifs, lists:suffix(Suffix, unicode:characters_to_list(N))] of
+        [{Name, Url} | _] ->
+            try other_build(Module, Name, Url, Checksums, Cache,
+                            filename:join(code:priv_dir(App), Dir), Nif) of
+                ok -> ok;
+                {error, Text} -> no_build(App, Platform, Text)
+            catch
+                Class:Reason ->
+                    no_build(App, Platform, 'Elixir.Exception':format(Class, Reason))
+            end;
+        [] ->
+            no_build(App, Platform, ["the package has no build for NIF ", NifVsn])
+    end.
 
 %% The archive Name (LIB_NAME.so.tar.gz) extracted into Dir, as
 %% rustler_precompiled extracts it into priv/native: the NIF and the

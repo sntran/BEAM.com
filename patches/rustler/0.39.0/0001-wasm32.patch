@@ -1,0 +1,144 @@
+rustler 0.39.0 for wasm32-wasip1: the NIF library in WebAssembly of
+docs/NIFS.md. This change permits the target, and names the module "env"
+for the enif_* functions: since Rust 1.96, a function with no module is an
+error of the linker. It also exports the allocator for the host of the
+module, which the edge needs. A panic in WebAssembly is a trap, which ends
+only the call, so the target needs no unwinding. It is not in rustler yet.
+
+Apply it in a clone of rusterlium/rustler (the directory rustler/ of
+that repository), or in a copy of the crate rustler 0.39.0 with
+Cargo.toml.orig as Cargo.toml:
+
+    git apply patches/rustler/0.39.0/0001-wasm32.patch
+
+diff -ruN a/rustler/otp_headers/nif_version_2_14/api.4.direct.rs b/rustler/otp_headers/nif_version_2_14/api.4.direct.rs
+--- a/rustler/otp_headers/nif_version_2_14/api.4.direct.rs
++++ b/rustler/otp_headers/nif_version_2_14/api.4.direct.rs
+@@ -4,6 +4,7 @@
+ #[derive(Default, Copy, Clone)]
+ pub struct DynNifCallbacks {}
+ impl DynNifCallbacks { fn write_symbols(&mut self, _: impl DynNifFiller) {} }
++#[cfg_attr(target_family = "wasm", link(wasm_import_module = "env"))]
+ extern "C" {
+     pub fn enif_priv_data(arg1: *mut ErlNifEnv) -> *mut c_void;
+     pub fn enif_alloc(size: size_t) -> *mut c_void;
+diff -ruN a/rustler/otp_headers/nif_version_2_15/api.4.direct.rs b/rustler/otp_headers/nif_version_2_15/api.4.direct.rs
+--- a/rustler/otp_headers/nif_version_2_15/api.4.direct.rs
++++ b/rustler/otp_headers/nif_version_2_15/api.4.direct.rs
+@@ -4,6 +4,7 @@
+ #[derive(Default, Copy, Clone)]
+ pub struct DynNifCallbacks {}
+ impl DynNifCallbacks { fn write_symbols(&mut self, _: impl DynNifFiller) {} }
++#[cfg_attr(target_family = "wasm", link(wasm_import_module = "env"))]
+ extern "C" {
+     pub fn enif_priv_data(arg1: *mut ErlNifEnv) -> *mut c_void;
+     pub fn enif_alloc(size: size_t) -> *mut c_void;
+diff -ruN a/rustler/otp_headers/nif_version_2_16/api.4.direct.rs b/rustler/otp_headers/nif_version_2_16/api.4.direct.rs
+--- a/rustler/otp_headers/nif_version_2_16/api.4.direct.rs
++++ b/rustler/otp_headers/nif_version_2_16/api.4.direct.rs
+@@ -4,6 +4,7 @@
+ #[derive(Default, Copy, Clone)]
+ pub struct DynNifCallbacks {}
+ impl DynNifCallbacks { fn write_symbols(&mut self, _: impl DynNifFiller) {} }
++#[cfg_attr(target_family = "wasm", link(wasm_import_module = "env"))]
+ extern "C" {
+     pub fn enif_priv_data(arg1: *mut ErlNifEnv) -> *mut c_void;
+     pub fn enif_alloc(size: size_t) -> *mut c_void;
+diff -ruN a/rustler/otp_headers/nif_version_2_17/api.4.direct.rs b/rustler/otp_headers/nif_version_2_17/api.4.direct.rs
+--- a/rustler/otp_headers/nif_version_2_17/api.4.direct.rs
++++ b/rustler/otp_headers/nif_version_2_17/api.4.direct.rs
+@@ -4,6 +4,7 @@
+ #[derive(Default, Copy, Clone)]
+ pub struct DynNifCallbacks {}
+ impl DynNifCallbacks { fn write_symbols(&mut self, _: impl DynNifFiller) {} }
++#[cfg_attr(target_family = "wasm", link(wasm_import_module = "env"))]
+ extern "C" {
+     pub fn enif_priv_data(arg1: *mut ErlNifEnv) -> *mut c_void;
+     pub fn enif_alloc(size: size_t) -> *mut c_void;
+diff -ruN a/rustler/otp_headers/nif_version_2_18/api.4.direct.rs b/rustler/otp_headers/nif_version_2_18/api.4.direct.rs
+--- a/rustler/otp_headers/nif_version_2_18/api.4.direct.rs
++++ b/rustler/otp_headers/nif_version_2_18/api.4.direct.rs
+@@ -4,6 +4,7 @@
+ #[derive(Default, Copy, Clone)]
+ pub struct DynNifCallbacks {}
+ impl DynNifCallbacks { fn write_symbols(&mut self, _: impl DynNifFiller) {} }
++#[cfg_attr(target_family = "wasm", link(wasm_import_module = "env"))]
+ extern "C" {
+     pub fn enif_priv_data(arg1: *mut ErlNifEnv) -> *mut c_void;
+     pub fn enif_alloc(size: size_t) -> *mut c_void;
+diff -ruN a/rustler/src/lib.rs b/rustler/src/lib.rs
+--- a/rustler/src/lib.rs
++++ b/rustler/src/lib.rs
+@@ -94,5 +94,6 @@
+ 
+ pub mod sys;
+ 
+-#[cfg(not(panic = "unwind"))]
++// A panic in WebAssembly is a trap: it ends the call, and not the VM.
++#[cfg(all(not(panic = "unwind"), not(target_family = "wasm")))]
+ compile_error!("Rustler relies on unwinding (panic = \"unwind\") for callback safety");
+diff -ruN a/rustler/src/sys/functions.rs b/rustler/src/sys/functions.rs
+--- a/rustler/src/sys/functions.rs
++++ b/rustler/src/sys/functions.rs
+@@ -41,7 +41,7 @@
+ 
+ macro_rules! use_snippet {
+     ($version:expr) => {
+-        #[cfg(all(feature = $version, any(windows, all(unix, target_pointer_width = "32"))))]
++        #[cfg(all(feature = $version, any(windows, all(any(unix, target_family = "wasm"), target_pointer_width = "32"))))]
+         use_snippet! {include, $version, "4"}
+ 
+         #[cfg(all(feature = $version, all(unix, target_pointer_width = "64")))]
+@@ -87,8 +87,8 @@
+ #[cfg(not(feature = "nif_version_2_15"))]
+ use_snippet!("nif_version_2_14");
+ 
+-#[cfg(not(any(unix, windows)))]
+-compile_error!("rustler only supports unix and windows targets");
++#[cfg(not(any(unix, windows, target_family = "wasm")))]
++compile_error!("rustler only supports unix, windows and wasm targets");
+ 
+ #[cfg(all(
+     unix,
+diff -ruN a/rustler/src/sys/nif_filler.rs b/rustler/src/sys/nif_filler.rs
+--- a/rustler/src/sys/nif_filler.rs
++++ b/rustler/src/sys/nif_filler.rs
+@@ -58,3 +58,25 @@
+ pub(crate) fn new() -> impl DynNifFiller {
+     dlsym_filler::DlsymNifFiller::new()
+ }
++
++/// The allocator that the host of the WebAssembly module calls, for example
++/// for the arguments of a NIF. The functions are exports of the module.
++#[cfg(target_family = "wasm")]
++mod wasm_allocator {
++    use std::ffi::c_void;
++
++    extern "C" {
++        fn malloc(size: usize) -> *mut c_void;
++        fn free(ptr: *mut c_void);
++    }
++
++    #[no_mangle]
++    unsafe extern "C" fn erl_nif_wasm_malloc(size: usize) -> *mut c_void {
++        malloc(size)
++    }
++
++    #[no_mangle]
++    unsafe extern "C" fn erl_nif_wasm_free(ptr: *mut c_void) {
++        free(ptr)
++    }
++}
+diff -ruN a/rustler/src/sys/types.rs b/rustler/src/sys/types.rs
+--- a/rustler/src/sys/types.rs
++++ b/rustler/src/sys/types.rs
+@@ -136,6 +136,9 @@
+ #[cfg(unix)]
+ pub type ErlNifEvent = os::unix::io::RawFd;
+ 
++#[cfg(target_family = "wasm")]
++pub type ErlNifEvent = c_int;
++
+ /// See [ErlNifResourceType](http://www.erlang.org/doc/man/erl_nif.html#ErlNifResourceType) in the Erlang docs.
+ #[allow(missing_copy_implementations)]
+ #[repr(C)]

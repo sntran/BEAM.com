@@ -80,13 +80,14 @@ The step `elixir` of the build applies them.
 
 ## rustler (`patches/rustler/`)
 
-The build of BEAM.com does not use it. It is for users who build a
-rustler NIF for WebAssembly ([`docs/NIFS.md`](../docs/NIFS.md)), and for
-a report to rustler.
+The build of BEAM.com does not use them. They are for users who build a
+rustler NIF for WebAssembly ([`docs/NIFS.md`](../docs/NIFS.md)), for the
+check `tests/programs/lol_html_check` of CI, and for a report to rustler.
 
 | Patch | File | What it does | Items |
 |---|---|---|---|
-| `0001-wasm32-imports.patch` | `rustler/Cargo.toml`, `rustler/build.rs`, `rustler/src/sys/` | The `enif_*` functions as imports of `env` on `target_family = "wasm"`. | R1 |
+| `0.38.0/0001-wasm32.patch` | `rustler/Cargo.toml`, `rustler/build.rs`, `rustler/src/sys/` | The `enif_*` functions as imports of `env` on `target_family = "wasm"`, and the allocator as an export. | R1 |
+| `0.39.0/0001-wasm32.patch` | `rustler/otp_headers/`, `rustler/src/` | The same for 0.39.0. | R1 |
 
 ## fine and lazy_html (`patches/fine/`, `patches/lazy_html/`)
 

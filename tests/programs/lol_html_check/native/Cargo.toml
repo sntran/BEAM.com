@@ -1,0 +1,22 @@
+[package]
+name = "lol_html_check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# build.sh puts the changed rustler into this directory
+# (patches/rustler/0.39.0).
+rustler = { path = "rustler", default-features = false, features = ["nif_version_2_15"] }
+lol_html = "=3.0.3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[workspace]

@@ -3,6 +3,17 @@
 The release job of CI puts the section of a version at the start of the
 notes of its release.
 
+## Unreleased
+
+- A Rust NIF can run at the edge with no extra step: when a package of
+  `rustler_precompiled` has a build for `wasm32-wasip1`, `beam.com` gets it
+  for the edge part of a program and for `--target wasm32`. The patches for
+  rustler 0.38.0 and 0.39.0 are in `patches/rustler/`, and
+  `tests/programs/lol_html_check` is an example with `lol_html`, the HTML
+  rewriter of Cloudflare. See "Rust (rustler)" in `docs/NIFS.md`.
+- `--target wasm32 -o FILE.com` gets only the builds that it needs, and the
+  file has no NIF library for a CPU.
+
 ## 0.1.0-rc.10
 
 The main changes: an app at the edge can connect to an IP address again,

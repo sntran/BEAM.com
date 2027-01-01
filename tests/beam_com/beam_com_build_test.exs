@@ -2404,6 +2404,17 @@ defmodule BeamComBuildTest do
       assert :all == :beam_com_build.nif_platforms(%{})
       assert :host == :beam_com_build.nif_platforms(%{nif_platforms: :host})
       assert :host == :beam_com_build.nif_platforms(%{target: ~c"wasm32-unknown-emscripten"})
+      assert :host == :beam_com_build.nif_platforms(%{edge_only: true})
+    end
+
+    test "the entries of a file for the edge only" do
+      entry = fn name -> :beam_com_build.edge_entry(String.to_charlist(name)) end
+      assert entry.("lib/app-1/ebin/app.beam")
+      assert entry.("lib/app-1/priv/native/libapp.wasm")
+      assert entry.("releases/start_erl.data")
+      refute entry.("lib/app-1/priv/native/libapp.so")
+      refute entry.("lib/app-1/priv/native/beam_com-aarch64-linux/libapp.so")
+      refute entry.("bin/beam.boot")
     end
 
     test "the C code for the edge", %{tmp_dir: tmp} do
