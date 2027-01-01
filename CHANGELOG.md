@@ -3,19 +3,47 @@
 The release job of CI puts the section of a version at the start of the
 notes of its release.
 
-## Unreleased
+## 0.1.0-rc.10
 
-- At the edge, a connection to an IP address works again with Req, Finch
-  and Mint. Mint 1.12 gives `gen_tcp` the family of the address, and that
-  option selected the sockets of the VM, which has none: the request got
-  `eafnosupport`. `gen_tcp:listen/2` with a family, `gen_tcp:connect/2,3`
-  with an address of `socket` and `:httpc` work there too.
+The main changes: an app at the edge can connect to an IP address again,
+two files of `beam.com` do not disturb each other on one computer, and on
+Windows, `beam.com ... >> file` in `cmd.exe` keeps the start of the file.
+
+### Security
+
+- On Linux, a program with `--allow-net` could set options of a socket that
+  are not in the list of the sandbox. Each option is now allowed only for
+  its own protocol.
+
+### The edge
+
+- A connection to an IP address works again with Req, Finch and Mint. Mint
+  1.12 gives `gen_tcp` the family of the address, and that option selected
+  the sockets of the VM, which has none: the request got `eafnosupport`.
+  `gen_tcp:listen/2` with a family, `gen_tcp:connect/2,3` with an address of
+  `socket` and `:httpc` work there too.
+
+### All systems
+
 - Two files of `beam.com` can run at the same time, for example two
   versions. Each one has its own `make`, `rebar3`, `escript` and file
   watcher in the cache (`bin/tools-HASH`). Before, all of them used one
   folder, and the last one that started replaced the programs of the
   others. A build with a NIF then stopped with "beam.com has the NIF of
   exqlite 0.43.0".
+
+### Linux
+
+- In the sandbox, a program can read the options `tos`, `ttl`, `keepcnt`
+  and `keepintvl` of a socket. Before, it could only set them.
+
+### Windows
+
+- `beam.com ... >> file` in `cmd.exe` writes at the end of the file. Before,
+  it wrote over the start of the file. This also applies to the programs of
+  `-o`, and to two programs that write to one file or read one file.
+- The programs that one `cmd.exe` starts have their own process ids. Before,
+  they had one id when a program of `beam.com` started that `cmd.exe`.
 
 ## 0.1.0-rc.9
 

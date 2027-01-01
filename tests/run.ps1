@@ -342,6 +342,18 @@ Pop-Location
 Remove-Item $empty -Force
 Check "beam.com" 'run INPUT \(default: the project in this directory\)' @("--help")
 Check "beam.com" 'Erlang/OTP  : 29\.@@OS type     : unix/windows@@Emulator    : jit@@stdlib-@@esqlite-@@wasm-' @("--version")
+# The output after >> of cmd.exe goes to the end of the file. Before, it
+# replaced the start of the file (C115 of docs/UPSTREAM.md).
+Push-Location $Dir
+cmd /c "echo first>append.txt& beam.com --version>>append.txt& echo last>>append.txt"
+$append = (Get-Content append.txt) -join "|"
+Remove-Item append.txt
+Pop-Location
+if ($append -match '^first\|.*Erlang/OTP  : 29\..*\|last$') {
+    Write-Host "PASS: beam.com --version >> FILE of cmd.exe"
+} else {
+    Fail "beam.com --version >> FILE of cmd.exe: $append"
+}
 Check "beam.com" 'nosuch: not a .erl, .ex or .exs file, or a directory' @("nosuch") 1
 Check "beam.com" 'there is no command build' @("build") 1
 # The --strace flag of the Cosmopolitan runtime (README, "Debugging").
